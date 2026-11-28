@@ -23,13 +23,19 @@ dump() {
 }
 now() { date +%s.%N; }
 api() { curl -sS --max-time "${3:-30}" "http://127.0.0.1:$1/api/storage/v1/$2"; }
-waitapi() { # port, label
+waitapi() { # port, label (readiness = /peerid answers)
   local t0; t0=$(now)
   for i in $(seq 1 240); do
-    if api "$1" debug/info 5 >/dev/null 2>&1; then
+    if api "$1" peerid 5 >/dev/null 2>"$OUT/waitapi-$2.err"; then
       say "- $2 API ready after $(python3 -c "print(round($(now)-$t0,1))") s"; return 0
     fi
     sleep 0.5
+  done
+  say "- $2 API: last error: $(cat "$OUT/waitapi-$2.err")"
+  adb forward --list | tee -a "$OUT/forwards.txt"
+  adb shell "cat /proc/net/tcp /proc/net/tcp6" > "$OUT/device-tcp.txt" 2>&1
+  for ep in peerid spr debug/info space; do
+    echo "== $ep: $(api "$1" $ep 10 2>&1 | head -c 300)" >> "$OUT/probe-$2.txt"
   done
   return 1
 }
@@ -60,8 +66,8 @@ adb shell "cd $D && nohup ./storage --data-dir=$D/h --api-port=$HP --listen-port
 adb forward tcp:1$HP tcp:$HP >/dev/null
 waitapi 1$HP holder || fail "holder API never came up"
 HPID=$(adb shell cat $D/h.pid | tr -d '\r')
-api 1$HP debug/info > "$OUT/holder-info.json"
-HID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["id"])' "$OUT/holder-info.json") || fail "holder id"
+api 1$HP debug/info 20 > "$OUT/holder-info.json" 2>&1 || say "- holder debug/info failed: $(head -c 200 "$OUT/holder-info.json")"
+HID=$(api 1$HP peerid | tr -d '"\r\n ') ; [ -n "$HID" ] || fail "holder id"
 say "- holder peer $HID"
 
 # test files
