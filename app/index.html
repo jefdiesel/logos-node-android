@@ -474,6 +474,13 @@ html.relock body{visibility:hidden}
       <p class="hint">https://, or http://127.0.0.1 on this phone. Port 8080 isn't allowed. Leave it empty to use none.</p>
       <button type="button" id="b-brw-st" style="width:100%;margin-top:12px">Save</button>
       <p class="msg" id="m-brw" role="status"></p>
+      <div id="brw-media-box" hidden>
+        <h3 id="h-s-brw-media">Video and audio</h3>
+        <p class="hint" style="margin-top:0">A site's video or sound plays only when you tap play. It is downloaded first and checked against the site's hash; only then does it play. On mobile data the browser asks before downloading more than 10 MB.</p>
+        <label for="brw-media">Largest file to download</label>
+        <select id="brw-media"><option value="0">Off: don't load video or audio</option><option value="10">10 MB</option><option value="25">25 MB</option><option value="50">50 MB</option><option value="100">100 MB</option><option value="200">200 MB</option></select>
+        <p class="msg" id="m-brw-media" role="status"></p>
+      </div>
     </section>
     <section class="card" id="s-look" aria-labelledby="h-s-look">
       <h2 id="h-s-look">Appearance</h2>
@@ -1148,6 +1155,22 @@ if (androidBrowser()) {
     else { m.className = "msg bad"; m.textContent = "Couldn't save it. Please try again."; }
     stRows();
   });
+  // Video and audio: the largest file the browser downloads (the app keeps it; 50 MB unless changed)
+  if (typeof window.LogosAndroid.setBrowserMediaCap === "function") {
+    $("brw-media-box").hidden = false;
+    let cur = "50";
+    try { cur = String(window.LogosAndroid.browserMediaCap() || "50"); } catch (e) { cur = "50"; }
+    $("brw-media").value = cur;
+    $("brw-media").addEventListener("change", () => {
+      const sel = $("brw-media"), m = $("m-brw-media"), v = sel.value;
+      sel.disabled = true; m.className = "msg"; m.textContent = "Saving…";
+      let r = "invalid";
+      try { r = String(window.LogosAndroid.setBrowserMediaCap(v)); } catch (e) { r = "error"; }
+      sel.disabled = false;
+      if (r === "saved") { cur = v; m.className = "msg ok"; m.textContent = v === "0" ? "Saved. Video and audio are off." : "Saved. Up to " + v + " MB per file, from the next page you open."; }
+      else { sel.value = cur; m.className = "msg bad"; m.textContent = "Couldn't save it. Please try again."; }
+    });
+  }
 }
 
 // ---- updates: from the project's GitHub repository, applied by the app on this device ----
