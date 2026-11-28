@@ -57,6 +57,10 @@ Everything is built in CI. Nothing needs to be built on a laptop.
   `android/messaging.sha256`, and `android/names04.properties`, checks each against its sha256, runs the
   unit tests and checks the APK. The APK is a workflow artifact only. It also checks the release variant
   compiles, isn't debuggable, and is never packaged without the release key.
+  It also builds the `e2e` APK (the release build type, not debuggable, signed with the public debug key, WebView
+  devtools on; CI only, never shipped) and runs the LNS Browser's emulator test (`tests/browser_emulator_e2e.sh`,
+  with `tests/browser_fixture.py` and `tests/browser_devtools.py`, which reads the page's text) on API 30 and 35 with
+  the debug APK and on API 35 with the `e2e` APK (`android/BROWSER.md`, "Emulator test").
 - `scripts/build-release.sh`: the release APK (not debuggable, signed with the owner's own key from
   `LOGOS_RELEASE_*`), built and checked on the owner's computer, never in CI (`android/NAMES04.md`, "The release
   build"). On the MacBook only through `~/logos/laptop-build.sh`.
