@@ -29,6 +29,11 @@ It is a debug build for testing, not something to publish.
     happening (no buttons: it shows before the wallet's lock). The page is never black or blank: it reloads by itself
     (after 1 s, growing to 10 s) when it fails to load, comes up empty, loses its renderer, or the
     wallet stops answering. Back closes an open chat.
+- **Browser**, reached from the **Browser** tab in the bottom navigation bar (`LogosAndroid.openBrowser()`).
+  A locked-down LNS browser for `lns://` sites: resolves names on LEZ 0.4, fetches files from a configured Logos
+  Storage node or from `https://<name>.lnsweb.online/` as a byte source only, checks every file's SHA-256 against
+  the on-chain hash/manifest before showing it, and renders verified pages with JavaScript and external network
+  access turned off. Details and test page checklist: [`BROWSER.md`](BROWSER.md).
 - **Node**, reached only from Settings → Node → **Open node** in the page (`LogosAndroid.openNode()`),
   and only while the wallet is unlocked (android/NAMES04.md, "The Node screen and the wallet's lock").
   If the wallet locks while it shows, its controls and log are hidden. The Node screen has:

@@ -60,6 +60,15 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <!-- the LNS browser: locked-down WebView for hash-verified lns:// sites (no JS, no external network), in its
+             own process with its own WebView folder: away from the wallet's keys, its server and its app key cookie -->
+        <activity
+            android:name=".BrowserActivity"
+            android:process=":browser"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|fontScale" />
+
         <!-- the ZXing library's own scanner screen isn't used: not in the app at all -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

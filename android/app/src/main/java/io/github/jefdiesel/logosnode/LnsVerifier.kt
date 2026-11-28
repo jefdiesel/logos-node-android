@@ -1,0 +1,1045 @@
+package io.github.jefdiesel.logosnode
+
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Collections
+
+/**
+ * Core LNS site verifier, byte sources (Logos Storage and public gateway as a byte source only),
+ * content-addressed SHA-256 cache, and HTML defense-in-depth sanitizer.
+ *
+ * Security invariants:
+ * - Every file fetched from Storage or the public gateway is SHA-256 verified against the hash
+ *   pinned in the on-chain LNS record / folder list / manifest BEFORE being parsed or displayed.
+ * - Unverified or tampered files are refused with a plain error and NEVER returned for rendering.
+ * - Bare `cid://` URLs and records with `cid` but no `cid.sha256` are refused without fetching.
+ * - Unregistered names, names with no site, expired names, and `gateway=off` (without Storage)
+ *   all return the identical single line: `There's no site at lns://NAME`.
+ */
+object LnsVerifier {
+
+    enum class VerificationStatus {
+        NONE,       // Home or no-site (no badge shown)
+        LOADING,    // Resolving / checking files
+        VERIFIED,   // Verified against on-chain SHA-256 from your LEZ RPC
+        ON_CHAIN,   // Verified page stored directly in the LNS record from your LEZ RPC
+        UNVERIFIED, // Refused / tampered / missing hash / fetch error
+    }
+
+    enum class RootKind {
+        LINKS,
+        MANIFEST,
+        SINGLE,
+        ON_CHAIN,
+    }
+
+    sealed class HashCheck {
+        data class Ok(val sha256: String) : HashCheck()
+        data class Mismatch(val expected: String, val actual: String, val reason: String) : HashCheck()
+    }
+
+    fun verifyBytes(bytes: ByteArray, expectedSha256: String, expectedSize: Long? = null): HashCheck {
+        if (!LnsUrl.isValidSha256(expectedSha256)) {
+            return HashCheck.Mismatch(expectedSha256, "", "Missing or invalid pinned SHA-256 hash.")
+        }
+        val expected = expectedSha256.lowercase()
+        if (expectedSize != null && bytes.size.toLong() != expectedSize) {
+            return HashCheck.Mismatch(
+                expected,
+                LnsCrypto.sha256Hex(bytes),
+                "File size (${bytes.size} bytes) does not match the pinned size ($expectedSize bytes).",
+            )
+        }
+        val actual = LnsCrypto.sha256Hex(bytes)
+        val ok = MessageDigest.isEqual(
+            expected.toByteArray(StandardCharsets.US_ASCII),
+            actual.toByteArray(StandardCharsets.US_ASCII),
+        )
+        return if (ok) {
+            HashCheck.Ok(actual)
+        } else {
+            HashCheck.Mismatch(
+                expected,
+                actual,
+                "SHA-256 mismatch: file content does not match the pinned on-chain hash.",
+            )
+        }
+    }
+
+    /** Byte source abstraction: Logos Storage node or public gateway (byte source only). */
+    interface ByteSource {
+        val label: String
+
+        /** Fetches raw bytes by CID (Logos Storage). Returns null if not supported or 404. */
+        @Throws(IOException::class)
+        fun fetchByCid(cid: String, maxBytes: Int): ByteArray?
+
+        /** Fetches raw bytes by site name & site path (public gateway fallback). Returns null on 404. */
+        @Throws(IOException::class)
+        fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray?
+    }
+
+    /** Logos Storage REST client (tries `/data/<cid>/network/stream`, then `/data/<cid>`). */
+    class LogosStorageByteSource(
+        apiUrl: String,
+        private val connectTimeoutMs: Int = 5_000,
+        private val readTimeoutMs: Int = 15_000,
+    ) : ByteSource {
+        private val baseUrl: String = LnsUrl.normalizeStorageUrl(apiUrl)
+            ?: throw IllegalArgumentException("Invalid or disallowed Logos Storage URL (port 8080 is forbidden).")
+
+        override val label: String = "Logos Storage"
+
+        override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? {
+            if (!LnsUrl.isValidCid(cid)) throw IOException("Invalid CID.")
+            val encodedCid = URLEncoder.encode(cid, "UTF-8")
+            // Logos Storage REST API v0.5.x: <base>/data/<cid>/network/stream (and /data/<cid> for local blocks),
+            // where <base> is the API root, e.g. http://127.0.0.1:<port>/api/storage/v1 (as the desktop browser
+            // and lns publish take it). A bare http://127.0.0.1:<port> gets the /api/storage/v1 root added.
+            val api = if (baseUrl.endsWith("/api/storage/v1")) baseUrl else "$baseUrl/api/storage/v1"
+            val urls = listOf(
+                "$api/data/$encodedCid/network/stream",
+                "$api/data/$encodedCid",
+            )
+            var lastError: IOException? = null
+            for (u in urls) {
+                try {
+                    val res = httpGet(u, maxBytes, connectTimeoutMs, readTimeoutMs)
+                    if (res != null) return res
+                } catch (e: IOException) {
+                    lastError = e
+                }
+            }
+            if (lastError != null) throw lastError
+            return null
+        }
+
+        override fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray? = null
+    }
+
+    /**
+     * Public HTTPS gateway (`https://<name>.lnsweb.online/<path>`) used strictly as an untrusted
+     * byte source. Every returned byte array is SHA-256 verified before use.
+     */
+    class GatewayByteSource(
+        private val baseDomain: String = "lnsweb.online",
+        private val connectTimeoutMs: Int = 6_000,
+        private val readTimeoutMs: Int = 15_000,
+    ) : ByteSource {
+        override val label: String = "Public gateway (byte source)"
+
+        override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? = null
+
+        override fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray? {
+            if (!LnsUrl.isValidName(name)) throw IOException("Invalid LNS name.")
+            val cleanPath = if (sitePath.startsWith("/")) sitePath else "/$sitePath"
+            val url = "https://$name.$baseDomain$cleanPath"
+            return httpGet(url, maxBytes, connectTimeoutMs, readTimeoutMs)
+        }
+    }
+
+    /**
+     * Verified content-addressed cache keyed strictly by lowercase 64-hex SHA-256 (never by CID).
+     * Re-hashes bytes on every disk read and immediately deletes any corrupted cache entry.
+     */
+    class VerifiedCache(
+        private val cacheDir: File? = null,
+        private val maxMemBytes: Int = 8 * 1024 * 1024,
+        private val maxDiskBytes: Long = 64L * 1024L * 1024L,
+    ) {
+        private val memLock = Any()
+        private var memBytes = 0
+        private val mem = LinkedHashMap<String, ByteArray>(32, 0.75f, true)
+
+        fun getVerified(expectedSha256: String): ByteArray? {
+            if (!LnsUrl.isValidSha256(expectedSha256)) return null
+            val key = expectedSha256.lowercase()
+
+            synchronized(memLock) {
+                mem[key]?.let { return it }
+            }
+
+            val dir = cacheDir ?: return null
+            val file = safeCacheFile(dir, key) ?: return null
+            if (!file.isFile) return null
+            return try {
+                val bytes = file.readBytes()
+                if (verifyBytes(bytes, key) is HashCheck.Ok) {
+                    putMem(key, bytes)
+                    bytes
+                } else {
+                    file.delete()
+                    null
+                }
+            } catch (_: Exception) {
+                file.delete()
+                null
+            }
+        }
+
+        fun putVerified(expectedSha256: String, bytes: ByteArray) {
+            if (verifyBytes(bytes, expectedSha256) !is HashCheck.Ok) {
+                throw IllegalArgumentException("Refusing to cache unverified bytes.")
+            }
+            val key = expectedSha256.lowercase()
+            putMem(key, bytes)
+
+            val dir = cacheDir ?: return
+            if (bytes.size > LnsLinks.MAX_FILE_BYTES) return
+            try {
+                dir.mkdirs()
+                val target = safeCacheFile(dir, key) ?: return
+                val tmp = File(dir, "$key.part")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) {
+                    target.writeBytes(bytes)
+                    tmp.delete()
+                }
+                evictDiskIfNeeded(dir)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun putMem(key: String, bytes: ByteArray) {
+            if (bytes.size > maxMemBytes / 2) return
+            synchronized(memLock) {
+                mem.remove(key)?.let { memBytes -= it.size }
+                mem[key] = bytes
+                memBytes += bytes.size
+                val iter = mem.entries.iterator()
+                while (memBytes > maxMemBytes && iter.hasNext()) {
+                    val eldest = iter.next()
+                    memBytes -= eldest.value.size
+                    iter.remove()
+                }
+            }
+        }
+
+        private fun safeCacheFile(dir: File, sha256: String): File? {
+            if (!LnsUrl.isValidSha256(sha256)) return null
+            val f = File(dir, "$sha256.bin")
+            val dirCanon = try { dir.canonicalPath } catch (_: Exception) { return null }
+            val fileCanon = try { f.canonicalPath } catch (_: Exception) { return null }
+            if (!fileCanon.startsWith(dirCanon + File.separator)) return null
+            return f
+        }
+
+        private fun evictDiskIfNeeded(dir: File) {
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".bin") } ?: return
+            var total = files.sumOf { it.length() }
+            if (total <= maxDiskBytes) return
+            files.sortBy { it.lastModified() }
+            for (f in files) {
+                if (total <= maxDiskBytes) break
+                val len = f.length()
+                if (f.delete()) total -= len
+            }
+        }
+    }
+
+    data class VerifiedFile(
+        val canonicalPath: String,
+        val bytes: ByteArray,
+        val mime: String,
+        val cid: String?,
+        val sha256: String?,
+        val status: VerificationStatus,
+        val sourceLabel: String,
+        val titleHint: String? = null,
+    )
+
+    sealed class FileOutcome {
+        data class Ready(val file: VerifiedFile) : FileOutcome()
+        data class NotFound(val path: String) : FileOutcome()
+        data class Unverified(val message: String) : FileOutcome()
+        data class FetchError(val message: String) : FileOutcome()
+    }
+
+    internal sealed class VerifiedFetch {
+        data class Ok(val bytes: ByteArray, val sourceLabel: String) : VerifiedFetch()
+        object NotFound : VerifiedFetch()
+        data class Unverified(val message: String) : VerifiedFetch()
+        data class Error(val message: String) : VerifiedFetch()
+    }
+
+    /** Active verified site session for loading pages and same-site subresources. */
+    class VerifiedSiteSession(
+        val name: String,
+        val rootKind: RootKind,
+        val rootCid: String?,
+        val rootSha256: String?,
+        val rpcHost: String,
+        val sourceLabel: String,
+        private val rootLinks: LnsLinks.LinksList? = null,
+        private val manifest: LnsLinks.SiteManifest? = null,
+        private val singleBytes: ByteArray? = null,
+        private val onChainPage: LnsNameResolver.OnChainPage? = null,
+        private val primarySource: ByteSource? = null,
+        private val fallbackSource: ByteSource? = null,
+        private val gatewayOff: Boolean = false,
+        private val cache: VerifiedCache = VerifiedCache(),
+    ) {
+        private val folderCache: MutableMap<String, LnsLinks.LinksList> =
+            Collections.synchronizedMap(HashMap())
+
+        fun loadPath(path: String, trailingSlash: Boolean): FileOutcome = when (rootKind) {
+            RootKind.ON_CHAIN -> loadSingleOrOnChain(
+                path = path,
+                bytes = onChainPage?.body ?: ByteArray(0),
+                mime = onChainPage?.contentType?.substringBefore(';')?.trim()?.lowercase() ?: "text/html",
+                status = VerificationStatus.ON_CHAIN,
+            )
+            RootKind.SINGLE -> loadSingleOrOnChain(
+                path = path,
+                bytes = singleBytes ?: ByteArray(0),
+                mime = sniffSingleMime(singleBytes ?: ByteArray(0)),
+                status = VerificationStatus.VERIFIED,
+            )
+            RootKind.MANIFEST -> loadFromManifest(path, trailingSlash)
+            RootKind.LINKS -> loadFromLinks(path, trailingSlash)
+        }
+
+        /** Loads a verified same-site subresource for WebView `shouldInterceptRequest`. */
+        fun loadSubresource(sitePath: String): FileOutcome {
+            if (LnsLinks.isBlockedScriptPath(sitePath)) {
+                return FileOutcome.Unverified("Scripts are disabled in the LNS browser.")
+            }
+            val norm = try {
+                LnsUrl.normalizeSitePath(sitePath)
+            } catch (e: IllegalArgumentException) {
+                return FileOutcome.Unverified(e.message ?: "Invalid subresource path.")
+            }
+            val outcome = loadPath(norm.path, norm.trailingSlash)
+            if (outcome is FileOutcome.Ready) {
+                val imgErr = LnsLinks.validateRasterImageIfApplicable(outcome.file.mime, outcome.file.bytes)
+                if (imgErr != null) {
+                    return FileOutcome.Unverified("Unverified image skipped — $imgErr")
+                }
+            }
+            return outcome
+        }
+
+        private fun loadSingleOrOnChain(
+            path: String,
+            bytes: ByteArray,
+            mime: String,
+            status: VerificationStatus,
+        ): FileOutcome {
+            val clean = path.trimEnd('/').ifEmpty { "/" }
+            if (clean != "/" && clean != "/index.html") {
+                return FileOutcome.NotFound(path)
+            }
+            return FileOutcome.Ready(
+                VerifiedFile(
+                    canonicalPath = "/",
+                    bytes = bytes,
+                    mime = mime,
+                    cid = rootCid,
+                    sha256 = rootSha256,
+                    status = status,
+                    sourceLabel = sourceLabel,
+                )
+            )
+        }
+
+        private fun loadFromManifest(path: String, trailingSlash: Boolean): FileOutcome {
+            val m = manifest ?: return FileOutcome.NotFound(path)
+            val entry = LnsLinks.resolveManifestPath(m, path, trailingSlash) ?: return FileOutcome.NotFound(path)
+            val fetched = fetchVerified(
+                cid = entry.cid,
+                sitePath = entry.path,
+                expectedSha256 = entry.sha256,
+                expectedSize = entry.size,
+                maxBytes = LnsLinks.MAX_FILE_BYTES,
+            )
+            return when (fetched) {
+                is VerifiedFetch.Ok -> FileOutcome.Ready(
+                    VerifiedFile(
+                        canonicalPath = entry.path,
+                        bytes = fetched.bytes,
+                        mime = entry.mime ?: LnsLinks.mimeForPath(entry.path),
+                        cid = entry.cid,
+                        sha256 = entry.sha256,
+                        status = VerificationStatus.VERIFIED,
+                        sourceLabel = fetched.sourceLabel,
+                        titleHint = m.title,
+                    )
+                )
+                is VerifiedFetch.NotFound -> FileOutcome.NotFound(entry.path)
+                is VerifiedFetch.Unverified -> FileOutcome.Unverified(fetched.message)
+                is VerifiedFetch.Error -> FileOutcome.FetchError(fetched.message)
+            }
+        }
+
+        private fun loadFromLinks(path: String, trailingSlash: Boolean): FileOutcome {
+            var currentList = rootLinks ?: return FileOutcome.NotFound(path)
+            val norm = try {
+                LnsUrl.normalizeSitePath(path)
+            } catch (e: IllegalArgumentException) {
+                return FileOutcome.Unverified(e.message ?: "Invalid path.")
+            }
+            val segments = norm.segments
+            if (segments.size > LnsLinks.MAX_LINKS_DEPTH) {
+                return FileOutcome.Unverified("Path exceeds maximum folder depth (${LnsLinks.MAX_LINKS_DEPTH}).")
+            }
+
+            val walked = ArrayList<String>()
+            var lastTitle = currentList.title
+
+            for (i in segments.indices) {
+                val seg = segments[i]
+                val isLast = i == segments.lastIndex
+                val entry = currentList.byName[seg] ?: return FileOutcome.NotFound(norm.path)
+                val entrySha = entry.sha256
+                if (entrySha == null || !LnsUrl.isValidSha256(entrySha)) {
+                    return FileOutcome.Unverified(
+                        "Unverified file skipped — '${entry.name}' has no pinned SHA-256 hash in its folder list."
+                    )
+                }
+
+                walked.add(seg)
+                val curSitePath = "/${walked.joinToString("/")}"
+
+                if (entry.isDir) {
+                    val subList = loadVerifiedFolder(entry.cid, "$curSitePath/", entrySha)
+                    when (subList) {
+                        is FolderOutcome.Ok -> {
+                            currentList = subList.list
+                            if (subList.list.title != null) lastTitle = subList.list.title
+                        }
+                        is FolderOutcome.NotFound -> return FileOutcome.NotFound(norm.path)
+                        is FolderOutcome.Unverified -> return FileOutcome.Unverified(subList.message)
+                        is FolderOutcome.Error -> return FileOutcome.FetchError(subList.message)
+                    }
+                } else {
+                    if (!isLast || trailingSlash) {
+                        return FileOutcome.NotFound(norm.path)
+                    }
+                    return fetchTargetFile(entry, curSitePath, entrySha, lastTitle)
+                }
+            }
+
+            // Directory target: serve `# index` (default `index.html`)
+            val idxEntry = currentList.byName[currentList.index] ?: return FileOutcome.NotFound(norm.path)
+            if (idxEntry.isDir) return FileOutcome.NotFound(norm.path)
+            val idxSha = idxEntry.sha256
+            if (idxSha == null || !LnsUrl.isValidSha256(idxSha)) {
+                return FileOutcome.Unverified(
+                    "Unverified file skipped — '${idxEntry.name}' has no pinned SHA-256 hash in its folder list."
+                )
+            }
+            val filePath = if (walked.isEmpty()) {
+                "/${idxEntry.name}"
+            } else {
+                "/${walked.joinToString("/")}/${idxEntry.name}"
+            }
+            return fetchTargetFile(idxEntry, filePath, idxSha, lastTitle)
+        }
+
+        private fun fetchTargetFile(
+            entry: LnsLinks.LinksEntry,
+            filePath: String,
+            expectedSha: String,
+            titleHint: String?,
+        ): FileOutcome {
+            val fetched = fetchVerified(
+                cid = entry.cid,
+                sitePath = filePath,
+                expectedSha256 = expectedSha,
+                expectedSize = null,
+                maxBytes = LnsLinks.MAX_FILE_BYTES,
+            )
+            return when (fetched) {
+                is VerifiedFetch.Ok -> FileOutcome.Ready(
+                    VerifiedFile(
+                        canonicalPath = filePath,
+                        bytes = fetched.bytes,
+                        mime = LnsLinks.mimeForPath(filePath),
+                        cid = entry.cid,
+                        sha256 = expectedSha,
+                        status = VerificationStatus.VERIFIED,
+                        sourceLabel = fetched.sourceLabel,
+                        titleHint = titleHint,
+                    )
+                )
+                is VerifiedFetch.NotFound -> FileOutcome.NotFound(filePath)
+                is VerifiedFetch.Unverified -> FileOutcome.Unverified(fetched.message)
+                is VerifiedFetch.Error -> FileOutcome.FetchError(fetched.message)
+            }
+        }
+
+        private sealed class FolderOutcome {
+            data class Ok(val list: LnsLinks.LinksList) : FolderOutcome()
+            object NotFound : FolderOutcome()
+            data class Unverified(val message: String) : FolderOutcome()
+            data class Error(val message: String) : FolderOutcome()
+        }
+
+        private fun loadVerifiedFolder(cid: String, folderPath: String, expectedSha: String): FolderOutcome {
+            folderCache[expectedSha]?.let { return FolderOutcome.Ok(it) }
+            val fetched = fetchVerified(
+                cid = cid,
+                sitePath = folderPath,
+                expectedSha256 = expectedSha,
+                expectedSize = null,
+                maxBytes = LnsLinks.MAX_LINKS_BYTES,
+            )
+            return when (fetched) {
+                is VerifiedFetch.Ok -> {
+                    val parsed = try {
+                        LnsLinks.parseLinksList(fetched.bytes)
+                    } catch (e: IllegalArgumentException) {
+                        return FolderOutcome.Unverified("Invalid folder list: ${e.message}")
+                    }
+                    folderCache[expectedSha] = parsed
+                    FolderOutcome.Ok(parsed)
+                }
+                is VerifiedFetch.NotFound -> FolderOutcome.NotFound
+                is VerifiedFetch.Unverified -> FolderOutcome.Unverified(fetched.message)
+                is VerifiedFetch.Error -> FolderOutcome.Error(fetched.message)
+            }
+        }
+
+        private fun fetchVerified(
+            cid: String,
+            sitePath: String,
+            expectedSha256: String,
+            expectedSize: Long?,
+            maxBytes: Int,
+        ): VerifiedFetch {
+            cache.getVerified(expectedSha256)?.let { cached ->
+                val check = verifyBytes(cached, expectedSha256, expectedSize)
+                if (check is HashCheck.Ok) return VerifiedFetch.Ok(cached, "$sourceLabel (cached)")
+            }
+            return fetchAndVerifyFromSources(
+                name = name,
+                cid = cid,
+                sitePath = sitePath,
+                expectedSha256 = expectedSha256,
+                expectedSize = expectedSize,
+                maxBytes = maxBytes,
+                primary = primarySource,
+                fallback = if (gatewayOff) null else fallbackSource,
+                cache = cache,
+            )
+        }
+    }
+
+    sealed class SiteLoadOutcome {
+        data class Loaded(
+            val url: LnsUrl.ParsedUrl.Lns,
+            val session: VerifiedSiteSession,
+            val file: VerifiedFile,
+        ) : SiteLoadOutcome()
+
+        /** Single identical no-site outcome for unregistered, no-site, expired, and gateway=off. */
+        data class NoSite(val name: String, val message: String) : SiteLoadOutcome()
+
+        data class NotFound(
+            val url: LnsUrl.ParsedUrl.Lns,
+            val session: VerifiedSiteSession,
+            val message: String,
+        ) : SiteLoadOutcome()
+
+        data class Unverified(val message: String, val rpcHost: String? = null) : SiteLoadOutcome()
+
+        data class LoadError(val message: String, val rpcHost: String? = null) : SiteLoadOutcome()
+    }
+
+    /** End-to-end site loader orchestrating URL parsing, LEZ 0.4 resolution, fetching, and verification. */
+    class SiteLoader(
+        private val resolver: LnsNameResolver,
+        private val storageSourceProvider: () -> ByteSource? = { null },
+        private val gatewaySourceProvider: () -> ByteSource? = { GatewayByteSource() },
+        private val cache: VerifiedCache = VerifiedCache(),
+    ) {
+        fun open(rawInput: String): SiteLoadOutcome {
+            val parsed = LnsUrl.parseUrl(rawInput)
+            when (parsed) {
+                is LnsUrl.ParsedUrl.Invalid -> return SiteLoadOutcome.LoadError(parsed.reason)
+                is LnsUrl.ParsedUrl.Cid -> {
+                    // MUST refuse bare cid:// without fetching anything
+                    return SiteLoadOutcome.Unverified(
+                        "Unverified file skipped — direct cid:// addresses have no pinned SHA-256 hash."
+                    )
+                }
+                is LnsUrl.ParsedUrl.Lns -> return openParsed(parsed)
+            }
+        }
+
+        fun openParsed(parsed: LnsUrl.ParsedUrl.Lns): SiteLoadOutcome {
+            val resolution = resolver.resolve(parsed.name)
+            val found = when (resolution) {
+                is LnsNameResolver.Resolution.NotFound -> {
+                    return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
+                }
+                is LnsNameResolver.Resolution.RpcError -> {
+                    return SiteLoadOutcome.LoadError(resolution.message, resolver.rpcHost)
+                }
+                is LnsNameResolver.Resolution.Found -> resolution
+            }
+
+            val site = LnsLinks.extractSiteInfo(parsed.name, found.texts)
+            val storage = storageSourceProvider()
+            val gateway = if (site.gatewayOff) null else gatewaySourceProvider()
+
+            // Storage / CID-backed site
+            if (site.cid != null) {
+                val expectedSha = site.cidSha256
+                if (expectedSha == null) {
+                    // MUST refuse without fetching anything
+                    return SiteLoadOutcome.Unverified(
+                        "Unverified file skipped — the LNS record for ${parsed.name} has no pinned cid.sha256 hash.",
+                        found.rpcHost,
+                    )
+                }
+                if (storage == null && site.gatewayOff) {
+                    return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
+                }
+
+                val rootFetch = fetchRootBytes(
+                    name = parsed.name,
+                    cid = site.cid,
+                    expectedSha256 = expectedSha,
+                    storage = storage,
+                    gateway = gateway,
+                )
+                val (rootBytes, usedSourceLabel) = when (rootFetch) {
+                    is RootFetch.Ok -> rootFetch.bytes to rootFetch.sourceLabel
+                    is RootFetch.NotFound -> {
+                        return SiteLoadOutcome.LoadError(
+                            "The site's root file could not be found on ${storage?.label ?: "the gateway"}.",
+                            found.rpcHost,
+                        )
+                    }
+                    is RootFetch.Unverified -> {
+                        return SiteLoadOutcome.Unverified(rootFetch.message, found.rpcHost)
+                    }
+                    is RootFetch.Error -> {
+                        return SiteLoadOutcome.LoadError(rootFetch.message, found.rpcHost)
+                    }
+                }
+
+                val session = try {
+                    buildSessionFromVerifiedRoot(
+                        name = parsed.name,
+                        site = site,
+                        rootBytes = rootBytes,
+                        rpcHost = found.rpcHost,
+                        sourceLabel = usedSourceLabel,
+                        storage = storage,
+                        gateway = gateway,
+                    )
+                } catch (e: IllegalArgumentException) {
+                    return SiteLoadOutcome.Unverified(
+                        "Unverified site skipped — ${e.message ?: "invalid site index."}",
+                        found.rpcHost,
+                    )
+                }
+                return loadFromSession(parsed, session)
+            }
+
+            // No `cid` in record -> check on-chain page
+            val page = try {
+                found.fetchOnChainPage()
+            } catch (e: IOException) {
+                return SiteLoadOutcome.LoadError(
+                    e.message ?: "Can't read the on-chain page from ${found.rpcHost}.",
+                    found.rpcHost,
+                )
+            }
+            if (page == null) {
+                return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
+            }
+
+            if (LnsLinks.isLinksContentType(page.contentType)) {
+                if (page.body.size >= LnsLinks.MAX_ONCHAIN_LINKS_BYTES) {
+                    return SiteLoadOutcome.Unverified(
+                        "Unverified site skipped — on-chain folder list exceeds the 10 KiB limit.",
+                        found.rpcHost,
+                    )
+                }
+                if (storage == null && site.gatewayOff) {
+                    return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
+                }
+                val parsedLinks = try {
+                    LnsLinks.parseLinksList(page.body)
+                } catch (e: IllegalArgumentException) {
+                    return SiteLoadOutcome.Unverified(
+                        "Unverified site skipped — ${e.message ?: "invalid on-chain folder list."}",
+                        found.rpcHost,
+                    )
+                }
+                val session = VerifiedSiteSession(
+                    name = parsed.name,
+                    rootKind = RootKind.LINKS,
+                    rootCid = null,
+                    rootSha256 = LnsCrypto.sha256Hex(page.body),
+                    rpcHost = found.rpcHost,
+                    sourceLabel = storage?.label ?: (gateway?.label ?: "On chain"),
+                    rootLinks = parsedLinks,
+                    primarySource = storage,
+                    fallbackSource = gateway,
+                    gatewayOff = site.gatewayOff,
+                    cache = cache,
+                )
+                return loadFromSession(parsed, session)
+            }
+
+            // Regular on-chain page (HTML / text)
+            if (page.body.size > LnsLinks.MAX_ONCHAIN_PAGE_BYTES) {
+                return SiteLoadOutcome.Unverified(
+                    "Unverified page skipped — on-chain page exceeds the 80 KiB limit.",
+                    found.rpcHost,
+                )
+            }
+            val session = VerifiedSiteSession(
+                name = parsed.name,
+                rootKind = RootKind.ON_CHAIN,
+                rootCid = null,
+                rootSha256 = LnsCrypto.sha256Hex(page.body),
+                rpcHost = found.rpcHost,
+                sourceLabel = "On chain (${found.rpcHost})",
+                onChainPage = page,
+                cache = cache,
+            )
+            return loadFromSession(parsed, session)
+        }
+
+        private fun loadFromSession(
+            parsed: LnsUrl.ParsedUrl.Lns,
+            session: VerifiedSiteSession,
+        ): SiteLoadOutcome = when (val res = session.loadPath(parsed.path, parsed.trailingSlash)) {
+            is FileOutcome.Ready -> SiteLoadOutcome.Loaded(parsed, session, res.file)
+            is FileOutcome.NotFound -> SiteLoadOutcome.NotFound(
+                parsed,
+                session,
+                "Page not found at ${parsed.canonical}.",
+            )
+            is FileOutcome.Unverified -> SiteLoadOutcome.Unverified(res.message, session.rpcHost)
+            is FileOutcome.FetchError -> SiteLoadOutcome.LoadError(res.message, session.rpcHost)
+        }
+
+        private sealed class RootFetch {
+            data class Ok(val bytes: ByteArray, val sourceLabel: String) : RootFetch()
+            object NotFound : RootFetch()
+            data class Unverified(val message: String) : RootFetch()
+            data class Error(val message: String) : RootFetch()
+        }
+
+        private fun fetchRootBytes(
+            name: String,
+            cid: String,
+            expectedSha256: String,
+            storage: ByteSource?,
+            gateway: ByteSource?,
+        ): RootFetch {
+            cache.getVerified(expectedSha256)?.let { cached ->
+                return RootFetch.Ok(cached, (storage?.label ?: gateway?.label ?: "Cache") + " (cached)")
+            }
+            return when (
+                val res = fetchAndVerifyFromSources(
+                    name = name,
+                    cid = cid,
+                    sitePath = "/",
+                    expectedSha256 = expectedSha256,
+                    expectedSize = null,
+                    maxBytes = LnsLinks.MAX_FILE_BYTES,
+                    primary = storage,
+                    fallback = gateway,
+                    cache = cache,
+                )
+            ) {
+                is VerifiedFetch.Ok -> RootFetch.Ok(res.bytes, res.sourceLabel)
+                is VerifiedFetch.NotFound -> RootFetch.NotFound
+                is VerifiedFetch.Unverified -> RootFetch.Unverified(res.message)
+                is VerifiedFetch.Error -> RootFetch.Error(res.message)
+            }
+        }
+
+        private fun buildSessionFromVerifiedRoot(
+            name: String,
+            site: LnsLinks.SiteInfo,
+            rootBytes: ByteArray,
+            rpcHost: String,
+            sourceLabel: String,
+            storage: ByteSource?,
+            gateway: ByteSource?,
+        ): VerifiedSiteSession {
+            val headText = try {
+                LnsLinks.decodeStrictUtf8(rootBytes.copyOfRange(0, minOf(rootBytes.size, 256)))
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            val isLinks = site.cidType == "links" || (site.cidType == null && headText != null && LnsLinks.isLinksListText(headText))
+            if (isLinks) {
+                val links = LnsLinks.parseLinksList(rootBytes)
+                return VerifiedSiteSession(
+                    name = name,
+                    rootKind = RootKind.LINKS,
+                    rootCid = site.cid,
+                    rootSha256 = site.cidSha256,
+                    rpcHost = rpcHost,
+                    sourceLabel = sourceLabel,
+                    rootLinks = links,
+                    primarySource = storage,
+                    fallbackSource = gateway,
+                    gatewayOff = site.gatewayOff,
+                    cache = cache,
+                )
+            }
+
+            if (site.cidType == "manifest" || site.cidType == null) {
+                val manifest = LnsLinks.tryParseManifest(rootBytes)
+                if (manifest != null) {
+                    return VerifiedSiteSession(
+                        name = name,
+                        rootKind = RootKind.MANIFEST,
+                        rootCid = site.cid,
+                        rootSha256 = site.cidSha256,
+                        rpcHost = rpcHost,
+                        sourceLabel = sourceLabel,
+                        manifest = manifest,
+                        primarySource = storage,
+                        fallbackSource = gateway,
+                        gatewayOff = site.gatewayOff,
+                        cache = cache,
+                    )
+                }
+                if (site.cidType == "manifest") {
+                    throw IllegalArgumentException("Record declares cid.type=manifest, but root file is not a valid manifest.")
+                }
+            }
+
+            return VerifiedSiteSession(
+                name = name,
+                rootKind = RootKind.SINGLE,
+                rootCid = site.cid,
+                rootSha256 = site.cidSha256,
+                rpcHost = rpcHost,
+                sourceLabel = sourceLabel,
+                singleBytes = rootBytes,
+                primarySource = storage,
+                fallbackSource = gateway,
+                gatewayOff = site.gatewayOff,
+                cache = cache,
+            )
+        }
+    }
+
+    private fun fetchAndVerifyFromSources(
+        name: String,
+        cid: String,
+        sitePath: String,
+        expectedSha256: String,
+        expectedSize: Long?,
+        maxBytes: Int,
+        primary: ByteSource?,
+        fallback: ByteSource?,
+        cache: VerifiedCache,
+    ): VerifiedFetch {
+        var lastError: String? = null
+        var hashFailure: String? = null
+        var sawNotFound = false
+
+        val sources = listOfNotNull(primary, fallback)
+        if (sources.isEmpty()) {
+            return VerifiedFetch.Error("No storage node or gateway is available to fetch this file.")
+        }
+
+        for (src in sources) {
+            val bytes = try {
+                src.fetchByCid(cid, maxBytes) ?: src.fetchBySitePath(name, sitePath, maxBytes)
+            } catch (e: IOException) {
+                lastError = "${src.label}: ${e.message ?: "could not connect"}"
+                continue
+            }
+            if (bytes == null) {
+                sawNotFound = true
+                continue
+            }
+            when (val check = verifyBytes(bytes, expectedSha256, expectedSize)) {
+                is HashCheck.Ok -> {
+                    cache.putVerified(expectedSha256, bytes)
+                    return VerifiedFetch.Ok(bytes, src.label)
+                }
+                is HashCheck.Mismatch -> {
+                    hashFailure = "Unverified file refused from ${src.label} — ${check.reason}"
+                }
+            }
+        }
+
+        if (hashFailure != null) {
+            return VerifiedFetch.Unverified(hashFailure)
+        }
+        if (lastError != null) {
+            return VerifiedFetch.Error("Could not fetch file ($lastError).")
+        }
+        if (sawNotFound) {
+            return VerifiedFetch.NotFound
+        }
+        return VerifiedFetch.Error("Could not fetch file.")
+    }
+
+    private fun sniffSingleMime(bytes: ByteArray): String {
+        val head = String(bytes, 0, minOf(bytes.size, 256), StandardCharsets.UTF_8)
+            .removePrefix("\uFEFF")
+            .trimStart()
+            .lowercase()
+        return when {
+            head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head") ||
+                head.startsWith("<body") || head.startsWith("<h1") || head.startsWith("<p") || head.startsWith("<div") -> "text/html"
+            head.startsWith("<svg") || (head.startsWith("<?xml") && head.contains("<svg")) -> "image/svg+xml"
+            else -> "text/plain"
+        }
+    }
+
+    private fun httpGet(url: String, maxBytes: Int, connectTimeoutMs: Int, readTimeoutMs: Int): ByteArray? {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("User-Agent", "logos-node-app")
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 404 || code == 410) return null
+            if (code in 300..399) {
+                throw IOException("Refused redirect (HTTP $code).")
+            }
+            if (code != 200) {
+                throw IOException("HTTP $code")
+            }
+            return HttpLez04AccountFetcher.readCapped(conn.inputStream, maxBytes)
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
+/**
+ * Defense-in-depth HTML sanitizer for verified pages before loading into the locked-down WebView.
+ *
+ * Even though the WebView runs with JavaScript disabled and blocks all external requests in
+ * `shouldInterceptRequest`, this sanitizer strips active tags (`<script>`, `<iframe>`, `<object>`,
+ * `<embed>`, `<applet>`, `<base>`, `<meta http-equiv>`), inline `on*=` event handlers, and
+ * dangerous URI schemes, and injects a strict Content-Security-Policy meta tag.
+ */
+object LnsHtmlSanitizer {
+    const val STRICT_CSP =
+        "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+            "font-src 'self' data:; media-src 'self'; script-src 'none'; connect-src 'none'; " +
+            "object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
+
+    private val STRIP_BLOCK_TAGS = listOf("script", "iframe", "object", "applet", "noscript")
+    private val STRIP_VOID_TAGS = Regex(
+        """<\s*/?\s*(embed|base|frame|frameset)\b[^>]*>""",
+        setOf(RegexOption.IGNORE_CASE),
+    )
+    private val META_HTTP_EQUIV = Regex(
+        """<\s*meta\b[^>]*\bhttp-equiv\s*=[^>]*>""",
+        setOf(RegexOption.IGNORE_CASE),
+    )
+    private val EVENT_HANDLER_ATTR = Regex(
+        """\s+\bon[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""",
+        setOf(RegexOption.IGNORE_CASE),
+    )
+    private val DANGEROUS_URI_ATTR = Regex(
+        """\b(href|src|action|formaction|xlink:href)\s*=\s*(?:"(\s*(?:javascript|vbscript|data\s*:\s*text/html|file|content|intent)\s*:[^"]*)"|'(\s*(?:javascript|vbscript|data\s*:\s*text/html|file|content|intent)\s*:[^']*)')""",
+        setOf(RegexOption.IGNORE_CASE),
+    )
+    private val TITLE_REGEX = Regex(
+        """<\s*title\b[^>]*>(.*?)<\s*/\s*title\s*>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
+    private val HEAD_OPEN_REGEX = Regex("""<\s*head\b[^>]*>""", setOf(RegexOption.IGNORE_CASE))
+    private val VIEWPORT_META_REGEX = Regex("""name\s*=\s*["']?viewport["']?""", setOf(RegexOption.IGNORE_CASE))
+
+    data class PreparedHtml(
+        val html: String,
+        val title: String?,
+    )
+
+    fun prepareForWebView(file: LnsVerifier.VerifiedFile, darkTheme: Boolean): PreparedHtml {
+        val rawText = String(file.bytes, StandardCharsets.UTF_8)
+        if (file.mime == "text/html") {
+            return sanitizeHtml(rawText, file.titleHint)
+        }
+        val bg = if (darkTheme) "#11110F" else "#F4F2EC"
+        val fg = if (darkTheme) "#EDEAE2" else "#1B1A17"
+        val escaped = escapeHtml(rawText)
+        val body = """<!doctype html><html><head><meta charset="utf-8">""" +
+            """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">""" +
+            """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
+            """<style>body{margin:16px;background:$bg;color:$fg;font-family:monospace;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;}</style>""" +
+            """</head><body>$escaped</body></html>"""
+        return PreparedHtml(body, file.titleHint)
+    }
+
+    fun sanitizeHtml(rawHtml: String, titleFallback: String? = null): PreparedHtml {
+        val extractedTitle = TITLE_REGEX.find(rawHtml)?.groupValues?.getOrNull(1)
+            ?.let { decodeBasicEntities(it) }
+            ?.let { LnsUrl.cleanDisplayText(it) }
+            ?.ifEmpty { null }
+            ?: titleFallback
+
+        var clean = rawHtml
+        for (tag in STRIP_BLOCK_TAGS) {
+            val blockRx = Regex(
+                """<\s*$tag\b[^>]*>.*?<\s*/\s*$tag\s*>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            )
+            clean = blockRx.replace(clean, "")
+            val openRx = Regex("""<\s*/?\s*$tag\b[^>]*>""", setOf(RegexOption.IGNORE_CASE))
+            clean = openRx.replace(clean, "")
+        }
+        clean = STRIP_VOID_TAGS.replace(clean, "")
+        clean = META_HTTP_EQUIV.replace(clean, "")
+        clean = EVENT_HANDLER_ATTR.replace(clean, "")
+        clean = DANGEROUS_URI_ATTR.replace(clean) { m -> "${m.groupValues[1]}=\"#blocked\"" }
+
+        val cspTag = """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">"""
+        val viewportTag = if (VIEWPORT_META_REGEX.containsMatchIn(clean)) {
+            ""
+        } else {
+            """<meta name="viewport" content="width=device-width, initial-scale=1">"""
+        }
+        val injection = cspTag + viewportTag
+
+        val headMatch = HEAD_OPEN_REGEX.find(clean)
+        clean = if (headMatch != null) {
+            clean.substring(0, headMatch.range.last + 1) + injection + clean.substring(headMatch.range.last + 1)
+        } else {
+            """<!doctype html><html><head><meta charset="utf-8">$injection</head><body>$clean</body></html>"""
+        }
+
+        return PreparedHtml(clean, extractedTitle)
+    }
+
+    fun escapeHtml(text: String): String = buildString(text.length + 16) {
+        for (ch in text) {
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&#39;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun decodeBasicEntities(s: String): String = s
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+}

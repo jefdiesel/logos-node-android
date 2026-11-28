@@ -1,0 +1,238 @@
+package io.github.jefdiesel.logosnode
+
+import java.net.URI
+
+/**
+ * Pure-Kotlin navigation, subresource interception, verification badge, and history policies
+ * for the Android LNS Browser WebView.
+ *
+ * Verified pages are loaded into the WebView on the RFC 2606 synthetic origin
+ * `https://lns-site.invalid/`. That isolates them completely from `http://127.0.0.1:18190/`
+ * (the wallet server and its `app_key` cookie) and from the public internet.
+ * Every WebView request passes through [decideSubresourceRequest]; anything outside
+ * `https://lns-site.invalid/` is blocked.
+ */
+object LnsLinkPolicy {
+    const val SITE_HOST = "lns-site.invalid"
+    const val SITE_ORIGIN = "https://$SITE_HOST"
+
+    /** Synthetic base URL passed to `WebView.loadDataWithBaseURL` for a verified site path. */
+    fun baseUrlForSitePath(sitePath: String): String {
+        val clean = if (sitePath.startsWith("/")) sitePath else "/$sitePath"
+        return "$SITE_ORIGIN$clean"
+    }
+
+    sealed class NavDecision {
+        data class NavigateLns(val target: LnsUrl.ParsedUrl.Lns) : NavDecision()
+        data class SamePageAnchor(val fragment: String) : NavDecision()
+        data class ConfirmExternalHttps(val url: String) : NavDecision()
+        data class Block(val reason: String) : NavDecision()
+    }
+
+    sealed class SubresourceDecision {
+        data class ServeSiteFile(val sitePath: String) : SubresourceDecision()
+        data class Block(val reason: String) : SubresourceDecision()
+    }
+
+    enum class BadgeKind {
+        HIDDEN,
+        LOADING,
+        VERIFIED,
+        ON_CHAIN,
+        UNVERIFIED,
+    }
+
+    data class BadgeUi(
+        val visible: Boolean,
+        val label: String,
+        val contentDescription: String,
+        val kind: BadgeKind,
+    )
+
+    /**
+     * Decides what should happen when a link is tapped inside a verified LNS page.
+     * - Same-site relative links (`https://lns-site.invalid/...`) navigate inside the browser.
+     * - `lns://...` links navigate inside the browser.
+     * - Safe `https://...` links require an explicit user confirmation dialog before opening outside.
+     * - `cid://`, `http://`, `javascript:`, `data:`, `file:`, `content:`, `intent:`, `mailto:`,
+     *   localhost, private IPs, and malformed links are blocked.
+     */
+    fun decideNavigation(
+        requestUrl: String,
+        currentSiteName: String,
+        currentSitePath: String,
+    ): NavDecision {
+        val trimmed = requestUrl.trim()
+        if (trimmed.isEmpty() || LnsUrl.hasControlOrBidi(trimmed)) {
+            return NavDecision.Block("Blocked malformed link.")
+        }
+        val lower = LnsUrl.lowercaseAscii(trimmed)
+
+        if (lower.startsWith("lns://") || lower.startsWith("lns:")) {
+            return when (val parsed = LnsUrl.parseUrl(trimmed)) {
+                is LnsUrl.ParsedUrl.Lns -> NavDecision.NavigateLns(parsed)
+                is LnsUrl.ParsedUrl.Cid -> NavDecision.Block(
+                    "Unverified link skipped — direct cid:// links have no pinned SHA-256 hash."
+                )
+                is LnsUrl.ParsedUrl.Invalid -> NavDecision.Block(parsed.reason)
+            }
+        }
+
+        if (lower.startsWith("cid://")) {
+            return NavDecision.Block(
+                "Unverified link skipped — direct cid:// links have no pinned SHA-256 hash."
+            )
+        }
+
+        if (lower.startsWith("https://")) {
+            val uri = try {
+                URI(trimmed)
+            } catch (_: Exception) {
+                return NavDecision.Block("Blocked malformed link.")
+            }
+            if (uri.userInfo == null && uri.port == -1 && uri.host?.equals(SITE_HOST, ignoreCase = true) == true) {
+                val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
+                val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
+                val norm = try {
+                    LnsUrl.normalizeSitePath(rawPath)
+                } catch (e: IllegalArgumentException) {
+                    return NavDecision.Block(e.message ?: "Blocked invalid path.")
+                }
+                val curNorm = try {
+                    LnsUrl.normalizeSitePath(currentSitePath).path
+                } catch (_: Exception) {
+                    "/"
+                }
+                if (fragment.isNotEmpty() && norm.path == curNorm) {
+                    return NavDecision.SamePageAnchor(fragment)
+                }
+                val canonical = if (norm.path == "/") {
+                    "lns://$currentSiteName$fragment"
+                } else {
+                    "lns://$currentSiteName${norm.path}$fragment"
+                }
+                return NavDecision.NavigateLns(
+                    LnsUrl.ParsedUrl.Lns(
+                        name = currentSiteName,
+                        path = norm.path,
+                        segments = norm.segments,
+                        trailingSlash = norm.trailingSlash,
+                        fragment = fragment,
+                        canonical = canonical,
+                    )
+                )
+            }
+
+            return if (LnsUrl.isSafeExternalHttpsUrl(trimmed)) {
+                NavDecision.ConfirmExternalHttps(trimmed)
+            } else {
+                NavDecision.Block("Blocked unsafe external link.")
+            }
+        }
+
+        // Everything else (http:, javascript:, data:, file:, content:, intent:, mailto:, etc.) is refused.
+        return NavDecision.Block("Blocked unsupported link scheme.")
+    }
+
+    /**
+     * Decides whether a WebView subresource request (`shouldInterceptRequest`) may be served.
+     * ONLY same-site paths on `https://lns-site.invalid/` (excluding script extensions) are allowed;
+     * every external URL, loopback URL, `file://`, and `content://` request is blocked.
+     */
+    fun decideSubresourceRequest(requestUrl: String): SubresourceDecision {
+        val trimmed = requestUrl.trim()
+        if (trimmed.isEmpty() || LnsUrl.hasControlOrBidi(trimmed)) {
+            return SubresourceDecision.Block("Blocked malformed subresource URL.")
+        }
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return SubresourceDecision.Block("Blocked invalid subresource URL.")
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return SubresourceDecision.Block("Blocked non-HTTPS subresource request.")
+        }
+        if (uri.userInfo != null || uri.port != -1 || !uri.host.equals(SITE_HOST, ignoreCase = true)) {
+            return SubresourceDecision.Block("Blocked external network request from page.")
+        }
+        val rawPath = uri.rawPath.orEmpty().ifEmpty { "/" }
+        val norm = try {
+            LnsUrl.normalizeSitePath(rawPath)
+        } catch (e: IllegalArgumentException) {
+            return SubresourceDecision.Block(e.message ?: "Blocked invalid subresource path.")
+        }
+        if (LnsLinks.isBlockedScriptPath(norm.path)) {
+            return SubresourceDecision.Block("Blocked script resource.")
+        }
+        return SubresourceDecision.ServeSiteFile(norm.path)
+    }
+
+    /** Verification badge state matching the desktop browser rules (hidden on home/no-site, reset on nav/error). */
+    fun badgeFor(status: LnsVerifier.VerificationStatus): BadgeUi = when (status) {
+        LnsVerifier.VerificationStatus.NONE -> BadgeUi(
+            visible = false,
+            label = "",
+            contentDescription = "",
+            kind = BadgeKind.HIDDEN,
+        )
+        LnsVerifier.VerificationStatus.LOADING -> BadgeUi(
+            visible = true,
+            label = "Checking…",
+            contentDescription = "Checking site verification",
+            kind = BadgeKind.LOADING,
+        )
+        LnsVerifier.VerificationStatus.VERIFIED -> BadgeUi(
+            visible = true,
+            label = "Verified",
+            contentDescription = "Verified. Every file matched the hash in the LNS record from your LEZ RPC. Tap for details.",
+            kind = BadgeKind.VERIFIED,
+        )
+        LnsVerifier.VerificationStatus.ON_CHAIN -> BadgeUi(
+            visible = true,
+            label = "On chain",
+            contentDescription = "Verified on chain. Page stored directly in the LNS record from your LEZ RPC. Tap for details.",
+            kind = BadgeKind.ON_CHAIN,
+        )
+        LnsVerifier.VerificationStatus.UNVERIFIED -> BadgeUi(
+            visible = true,
+            label = "Unverified",
+            contentDescription = "Unverified. Content could not be verified and is not shown. Tap for details.",
+            kind = BadgeKind.UNVERIFIED,
+        )
+    }
+
+    /** Simple bounded back/forward navigation stack for the single-page LNS browser. */
+    class BrowserHistory(private val maxEntries: Int = 100) {
+        private val entries = ArrayList<String>()
+        private var index = -1
+
+        val canGoBack: Boolean get() = index > 0
+        val canGoForward: Boolean get() = index in 0 until (entries.size - 1)
+        val current: String? get() = if (index in entries.indices) entries[index] else null
+        val size: Int get() = entries.size
+
+        fun push(url: String) {
+            if (current == url) return
+            while (entries.size - 1 > index) {
+                entries.removeAt(entries.lastIndex)
+            }
+            entries.add(url)
+            if (entries.size > maxEntries) {
+                entries.removeAt(0)
+            }
+            index = entries.lastIndex
+        }
+
+        fun goBack(): String? {
+            if (!canGoBack) return null
+            index--
+            return entries[index]
+        }
+
+        fun goForward(): String? {
+            if (!canGoForward) return null
+            index++
+            return entries[index]
+        }
+    }
+}
