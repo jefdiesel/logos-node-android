@@ -172,10 +172,10 @@ class LnsNameResolver(
         const val GRACE_MS = 2_592_000_000L // 30 days
         const val MAX_RECORD_SEALED = 12 * 1024
         const val MAX_PAGE_SEALED = 81_920 + 256
+        const val MAX_STATE_BYTES = 128 * 1024
         // The RPC sends state as a JSON array of numbers (up to 4 characters a byte), so the reply cap is
         // 4x the largest state plus room for the envelope: an 80 KiB on-chain page is about 320 KiB of JSON.
         const val MAX_RPC_REPLY_BYTES = 4 * MAX_STATE_BYTES + 64 * 1024
-        const val MAX_STATE_BYTES = 128 * 1024
         private const val MAX_DERIVE_CACHE = 64
 
         /**
