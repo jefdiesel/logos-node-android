@@ -556,7 +556,7 @@ class Signer04:
                            stdin=None if stdin is not None else subprocess.DEVNULL, capture_output=True, timeout=timeout, umask=0o077)
         return p.returncode, p.stdout, p.stderr
 
-    def restore(self, phrase):
+    def restore(self, phrase, derived=False):
         """(http status, reply). The accounts the desktop's phrase derives (`names module restore`: 16 public, as the
         desktop restores), on a phone with no LEZ 0.4 wallet yet. The phrase is in memory only, for this call."""
         if not self.available():
@@ -595,7 +595,7 @@ class Signer04:
             if not public:
                 self.discard()
                 return 502, {"error": TEXT["restore_failed"]}
-            self.save(accounts=public, main=public[0], public_key=None, faucet=None)
+            self.save(accounts=public, main=public[0], public_key=None, faucet=None, derived=bool(derived))   # (one write)
             pk = self.public_key_of(public[0])
             if pk:
                 self.save(public_key=pk)
@@ -641,10 +641,9 @@ class Signer04:
             phrase = derived_phrase(secret)
         finally:
             secret = None
-        code, obj = self.restore(phrase)
+        code, obj = self.restore(phrase, derived=True)
         phrase = None
         if code == 200:
-            self.save(derived=True)
             try:
                 os.remove(self.noauto_file)
             except OSError:
