@@ -439,7 +439,8 @@
   // read again every 30 s while the NFTs screen or Settings > Names shows
   function every() { clearInterval(timer); timer = setInterval(() => { if ((onScreen() || namesShown()) && document.visibilityState === "visible") load(); }, 30000); }
   window.NFT04 = { lock, show, open, net: () => window.NET04.net(), last: () => last,
-    names: () => { if (!namesShown()) return; load(true); setTimeout(() => { if (namesShown()) load(true); }, 3000); if (!timer) every(); },
+    // (read at once, then again after 3 s and 10 s: the server reads newly added names in the background)
+    names: () => { if (!namesShown()) return; load(true); for (const ms of [3000, 10000]) setTimeout(() => { if (namesShown()) load(true); }, ms); if (!timer) every(); },
     // the names Settings > Names lists, or null until read; peekNames() reads them once (for the Wallet's card)
     namesKnown: () => namesKnown, peekNames: () => { if (namesKnown === null) load(true, true); } };
 })();

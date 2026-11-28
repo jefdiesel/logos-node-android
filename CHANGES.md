@@ -7,6 +7,9 @@
   straight away with "Updated 12:03, refreshing…" under it until a fresh read lands. With nothing ever read, the slot is
   empty and the line says "Updating…". When the network or node is down, the line names the problem with the time of
   the last read.
+- **The browser no longer starts the wallet's process.** It tells the wallet it is in front only when the wallet's
+  process is already running. The browser e2e caught this: since 0.5.35 a browser opened on its own started the
+  wallet process. Settings > Names also reads again after 10 s, as well as at once and after 3 s.
 - **Hidden balances look the same on every row:** the same "••••••" at the balance's size. Loading never goes in the
   balance slot; it is said on the small line under it, so hidden + loading shows the mask and "Updating…". TalkBack
   says "balance hidden".

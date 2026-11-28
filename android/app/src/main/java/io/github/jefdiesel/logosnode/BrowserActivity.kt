@@ -190,7 +190,7 @@ class BrowserActivity : Activity() {
     // just sits in front (review 2). Leaving the app from here (Home, the screen off) reports "hidden".
     private val inApp = object : Runnable {
         override fun run() {
-            io.execute { WalletLock.report(this@BrowserActivity, "visible") }
+            io.execute { WalletLock.report(this@BrowserActivity, "visible", onlyIfRunning = true) }
             main.postDelayed(this, IN_APP_EVERY_MS)
         }
     }
@@ -201,7 +201,7 @@ class BrowserActivity : Activity() {
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastUse >= IN_APP_EVERY_MS) {
             lastUse = now
-            io.execute { WalletLock.report(this, "browsing") }
+            io.execute { WalletLock.report(this, "browsing", onlyIfRunning = true) }
         }
     }
 
@@ -214,7 +214,7 @@ class BrowserActivity : Activity() {
     override fun onStop() {
         main.removeCallbacks(inApp)
         // left the app from here; not when going back to the wallet's screen (finishing): that screen reports itself
-        if (!isFinishing) io.execute { WalletLock.report(this, "hidden") }
+        if (!isFinishing) io.execute { WalletLock.report(this, "hidden", onlyIfRunning = true) }
         super.onStop()
     }
 

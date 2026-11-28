@@ -52,13 +52,24 @@ object WalletLock {
      * Node screen counts as being in the app: only the idle auto-lock applies while it shows, and leaving the app from
      * it starts the minute. "visible" never reopens a locked wallet. Blocks; off the main thread. Failures are ignored.
      */
-    fun report(context: Context, state: String) {
+    fun report(context: Context, state: String, onlyIfRunning: Boolean = false) {
         if (state != "visible" && state != "hidden" && state != "browsing") return
+        // (the LNS browser, in its own process: never start the wallet's process just to tell it something; with no
+        // wallet process there is no open wallet to keep open; the browser e2e checks the browser starts no other)
+        if (onlyIfRunning && !walletRunning(context)) return
         try {
             context.contentResolver.call(Uri.parse("content://${authority(context)}"), VISIBILITY, state, null)
         } catch (e: Exception) {
             Log.w(TAG, "couldn't tell the wallet $state: ${e.javaClass.simpleName}")
         }
+    }
+
+    /** Whether the wallet's own process (":wallet") is running now (this app's processes only). */
+    fun walletRunning(context: Context): Boolean = try {
+        val am = context.getSystemService(android.app.ActivityManager::class.java)
+        am?.runningAppProcesses?.any { it.processName == context.packageName + ":wallet" } == true
+    } catch (_: Exception) {
+        false
     }
 
     /** In the wallet's process: server.native_visibility(state). */

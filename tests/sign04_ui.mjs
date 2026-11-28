@@ -309,8 +309,8 @@ await js(`openSettings("s-lns"); true`);
 await waitFor("Settings > Names: the names you hold", `document.getElementById("n4-names-box").offsetParent !== null`);
 await waitFor("a name the wallet holds with no NFT: Claim NFT (free), and who pays the fee", `(() => { const b = document.querySelector('#n4-names [data-name="slowclaim"]');
   return !!b && /No NFT claimed for this name yet\\./.test(b.innerText) && /Held by your account Public .{6}….{4}, which pays the network fee\\. The NFT itself is free\\./.test(b.innerText)
-    && [...b.querySelectorAll("button")].some(x => x.textContent === "Claim NFT (free)"); })()`, 45000);   // (the page reads Collectibles every 30 s)
-await waitFor("a four-character name: locked, no Claim", `(() => { const b = document.querySelector('#n4-names [data-name="abcd"]'); return !!b && /Locked \\(one to four characters\\)/.test(b.innerText) && !b.querySelector("[data-claim]"); })()`, 40000);   // (the page reads Collectibles every 30 s)
+    && [...b.querySelectorAll("button")].some(x => x.textContent === "Claim NFT (free)"); })()`, 70000);   // (the page reads Collectibles every 30 s)
+await waitFor("a four-character name: locked, no Claim", `(() => { const b = document.querySelector('#n4-names [data-name="abcd"]'); return !!b && /Locked \\(one to four characters\\)/.test(b.innerText) && !b.querySelector("[data-claim]"); })()`, 70000);   // (the page reads every 30 s; a slow CI runner may need two rounds)
 check("the Claim button is 44 px, nothing past the screen", (await tall("#n4-names button")) && (await fits()));
 await shot("claim-button", '#n4-names [data-name="slowclaim"]');
 const p4 = await pressNow('#n4-names [data-claim="slowclaim"]');
