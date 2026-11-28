@@ -77,7 +77,19 @@ adb shell "$D/storage --help" > "$OUT/help.txt" 2>&1 || true
 grep -q -- '--advertise-content' "$OUT/help.txt" && say "- --help lists --advertise-content" || say "- --help: see help.txt"
 
 # holder: a normal node (advertises, default quota)
-adb shell "cd $D && nohup ./storage --data-dir=$D/h --api-port=$HP --listen-port=$HL --nat=extip:127.0.0.1 --log-level=info > h.log 2>&1 & echo \$! > h.pid"
+adb shell "cd $D; nohup ./storage --data-dir=$D/h --api-port=$HP --listen-port=$HL --nat=extip:127.0.0.1 --log-level=info > $D/h.log 2>&1 < /dev/null & echo \$! > $D/h.pid"
+sleep 4
+probe() { # device-side check that the ports really listen
+  local p; p=$(adb shell cat $D/$1.pid | tr -d '\r')
+  {
+    echo "== $1 pid $p alive: $(adb shell "[ -d /proc/$p ] && echo yes || echo no")"
+    echo "== sockets: $(adb shell "ls -l /proc/$p/fd 2>/dev/null" | grep -c socket)"
+    echo "== /proc/$p/net/tcp"; adb shell "cat /proc/$p/net/tcp /proc/$p/net/tcp6"
+    echo "== threads"; adb shell "for t in /proc/$p/task/*; do echo \$(cat \$t/comm) \$(cut -d' ' -f3 \$t/stat) \$(cat \$t/wchan); done"
+    for port in $2 $3; do echo "== nc $port: $(adb shell "printf 'GET /api/storage/v1/peerid HTTP/1.0\r\n\r\n' | nc -w 3 127.0.0.1 $port 2>&1 | head -c 200")"; done
+  } >> "$OUT/probe-$1.txt" 2>&1
+}
+probe h $HP $HL
 waitapi 1$HP holder || fail "holder API never came up"
 HPID=$(adb shell cat $D/h.pid | tr -d '\r')
 api 1$HP debug/info 20 > "$OUT/holder-info.json" 2>&1 || say "- holder debug/info failed: $(head -c 200 "$OUT/holder-info.json")"
@@ -95,7 +107,7 @@ say "- uploaded to holder: 1 MiB $CID1, 10 MiB $CID10"
 CFLAGS="--data-dir=$D/c --api-port=$CP --listen-port=$CL --nat=extip:127.0.0.1 --advertise-content=false --storage-quota=256MiB --max-peers=16 --log-level=info"
 say "- client flags: \`$CFLAGS\`"
 T0=$(now)
-adb shell "cd $D && nohup ./storage $CFLAGS > c.log 2>&1 & echo \$! > c.pid"
+adb shell "cd $D; nohup ./storage $CFLAGS > $D/c.log 2>&1 < /dev/null & echo \$! > $D/c.pid"
 waitapi 1$CP client || fail "client API never came up"
 CPID=$(adb shell cat $D/c.pid | tr -d '\r')
 sleep 5
