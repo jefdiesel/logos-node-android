@@ -31,8 +31,8 @@ Open it from the **Browser** tab in the bottom navigation bar.
   `data:`, `blob:`, `cid://`, `lns://`, and paths not in the tree.
 - **Tap to play.** Every element is rebuilt from scratch with `controls` and `preload="none"`. `autoplay` (muted or
   not), `<track>`, fallback content and every other attribute are dropped. Kept: `width`, `height`, `loop`, `muted`,
-  a same-site image `poster`, `id`, `class`, `style`, `title`, `aria-label`. Nothing is downloaded until the person
-  taps play.
+  a same-site image `poster`, `id`, `class`, `style`, `title`, `aria-label`. The player gets `controlslist="nodownload"`
+  (no download item in its menu). Nothing is downloaded until the person taps play.
 - **The size, shown before playing.** A line under the player says, for example, "Video, 2.1 MB. Tap play to
   download it; it is checked against the site's hash before it plays." The size comes from the tree when a v1
   manifest pins it. Otherwise it is asked of the source as a hint: the Storage node's

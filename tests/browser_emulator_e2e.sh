@@ -328,6 +328,7 @@ answer_metered() {  # if "Download on mobile data?" comes up, answer Download (t
     dump "$1-ask"
     if has "$1-ask" "T|Download on mobile data?"; then
       echo "INFO: $1: asked before downloading on a metered network; answering Download"
+      ASKED=1
       local bb; bb=$(grep -io 'text="download"[^>]*bounds="[^"]*"' "$OUT/$1-ask.xml" | grep -o 'bounds="[^"]*"' | head -1)
       read -r a b c d <<<"$(echo "$bb" | tr -c '0-9' ' ')"
       adb shell input tap $(( (a + c) / 2 )) $(( (b + d) / 2 ))
@@ -398,10 +399,23 @@ else
       fail "fixvideo: the clip did not play after a tap: $s1"
     fi
     adb logcat -d -s chromium:V 2>/dev/null | grep -iE "media|video" | tail -5 | sed 's/^/INFO: chromium: /'
-    # seeking from the checked copy (byte ranges)
-    cdp eval 'document.getElementById("v1").currentTime = 1.5' >/dev/null; sleep 3
-    s1=$(vstate v1); echo "INFO: v1 after a seek to 1.5 s: $s1"
-    [ "$(jget "$s1" err)" = 0 ] && pass "fixvideo: seeking works from the checked copy" || fail "fixvideo: error after a seek: $s1"
+    # byte ranges from the checked copy (the clip's index is at its end), and seeking in it
+    if grep -qE "LnsMedia.*media /clip.mp4: served from the checked copy, Range bytes=[1-9][0-9]*- -> 206" "$OUT/logcat.txt"; then
+      [ -n "$played" ] && pass "fixvideo: a range past the start was served from the checked copy (206) and the clip played through" \
+        || fail "fixvideo: ranges were served but the clip did not play"
+    else
+      echo "INFO: fixvideo: this WebView read the whole clip in one request (no range past the start was asked)"
+    fi
+    grep -qE "LnsMedia.*media /clip.mp4: served.* -> 416" "$OUT/logcat.txt" && fail "fixvideo: the player asked for a range past the end (416)"
+    if [ -n "$played" ]; then
+      cdp eval 'document.getElementById("v1").currentTime = 1.5' >/dev/null; sleep 3
+      s1=$(vstate v1); echo "INFO: v1 after a seek to 1.5 s: $s1"
+      if [ "$(jget "$s1" err)" = 0 ] && python3 -c 'import sys; sys.exit(0 if abs(float(sys.argv[1]) - 1.5) < 0.6 else 1)' "$(jget "$s1" t)" 2>/dev/null; then
+        pass "fixvideo: seeking in the played clip works (no error, at 1.5 s)"
+      else
+        fail "fixvideo: seeking after playing failed: $s1"
+      fi
+    fi
   else
     fail "fixvideo: page not Verified: $(grep '^T|' "$OUT/vid.txt" | tr '\n' ' ' | cut -c1-200)"
   fi
@@ -443,7 +457,14 @@ else
     grep -q "GET /api/storage/v1/data/zDvZFixtureVidBig0001/network/stream" "$OUT/fixture/storage.log" \
       && fail "fixbigvideo: the oversize file was downloaded" || pass "fixbigvideo: the oversize file was never downloaded"
     dom_has big "Video, size not known (up to 1 MB)." || fail "fixbigvideo: no 'size not known' line for big2.mp4"
+    # on mobile data (Wi-Fi off: the emulator's cellular network, metered) a file of unknown size is asked about first
+    adb shell svc wifi disable >/dev/null 2>&1; sleep 5
+    echo "INFO: metered now: $(adb shell dumpsys netpolicy 2>/dev/null | grep -m1 -iE 'metered' | tr -d '\r' | cut -c1-120)"
+    ASKED=0
     play_tap big vu zDvZFixtureVidBig0002
+    [ "$ASKED" = 1 ] && pass "fixbigvideo: on mobile data the browser asked before downloading a file of unknown size" \
+      || fail "fixbigvideo: on mobile data, no question before downloading a file of unknown size"
+    adb shell svc wifi enable >/dev/null 2>&1
     if wait_for big-refused "T|Video not played: it is over this browser's 1 MB limit (Settings > Browser)."; then
       vu=$(vstate vu)
       [ "$(jget "$vu" played)" = 0 ] && [ "$(jget "$vu" t)" = 0 ] \

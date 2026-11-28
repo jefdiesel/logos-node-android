@@ -1367,7 +1367,11 @@ class BrowserActivity : Activity() {
     companion object {
         const val EXTRA_INITIAL_URL = "initial_url"
         private const val TAG = "LnsMedia"
-        /** False: the WebView applies a request's Range to the stream itself (checked on API 30 and 35, browser-video-spike). */
+        /**
+         * False: the WebView applies a request's Range to the stream it is given (it skips to the start itself), so a 206
+         * gets the whole checked file. Seen in the emulator test (run 46163625123, API 30 and 35): `Range: bytes=655360-`
+         * answered this way and the clip, whose index is at its end, played to the end.
+         */
         private const val MEDIA_STREAM_SLICED = false
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT

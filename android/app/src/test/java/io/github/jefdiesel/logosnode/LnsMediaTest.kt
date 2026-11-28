@@ -34,7 +34,7 @@ class LnsMediaTest {
         assertFalse(out, out.contains("preload=\"auto\""))
         assertFalse(out, out.contains("onplay"))
         assertFalse(out, out.contains("crossorigin"))
-        assertTrue(out, out.contains("<video controls preload=\"none\" playsinline src=\"/.lns-media/$token/clip.mp4\""))
+        assertTrue(out, out.contains("<video controls preload=\"none\" controlslist=\"nodownload\" playsinline src=\"/.lns-media/$token/clip.mp4\""))
         assertTrue(out, out.contains(" width=\"320\" height=\"240\""))
         assertTrue(out, out.contains(" loop"))
         assertTrue(out, out.contains(" muted"))
@@ -65,6 +65,21 @@ class LnsMediaTest {
         assertFalse(out, out.contains("<audio", ignoreCase = true))   // unclosed: removed, never a player
         assertEquals(1, Regex("<video ").findAll(out).count())
         assertTrue(out.contains("<p>b</p>"))
+    }
+
+    @Test fun removingAStrayTagNeverJoinsTheTextAroundItIntoANewPlayer() {
+        val plans = mapOf("/clip.mp4" to playable())
+        for (html in listOf(
+            """<vid<video>eo src="x.mp4" autoplay muted>""",
+            """<vid<audio>eo src="x.mp4" autoplay>""",
+            """<vi<source src=a>deo src="clip.mp4" autoplay></vi<track>deo>""",
+            """<vid<video></video>eo src="clip.mp4" autoplay></vid</video>eo>""",
+            """<au<video/>dio autoplay src="a.mp3">""",
+        )) {
+            val out = rewrite(html, plans)
+            assertFalse(out, Regex("<(video|audio)\\b", RegexOption.IGNORE_CASE).containsMatchIn(out.replace(Regex("<video controls preload=\"none\"[^>]*></video>"), "")))
+            assertFalse(out, Regex("<\\w*(video|audio)[^>]*autoplay", RegexOption.IGNORE_CASE).containsMatchIn(out))
+        }
     }
 
     // ---- same-site files only ----
@@ -171,7 +186,7 @@ class LnsMediaTest {
         assertFalse(big, big.contains("<video"))
         assertTrue(big, big.contains("Video not loaded: it is 80 MB, over this browser&#39;s 50 MB limit (Settings &gt; Browser)."))
         val unknown = rewrite("""<audio src="a.mp3"></audio>""", mapOf("/a.mp3" to LnsMedia.Plan.Playable(token, "audio/mpeg", null, cap)))
-        assertTrue(unknown, unknown.contains("<audio controls preload=\"none\" src=\"/.lns-media/$token/a.mp3\""))
+        assertTrue(unknown, unknown.contains("<audio controls preload=\"none\" controlslist=\"nodownload\" src=\"/.lns-media/$token/a.mp3\""))
         assertTrue(unknown, unknown.contains("Audio, size not known (up to 50 MB)."))
     }
 

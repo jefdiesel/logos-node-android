@@ -187,11 +187,12 @@ object LnsMedia {
      * removed. A file with no plan (none was made for it) is not loaded.
      */
     fun rewrite(html: String, pageSitePath: String, plans: Map<String, Plan>): String {
-        // Stray tags are removed from the page's own markup only, never from the players written here.
+        // Stray tags are removed from the page's own markup only, never from the players written here. Each becomes a
+        // space, not nothing, so the text around it can't join into a new tag (`<vid<video>eo autoplay>`).
         val out = StringBuilder(html.length + 256)
         var last = 0
         for (m in ELEMENT_RE.findAll(html)) {
-            out.append(STRAY_RE.replace(html.substring(last, m.range.first), ""))
+            out.append(STRAY_RE.replace(html.substring(last, m.range.first), " "))
             val el = elementOf(m, pageSitePath)
             val plan = if (el.sitePath == null) {
                 Plan.Refused(el.refusal ?: "it is not a file of this site")
@@ -201,7 +202,7 @@ object LnsMedia {
             out.append(render(el, plan, pageSitePath))
             last = m.range.last + 1
         }
-        out.append(STRAY_RE.replace(html.substring(last), ""))
+        out.append(STRAY_RE.replace(html.substring(last), " "))
         return out.toString()
     }
 
@@ -210,7 +211,7 @@ object LnsMedia {
         sb.append("<div class=\"lns-media\" style=\"margin:12px 0;max-width:100%\">")
         if (plan is Plan.Playable && el.sitePath != null) {
             val tag = el.kind.tag
-            sb.append('<').append(tag).append(" controls preload=\"none\"")
+            sb.append('<').append(tag).append(" controls preload=\"none\" controlslist=\"nodownload\"")
             if (el.kind == Kind.VIDEO) sb.append(" playsinline")
             sb.append(" src=\"").append(escapeAttr(tokenPath(plan.token, el.sitePath))).append('"')
             val a = el.attrs
