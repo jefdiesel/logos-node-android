@@ -87,6 +87,7 @@ await waitFor("the page loads, locked", `document.readyState === "complete" && !
 await js(`sessionStorage.setItem("session", ${JSON.stringify(session)}); true`);
 await cdp("Page.navigate", { url: BASE + "/" });
 await waitFor("unlocked", `!document.getElementById("v-open").hidden`);
+await js(`document.getElementById("tok-lez04").click(); true`);      // LEZ's row under Tokens: its part (kept over reloads)
 
 // ---- LEZ 0.4, not set up yet: one small card with two choices; no phrase until one is tapped ----
 await waitFor("LEZ 0.4: the 'Add a LEZ 0.4 account' card", `document.getElementById("s4-setup").offsetParent !== null`);

@@ -46,7 +46,18 @@
     <p class="note" id="n4-private"></p>
     <div class="row" style="margin-top:10px"><button type="button" id="n4-send">Send</button><button type="button" id="n4-recv">Receive</button></div>
     <button type="button" class="notice" id="n4-na" role="status" hidden>Add a LEZ 0.4 account first (above).</button>`;
-  view.hidden = false;
+  // its row under Tokens, next to the Logos coins; #net04 shows while it is picked (index.html's walletToken)
+  const row = walletToken({ id: "lez04", name: "LEZ", net: "LEZ 0.4, a separate test network", initials: "LEZ", panels: { top: "net04" } });
+  row.setAttribute("aria-label", "LEZ, on LEZ 0.4, a separate test network");
+  const rowAmt = row.querySelector(".tok-amt");
+  let rowNative = null;                    // this phone's own LEZ balance as last read, null for none
+  const drawRow = () => {
+    rowAmt.replaceChildren(rowNative != null ? Object.assign(document.createElement("span"), { textContent: amt(rowNative) })
+      : Object.assign(document.createElement("span"), { className: "ph", textContent: "—" }));
+    if (typeof fitAmt === "function") fitAmt(rowAmt);
+  };
+  drawRow();
+  $("b-eye").addEventListener("click", drawRow);          // (index.html flips balHidden first: its listener came first)
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const hhmm = t => {            // the time, and the date too when it isn't today
@@ -62,6 +73,9 @@
     const says = [d.reset, d.unreachable && (d.unreachable + (d.read_at ? " Last read " + hhmm(d.read_at) + "." : "")), d.tokens_error].filter(Boolean);
     st.hidden = !says.length; st.textContent = says.join(" ");
     $("n4-private").textContent = d.private || "";
+    // the row under Tokens: this phone's own LEZ account's balance; "—" until there is one (or it can't be read)
+    const own = d.accounts.find(a => a.own && a.status === "ok");
+    rowNative = own ? own.native : null; drawRow();
     const box = $("n4-accts"); box.replaceChildren();
     if (!d.accounts.length) box.append(el("p", "note", window.SIGN04 && window.SIGN04.available()
       ? "No LEZ 0.4 account on this phone yet. Add one (above), or watch an address in Settings → Network."
@@ -182,6 +196,7 @@
     $("n4-watch-m").className = "msg"; $("n4-net-m").className = "msg"; $("n4-state").hidden = true; $("n4-na").hidden = true;
     for (const id of ["n4-watch", "n4-net-url", "n4-net-id"]) $(id).value = "";
     clearInterval(timer); timer = null; started = false; netRead = false;
+    rowNative = null; drawRow();
   }
 
   $("n4-net-ours").addEventListener("click", () => setNetwork({ ours: true }, $("n4-net-ours")));

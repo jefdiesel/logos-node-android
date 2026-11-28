@@ -575,14 +575,32 @@ async function api(path, body) {
 }
 function setToken(t) { token = t; try { t ? sessionStorage.setItem("session", t) : sessionStorage.removeItem("session"); } catch (e) {} }
 // ---- the Wallet: the token list (Logos, the node's own coins), then Send / Receive / Activity for the one picked ----
-// TOKENS is the list, in order: Logos, with the rows and panels in the page. (LEZ 0.4 has its own part below the list:
-// /net04/net04.js.)
+// TOKENS is the list, in order: Logos, with the rows and panels in the page, then LEZ (the Android app's LEZ 0.4,
+// added by /net04/net04.js with walletToken: its row under Tokens, its whole part #net04 as the one panel, shown in
+// place of Logos' Send / Receive / Activity while it is picked; Jef 2026-11-28, "LEZ as a row under Tokens").
 const TOKENS = [{ id: "logos", name: "Logos", row: $("tok-logos"), panels: { send: "p-send", recv: "p-recv", hist: "p-hist" },
   onShow: tab => { if ($("v-open").hidden) return; if (tab === "recv") drawRecvQr(); if (tab === "hist") loadHistory(); } }];   // nothing is asked while locked
 let tokSel = "logos", wTab = "hist";
+/** Adds a token row under Tokens (once): {id, name, net, initials, panels: {top}}; returns its row. */
+function walletToken(t) {
+  let have = TOKENS.find(x => x.id === t.id);
+  if (!have) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "tok"; b.id = "tok-" + t.id;
+    b.setAttribute("role", "radio"); b.setAttribute("aria-checked", "false");
+    b.innerHTML = '<span class="tok-ic" aria-hidden="true"></span><span class="tok-t"><b></b><small></small></span><span class="tok-amt"></span>';
+    b.addEventListener("click", () => walletPick(t.id));
+    $("tokens").append(b);
+    have = Object.assign({ row: b }, t); TOKENS.push(have);
+    try { if (sessionStorage.getItem("token-picked") === t.id) tokSel = t.id; } catch (e) {}   // (kept over a reload)
+  } else Object.assign(have, t);
+  have.row.querySelector(".tok-ic").textContent = have.initials || have.name.slice(0, 3).toUpperCase();
+  have.row.querySelector("b").textContent = have.name; have.row.querySelector("small").textContent = have.net || "";
+  walletShow();
+  return have.row;
+}
 /** Picks a token (its row marked), and optionally a tab: "send", "recv" or "hist". */
 function walletPick(id, tab) {
-  if (TOKENS.find(x => x.id === id)) tokSel = id;
+  if (TOKENS.find(x => x.id === id)) { tokSel = id; try { sessionStorage.setItem("token-picked", id); } catch (e) {} }
   if (tab) wTab = tab;
   walletShow();
 }
@@ -593,6 +611,10 @@ function walletShow() {
     for (const k of ["send", "recv", "hist"]) { const p = x.panels && $(x.panels[k]); if (p) p.hidden = !(x === t && k === wTab); }
     const top = x.panels && x.panels.top && $(x.panels.top); if (top) top.hidden = x !== t;     // e.g. Get LEZ, whatever the tab
   }
+  // a token with no Send / Receive / Activity panels of its own (LEZ: its part has its own buttons): no tabs, and
+  // the Logos node's line goes too
+  const tabs = !!(t.panels && (t.panels.send || t.panels.recv || t.panels.hist));
+  document.querySelector(".wtabs").hidden = !tabs; $("m-sync").hidden = t.id !== "logos";
   for (const [b, k] of [["t-send", "send"], ["t-recv", "recv"], ["t-act", "hist"]]) {
     $(b).setAttribute("aria-selected", String(k === wTab)); $(b).setAttribute("aria-controls", (t.panels && t.panels[k]) || "");
   }

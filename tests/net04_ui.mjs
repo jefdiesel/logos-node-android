@@ -84,11 +84,19 @@ const tall = (sel) => js(`[...document.querySelectorAll(${JSON.stringify(sel)})]
 const again = async () => { await js(`openSettings(); true`); await toWallet(); };      // the Wallet shown again: it reads at once
 
 // ---- the Wallet: the Logos coins, then LEZ 0.4 below them; no network switch any more ----
-await waitFor("the Logos coins and LEZ 0.4, both on the Wallet", `document.getElementById("tokens").offsetParent !== null && document.querySelector(".wtabs").offsetParent !== null && document.getElementById("net04").offsetParent !== null`);
-check("LEZ 0.4 comes after the Logos coins, under its own heading", await js(`(() => { const t = document.getElementById("tokens").getBoundingClientRect(), v = document.getElementById("net04"); return v.getBoundingClientRect().top > t.bottom && v.querySelector(".n4-head").textContent === "LEZ 0.4"; })()`));
+// LEZ is a row under Tokens, after the Logos coins (Jef 2026-11-28); its part shows in place of Logos' tabs when picked
+await waitFor("the Logos coins and LEZ, both rows under Tokens", `(() => { const r = [...document.querySelectorAll("#tokens .tok")].map(b => b.id);
+  return r.join(",") === "tok-logos,tok-lez04" && document.getElementById("tok-lez04").offsetParent !== null; })()`);
+check("the LEZ row says it is a separate network", /LEZ 0\.4, a separate test network/.test(await js(`document.getElementById("tok-lez04").innerText`)));
+check("Logos picked first: its tabs show, LEZ 0.4's part doesn't", await js(`document.querySelector(".wtabs").offsetParent !== null && document.getElementById("net04").offsetParent === null`));
+await js(`document.getElementById("tok-lez04").click(); true`);
+await waitFor("LEZ picked: its part shows under the list, Logos' tabs and node line go", `document.getElementById("net04").offsetParent !== null && document.querySelector(".wtabs").offsetParent === null
+  && document.getElementById("tok-lez04").getAttribute("aria-checked") === "true" && document.getElementById("m-sync").hidden`);
+check("LEZ 0.4 comes after the token list, under its own heading", await js(`(() => { const t = document.getElementById("tokens").getBoundingClientRect(), v = document.getElementById("net04"); return v.getBoundingClientRect().top >= t.bottom && v.querySelector(".n4-head").textContent === "LEZ 0.4"; })()`));
 check("no network switch anywhere, no LEZ 0.3", !(await js(`!!document.querySelector("#nw-03, #nw-04, #net-line, #net-sw")`)) && !/LEZ 0\.3/.test(await js(`document.body.textContent`)));
 await waitFor("the phone's own LEZ account, read from LEZ 0.4: LEZ and 0.1 wETH", `(() => { const t = document.getElementById("n4-accts").innerText;
   return /This phone's LEZ account/.test(t) && t.includes(${JSON.stringify(OWN)}) && /LEZ: 23,786,858/.test(t) && /wETH: 0\\.1\\b/.test(t) && /Wrapped Sepolia ETH \\(demo\\)/.test(t) && /dUSDC: 0/.test(t) && /As of .*, LEZ 0\\.4/.test(t); })()`, 20000);
+check("the LEZ row under Tokens shows the phone's own LEZ balance", /23,786,858/.test(await js(`document.querySelector("#tok-lez04 .tok-amt").textContent`)));
 const all = (await words("#v-open")).toLowerCase();
 check("never 'official', never 'bridge test network'", !/official|bridge test network/.test(all));
 check("the Logos send screens name their network", /Network\s*Logos blockchain, public Logos testnet/.test(await words("#v-review")) && /Network\s*Logos blockchain, public Logos testnet/.test(await words("#v-sent")));
