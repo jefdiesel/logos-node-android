@@ -1073,7 +1073,7 @@ class BrowserActivity : Activity() {
         if (LnsMedia.needsMeteredConsent(isMetered(), item.sizeHint) && !item.approved) {
             if (!askMeteredConsent(item)) {
                 Log.i(TAG, "media ${item.ref.sitePath}: not downloaded (declined on a metered network)")
-                showMediaStatus(item.gen, "$word not downloaded.", bad = false, hideAfterMs = 6_000)
+                showMediaStatus(item.gen, "$word not downloaded. Reload the page to be asked again.", bad = false, hideAfterMs = 8_000)
                 return null
             }
             item.approved = true
@@ -1129,7 +1129,7 @@ class BrowserActivity : Activity() {
             is LnsMedia.Download.Unverified -> refuse("$word refused: it doesn't match the hash in the site's record.")
             is LnsMedia.Download.NotFound -> refuse("$word not played: no source has the file.")
             is LnsMedia.Download.Error -> {
-                showMediaStatus(item.gen, "$word not played: ${res.message} Tap play to try again.", bad = true, hideAfterMs = 0)
+                showMediaStatus(item.gen, "$word not played: ${res.message} Reload the page to try again.", bad = true, hideAfterMs = 0)
                 null
             }
             is LnsMedia.Download.Cancelled -> null

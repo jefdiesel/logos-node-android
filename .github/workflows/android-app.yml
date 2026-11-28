@@ -248,9 +248,11 @@ jobs:
         # API 30's image has an old WebView; 35 a newer one (newer WebViews send more to shouldInterceptRequest).
         # debug: the debug APK. e2e: the release build type (not debuggable), debug-signed, devtools on.
         include:
-          - { api: 30, build: debug }
-          - { api: 35, build: debug }
-          - { api: 35, build: e2e }
+          # API 35's emulator dies (the whole emulator process) as soon as a page with a <video> is drawn with
+          # swiftshader_indirect; swangle_indirect draws it (browser-video-spike, run 46161642819)
+          - { api: 30, build: debug, gpu: swiftshader_indirect }
+          - { api: 35, build: debug, gpu: swangle_indirect }
+          - { api: 35, build: e2e, gpu: swangle_indirect }
     steps:
       - uses: actions/checkout@v4
       - name: KVM
@@ -287,7 +289,7 @@ jobs:
           arch: x86_64
           ram-size: 4096M
           disk-size: 6G
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot
           script: bash tests/browser_emulator_e2e.sh
       - uses: actions/upload-artifact@v4
         if: always()

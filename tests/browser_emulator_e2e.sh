@@ -295,17 +295,32 @@ v=json.loads(sys.argv[1] or "null")
 for k in sys.argv[2].split("."):
     v=v.get(k) if isinstance(v,dict) else None
 print("" if v is None else (str(v).lower() if isinstance(v,bool) else v))' "$1" "$2" 2>/dev/null; }
-tap_element() {  # tap_element <case> <element id>: a real tap (adb input) on the middle of the element
-  local r b L T R B
+tap_element() {  # tap_element <case> <element id>: a real tap (adb input) on that player's own "play" control
+  # (from the screen's accessibility nodes: the player's middle can be its control bar, not the play button)
+  local r b L T R B xy
+  dump "$1"
   r=$(cdp rect "#$2"); [ -n "$r" ] && [ "$r" != null ] || { echo "  no element #$2"; return 1; }
   b=$(grep -o 'class="android.webkit.WebView"[^>]*bounds="[^"]*"' "$OUT/$1.xml" | grep -o 'bounds="[^"]*"' | head -1)
   read -r L T R B <<<"$(echo "$b" | tr -c '0-9' ' ')"
   [ -n "${B:-}" ] || { echo "  no WebView on screen"; return 1; }
-  local xy; xy=$(python3 -c 'import json,sys
-r=json.loads(sys.argv[1]); L,T,R=map(int,sys.argv[2:5]); s=(R-L)/r["vw"]
-print(int(L+(r["x"]+r["w"]/2)*s), int(T+(r["y"]+r["h"]/2)*s))' "$r" "$L" "$T" "$R")
+  xy=$(python3 - "$r" "$L" "$T" "$R" "$OUT/$1.xml" <<'PY'
+import json, re, sys, xml.etree.ElementTree as E
+r = json.loads(sys.argv[1]); L, T, R = map(int, sys.argv[2:5]); s = (R - L) / r["vw"]
+x0, y0 = L + r["x"] * s, T + r["y"] * s
+x1, y1 = x0 + r["w"] * s, y0 + r["h"] * s
+best = None
+for n in E.parse(sys.argv[5]).getroot().iter("node"):
+    if (n.get("text") or "").strip().lower() == "play" and n.get("clickable") == "true":
+        a, b, c, d = map(int, re.findall(r"\d+", n.get("bounds")))
+        cx, cy = (a + c) // 2, (b + d) // 2
+        if x0 <= cx <= x1 and y0 <= cy <= y1:
+            best = (cx, cy)
+            break
+print("%d %d" % (best if best else (int((x0 + x1) / 2), int((y0 + y1) / 2))) + ("" if best else " middle"))
+PY
+)
   echo "  tap #$2 at $xy (element $r)"
-  adb shell input tap $xy
+  adb shell input tap ${xy% middle}
 }
 answer_metered() {  # if "Download on mobile data?" comes up, answer Download (the emulator's network may be metered)
   local t=0
@@ -313,7 +328,7 @@ answer_metered() {  # if "Download on mobile data?" comes up, answer Download (t
     dump "$1-ask"
     if has "$1-ask" "T|Download on mobile data?"; then
       echo "INFO: $1: asked before downloading on a metered network; answering Download"
-      local bb; bb=$(grep -o 'text="Download"[^>]*bounds="[^"]*"' "$OUT/$1-ask.xml" | grep -o 'bounds="[^"]*"' | head -1)
+      local bb; bb=$(grep -io 'text="download"[^>]*bounds="[^"]*"' "$OUT/$1-ask.xml" | grep -o 'bounds="[^"]*"' | head -1)
       read -r a b c d <<<"$(echo "$bb" | tr -c '0-9' ' ')"
       adb shell input tap $(( (a + c) / 2 )) $(( (b + d) / 2 ))
       return 0
@@ -321,7 +336,23 @@ answer_metered() {  # if "Download on mobile data?" comes up, answer Download (t
     sleep 2; t=$((t + 2))
   done
 }
-clip_gets() { grep -c "GET /api/storage/v1/data/zDvZFixtureVidClip001/network/stream" "$OUT/fixture/storage.log" 2>/dev/null || true; }
+clip_gets() { gets_of zDvZFixtureVidClip001; }
+gets_of() { grep -c "GET /api/storage/v1/data/$1/network/stream" "$OUT/fixture/storage.log" 2>/dev/null || true; }
+play_tap() {  # play_tap <case> <element id> <cid>: tap the player until the browser asks for the file (at most 3 taps;
+  # the WebView's own controls may take the first tap to show themselves), answering the metered question if asked
+  local n0 n; n0=$(gets_of "$3")
+  for try in 1 2 3; do
+    tap_element "$1" "$2" || return 1
+    answer_metered "$1"
+    for _ in 1 2 3 4; do
+      n=$(gets_of "$3"); [ "$n" != "$n0" ] && { echo "INFO: $1: the player asked for the file after $try tap(s)"; return 0; }
+      sleep 2
+    done
+    dump "$1"
+  done
+  echo "INFO: $1: no request for the file after 3 taps"
+  return 1
+}
 
 if [ ! -f "$OUT/fixture/media/clip.mp4" ]; then
   fail "video: no test clip (MEDIA_DIR/clip.mp4); case 9 not run"
@@ -351,8 +382,7 @@ else
     [ "$(clip_gets)" = "$before" ] && ! grep -q "LnsMedia.*media /clip.mp4: verified" "$OUT/logcat.txt" \
       && pass "fixvideo: nothing downloaded before the tap (autoplay, preload and the <img> naming the file did nothing)" \
       || fail "fixvideo: the clip was downloaded before any tap"
-    tap_element vid v1
-    answer_metered vid
+    play_tap vid v1 zDvZFixtureVidClip001
     played=""
     for _ in $(seq 20); do
       sleep 2; s1=$(vstate v1)
@@ -381,8 +411,7 @@ else
   open_url "lns://fixvideo"
   if wait_for vid-bad "T|Verified" "${REFUSED[@]}" && has vid-bad "T|Verified"; then
     sleep 3; dump vid-bad; cdp_setup
-    tap_element vid-bad v1
-    answer_metered vid-bad
+    play_tap vid-bad v1 zDvZFixtureVidClip001
     if wait_for vid-bad-refused "T|Video refused: it doesn't match the hash in the site's record."; then
       sleep 3; s1=$(vstate v1); echo "INFO: v1 with one byte changed: $s1"
       if [ "$(jget "$s1" played)" = 0 ] && [ "$(jget "$s1" t)" = 0 ] && grep -q "media /clip.mp4: refused" "$OUT/logcat.txt"; then
@@ -414,8 +443,7 @@ else
     grep -q "GET /api/storage/v1/data/zDvZFixtureVidBig0001/network/stream" "$OUT/fixture/storage.log" \
       && fail "fixbigvideo: the oversize file was downloaded" || pass "fixbigvideo: the oversize file was never downloaded"
     dom_has big "Video, size not known (up to 1 MB)." || fail "fixbigvideo: no 'size not known' line for big2.mp4"
-    tap_element big vu
-    answer_metered big
+    play_tap big vu zDvZFixtureVidBig0002
     if wait_for big-refused "T|Video not played: it is over this browser's 1 MB limit (Settings > Browser)."; then
       vu=$(vstate vu)
       [ "$(jget "$vu" played)" = 0 ] && [ "$(jget "$vu" t)" = 0 ] \
