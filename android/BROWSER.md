@@ -21,6 +21,44 @@ Open it from the **Browser** tab in the bottom navigation bar.
   - Hidden on the home screen and on names with no site. Tapping the badge opens copyable details (address, status, LEZ RPC host, source, CID, SHA-256).
 - **No-site privacy rule**: an unregistered name, a registered name with no site, an expired name past its 30-day grace period, and a `gateway=off` site (when no Storage node is configured) all show the same single line: `There's no site at lns://NAME`.
 
+## Video and audio
+
+`LnsMedia.kt`, with the player in `BrowserActivity`. These are the rules, approved 2026-11-28:
+
+- **Same-site files only.** A `<video>`/`<audio>` `src` (or, when the element has none, the first `<source src>`) must
+  be a path of the site being shown, to a file with a media extension (`.mp4 .m4v .webm .ogv .mp3 .m4a .aac .oga .ogg
+  .opus .wav .flac`). Anything else is not loaded and gets one line where the player would be: `http(s)://`, `//`,
+  `data:`, `blob:`, `cid://`, `lns://`, and paths not in the tree.
+- **Tap to play.** Every element is rebuilt from scratch with `controls` and `preload="none"`. `autoplay` (muted or
+  not), `<track>`, fallback content and every other attribute are dropped. Kept: `width`, `height`, `loop`, `muted`,
+  a same-site image `poster`, `id`, `class`, `style`, `title`, `aria-label`. Nothing is downloaded until the person
+  taps play.
+- **The size, shown before playing.** A line under the player says, for example, "Video, 2.1 MB. Tap play to
+  download it; it is checked against the site's hash before it plays." The size comes from the tree when a v1
+  manifest pins it. Otherwise it is asked of the source as a hint: the Storage node's
+  `<api>/data/<cid>/network/manifest` (`datasetSize`), or a HEAD of the gateway's raw route. If the size can't be
+  found it says "size not known (up to 50 MB)".
+- **A cap.** 50 MB (decimal) per file by default. Settings > Browser > Video and audio offers 10, 25, 50, 100 or
+  200 MB, or Off; it is saved as `media_max_mb` in `lns-browser-settings.json`. A file known to be over the cap gets a
+  line instead of a player. A download stops as soon as it passes the cap, whatever size the source declared, and
+  nothing of it is kept. On a metered network (`isActiveNetworkMetered`) the browser asks "Download on mobile data?"
+  before downloading more than 10 MB, or a file whose size isn't known.
+- **Only checked bytes play.** On the tap, the player's first request waits while the file is downloaded in full
+  (Storage node first, then the gateway's raw route, as for every file) into a temporary file in
+  `cache/lns-media/`, hashed as it arrives. It is handed to the player only if its SHA-256 matches the hash pinned in
+  the site's tree (and its length matches, when the tree pins one). Then every range request is answered from that
+  checked copy: 206 with `Content-Range` (the WebView applies the range to the stream it is given), and 416 for a
+  range past the end. A mismatch is refused with one line on the screen, "Video refused: it doesn't match the hash in
+  the site's record.", and the player never gets a byte of it.
+- **The phone's own decoders.** It plays through the WebView's own player (Android's MediaCodec). The app adds no
+  media library.
+- **No other way in.** The player's address is `https://lns-site.invalid/.lns-media/<token>/<file>`, with a random
+  token for each page view. A plain request for a media file, or any request with a `Range` header outside a player,
+  is refused, so an `<img>`, a stylesheet or a link naming the file starts no download.
+- Limits: at most 16 media files per page. Checked copies for one page stay under max(2 × cap, 100 MB), and the least
+  recently played go first. Copies are deleted when you leave the page or close the browser, and are never put in the
+  shared verified cache.
+
 ## WebView lock-down
 
 Verified pages are rendered in a locked-down Android `WebView`, in the browser's own process (`:browser`) with its own WebView folder, apart from the wallet (`:wallet`: keys, server, app key cookie):
@@ -42,7 +80,14 @@ Verified pages are rendered in a locked-down Android `WebView`, in the browser's
 
 ## Emulator test
 
-`tests/browser_emulator_e2e.sh` (CI: `android-app.yml`, job `browser-e2e`) installs the APK on an emulator, reads the screen back (uiautomator), and reads the page the WebView shows over its devtools socket (`tests/browser_devtools.py`: the document's text; uiautomator sees no text in a WebView with JavaScript off). It runs on API 30 (an old WebView) and API 35 (a newer one) with the debug APK, and on API 35 with the `e2e` build: the release build type (not debuggable), signed with the debug key, devtools on, CI only, never shipped. Cases: `lns://helloworld` on our LEZ 0.4 (an on-chain page) opens with **On chain** and its own text; real `lns://web` (a Storage site) opens **Verified** with no Storage node, from the gateway's raw route, and its own text; an unregistered name shows the one no-site line; then, against `tests/browser_fixture.py` (a stand-in LEZ 0.4 RPC, Storage node and gateway raw route, made with argon2-cffi and cryptography, not with the app's code), `lns://fixsite` opens **Verified** with the right bytes and is refused with one byte changed, `lns://fixraw` (only on the stand-in raw route) opens **Verified** and is refused when one byte of its raw page is changed, `fixnosite` (registered, no site) and `fixnobody` (unregistered) show identical screens, and every control has a TalkBack label. Screens, UI dumps, page text and logcat are in the job's `browser-e2e-*` artifacts.
+`tests/browser_emulator_e2e.sh` (CI: `android-app.yml`, job `browser-e2e`) installs the APK on an emulator, reads the screen back (uiautomator), and reads the page the WebView shows over its devtools socket (`tests/browser_devtools.py`: the document's text; uiautomator sees no text in a WebView with JavaScript off). It runs on API 30 (an old WebView) and API 35 (a newer one) with the debug APK, and on API 35 with the `e2e` build: the release build type (not debuggable), signed with the debug key, devtools on, CI only, never shipped. Video (`fixvideo`, `fixbigvideo`; the clip is made in CI with ffmpeg's test pattern, H.264 with its index at the
+end, no audio): the same-site `<video autoplay muted>` is one tap-to-play player with its size shown. It has no
+autoplay, its preload is none, and nothing is downloaded before the tap; an `<img>` naming the file starts nothing
+either. An outside `<video>` is a line, not a player. After a real tap (`adb input tap`) the clip is downloaded,
+checked and plays (`played`/`currentTime` read over devtools with JavaScript, in the test only), and seeking works.
+With one byte of the clip changed, it is refused on screen and never plays. With the cap at 1 MB, a 2.5 MB file of
+known size is a line instead of a player and is never downloaded. One of unknown size is cut off at the cap after
+the tap, never plays, and nothing of it is kept. Cases: `lns://helloworld` on our LEZ 0.4 (an on-chain page) opens with **On chain** and its own text; real `lns://web` (a Storage site) opens **Verified** with no Storage node, from the gateway's raw route, and its own text; an unregistered name shows the one no-site line; then, against `tests/browser_fixture.py` (a stand-in LEZ 0.4 RPC, Storage node and gateway raw route, made with argon2-cffi and cryptography, not with the app's code), `lns://fixsite` opens **Verified** with the right bytes and is refused with one byte changed, `lns://fixraw` (only on the stand-in raw route) opens **Verified** and is refused when one byte of its raw page is changed, `fixnosite` (registered, no site) and `fixnobody` (unregistered) show identical screens, and every control has a TalkBack label. Screens, UI dumps, page text and logcat are in the job's `browser-e2e-*` artifacts.
 
 ## Test page list
 
@@ -65,3 +110,6 @@ Use this checklist when building and testing on an emulator or phone (in additio
 | 13 | External `https://` link confirmation | Tap an `https://example.org` link inside a verified page | Confirmation dialog shows the full URL with **Open**, **Copy link**, and **Cancel**; never opens without confirmation. |
 | 14 | Blocked scripts and external trackers | Open a verified test page containing `<script>`, `onclick=`, `<img src="https://example.org/p.png">`, `<img src="http://127.0.0.1:18190/api/wallet">`, and `<a href="javascript:alert(1)">` | Script does not run; external and `127.0.0.1` subresources are blocked (HTTP 403 in `shouldInterceptRequest`); `javascript:` link is blocked. |
 | 15 | Accessibility (TalkBack & font scaling) | Turn on TalkBack and set Android Font size to Largest | Every control announces a clear label; address bar, status views, and WebView page text scale cleanly; error and verification details are selectable/copyable. |
+| 16 | Video: tap to play | Open a site with `<video src="clip.mp4" autoplay muted>` | No autoplay; a player with the size under it; nothing downloaded until you tap play; after the tap, "Checking the video…" then it plays. |
+| 17 | Video: tampered or too big | One byte of the clip changed; or a file over the cap (Settings > Browser) | "Video refused: it doesn't match the hash in the site's record." and it never plays; over the cap: a line instead of a player, or "Video not played: it is over this browser's … limit". |
+| 18 | Video: outside file, mobile data | `<video src="https://example.org/a.mp4">`; a 20 MB clip on mobile data | The outside one is a line, never fetched. On mobile data you are asked "Download on mobile data?" before the download. |

@@ -187,16 +187,22 @@ object LnsMedia {
      * removed. A file with no plan (none was made for it) is not loaded.
      */
     fun rewrite(html: String, pageSitePath: String, plans: Map<String, Plan>): String {
-        val out = ELEMENT_RE.replace(html) { m ->
+        // Stray tags are removed from the page's own markup only, never from the players written here.
+        val out = StringBuilder(html.length + 256)
+        var last = 0
+        for (m in ELEMENT_RE.findAll(html)) {
+            out.append(STRAY_RE.replace(html.substring(last, m.range.first), ""))
             val el = elementOf(m, pageSitePath)
             val plan = if (el.sitePath == null) {
                 Plan.Refused(el.refusal ?: "it is not a file of this site")
             } else {
                 plans[el.sitePath] ?: Plan.Refused("it could not be checked")
             }
-            render(el, plan, pageSitePath)
+            out.append(render(el, plan, pageSitePath))
+            last = m.range.last + 1
         }
-        return STRAY_RE.replace(out, "")
+        out.append(STRAY_RE.replace(html.substring(last), ""))
+        return out.toString()
     }
 
     private fun render(el: Element, plan: Plan, pageSitePath: String): String {
