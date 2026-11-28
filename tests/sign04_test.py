@@ -37,6 +37,14 @@ def check(name, ok, detail=""):
         FAILS.append(name)
 
 
+def _raises(f):
+    try:
+        f()
+    except Exception:
+        return True
+    return False
+
+
 def wait_job(s, secs=20):
     end = time.time() + secs
     while time.time() < end:
@@ -473,7 +481,8 @@ for src, dst in (("fake_names04_bin.py", "libnames04.so"),):
     os.chmod(os.path.join(abins, dst), 0o755)
 PORT = 8131 + int(os.environ.get("PORT_SHIFT", "0"))
 os.environ.update(APP_EMBEDDED="android", APP_PORT=str(PORT), APP_DATA=adata, NODE_BIN="/nonexistent", UPDATE_URL="", NET04_POLL_SECONDS="0.2",
-                  NAMES04_BIN=os.path.join(abins, "libnames04.so"), LEZ04_PACE_SECONDS="0.01")
+                  NAMES04_BIN=os.path.join(abins, "libnames04.so"), LEZ04_PACE_SECONDS="0.01",
+                  LEZ04_AUTO="0")      # (this part restores a typed phrase; the account made by itself is tested below)
 lez04.POLL, lez04.NFT_GAP = 0.2, 0.0
 signer04.PACE = 0.01
 import server  # noqa: E402
@@ -490,7 +499,7 @@ for _ in range(80):
 sess = W.call("/api/wallet/setup", {"pin": "246828"})[1]["session"]
 html = urllib.request.urlopen(W.BASE + "/").read().decode()
 check("the page loads the signer's script between the 0.4 view and Collectibles", html.index('<script src="/net04/net04.js">') < html.index('<script src="/net04/sign04.js">') < html.index('<script src="/net04/nft.js">'))
-check("every signer route needs the session", W.call("/api/wallet/lez04")[0] == 401 and all(W.call("/api/wallet/lez04/" + w, {})[0] == 401 for w in ("restore", "new-phrase", "send", "faucet", "claim", "nft/init", "nft/send", "remove", "register", "point")))
+check("every signer route needs the session", W.call("/api/wallet/lez04")[0] == 401 and all(W.call("/api/wallet/lez04/" + w, {})[0] == 401 for w in ("restore", "new-phrase", "derive", "send", "faucet", "claim", "nft/init", "nft/send", "remove", "register", "point")))
 code, v = W.call("/api/wallet/lez04", session=sess)
 check("the app has the signer, not ready yet", code == 200 and v["available"] and not v["ready"], v)
 check("the forwarder: a wrong secret is a plain 404", W.call("/lez04-rpc/nope", {"method": "getChannelId"})[0] == 404)
@@ -508,6 +517,9 @@ nhome = mkdtemp()
 server.NODE_CFG = os.path.join(nhome, "user_config.yaml")
 with open(os.path.join(nhome, "keystore.yaml"), "w") as f:
     f.write("keys: {}\n")
+check("the app reads the node's key file for the derivation (beside its config)", server.keystore_text() == "keys: {}\n")
+code, r = W.call("/api/wallet/lez04/derive", {}, session=sess)
+check("derive through the app on a phone that has a wallet: refused, nothing changed", code == 409 and W.call("/api/wallet/lez04", session=sess)[1]["account"] == AMAIN, (code, r))
 code, bk, _ = server.backup_export("a long backup password")
 doc = bk.get("backup", {})
 plain = json.loads(server.aead_decrypt(server.backup_key("a long backup password", __import__("base64").b64decode(doc["kdf"]["salt"]), doc["kdf"]),
@@ -680,7 +692,131 @@ code, r = W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
 check("the right PIN: removed, the phrase card is back", code == 200 and not r["ready"] and not r["stored"] and not os.path.exists(ASTORE), (code, r))
 code, v = W.call("/api/wallet/lez04/restore", {"phrase": PHRASE}, session=sess)
 check("restore through the app works again: the same account", code == 200 and v["account"] == AMAIN, v)
+# made by itself through the app (LEZ04_AUTO on, as in the app): a phone with no LEZ 0.4 wallet and the node's keys
+code, r = W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
+os.remove(os.path.join(adata, "wallet-lez04-noauto"))               # (as on a phone where nothing was ever removed)
+SECRET3 = hashlib.sha256(b"sign04_test app wallet secret").digest()
+with open(os.path.join(nhome, "keystore.yaml"), "w") as f:            # (server.NODE_CFG points beside it, above)
+    f.write("public_keys:\n  LeaderFunding: %s\nsecret_keys:\n  LeaderFunding: !Zk %s\n  SdpFunding: !Zk %s\n" % ("a2" * 32, SECRET3.hex(), "b2" * 32))
+os.environ["LEZ04_AUTO"] = "1"
+v = W.call("/api/wallet/lez04", session=sess)[1]
+check("the app, no LEZ 0.4 wallet: it starts making one from the wallet's keys by itself", v.get("deriving") is True or v.get("ready") is True, v)
+for _ in range(100):
+    if v.get("ready"):
+        break
+    time.sleep(0.1)
+    v = W.call("/api/wallet/lez04", session=sess)[1]
+seed3 = hashlib.sha256(b"fake-seed/" + signer04.derived_phrase(SECRET3).encode()).digest()
+check("…made: the account of the derived phrase, marked derived", v.get("ready") and v.get("derived") is True
+      and v["account"] == lez04.b58encode(hashlib.sha256(b"fake-account/" + seed3 + b"/0").digest()), v)
+check("…and neither the secret nor the phrase is anywhere in the app's data (events log included)",
+      SECRET3.hex().encode() not in everything_under(adata) and signer04.derived_phrase(SECRET3).encode() not in everything_under(adata))
+os.environ["LEZ04_AUTO"] = "0"
 seen = set(c for c in chain2.calls if not c.startswith("("))
 check("the app asked the network only for reads, sendTransaction and the faucet", seen <= signer04.RPC_METHODS | {"bridge_faucet", "bridge_faucetInfo"}, seen)
+# ---- the LEZ 0.4 account made from this wallet's own keys (KEY-DERIVATION.md; Jef 2026-11-28) ----
+# HKDF-SHA256 against RFC 5869's published vectors, then pinned vectors of our derivation (checked against OpenSSL's
+# `openssl kdf ... HKDF` when they were written), then the signer: made once, kept apart from a separately-made wallet.
+check("HKDF-SHA256 matches RFC 5869 test case 1", signer04.hkdf_sha256(bytes.fromhex("0b" * 22), bytes.fromhex("000102030405060708090a0b0c"),
+      bytes.fromhex("f0f1f2f3f4f5f6f7f8f9"), 42).hex() == "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+check("HKDF-SHA256 matches RFC 5869 test case 3 (no salt, no info)", signer04.hkdf_sha256(bytes.fromhex("0b" * 22), b"", b"", 42).hex()
+      == "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+check("the label is the one KEY-DERIVATION.md names", signer04.DERIVE_LABEL == b"names-wallet/lez04/v1")
+DV = [(bytes(range(32)), "ff7e4393f87c52a608ac832c78fb06da3ee67bf9eee85e5654a48df0c811ea97",
+       "youth velvet top valley share fantasy cargo motor cluster sick script refuse unveil digital tray tackle furnace razor circle brief arrive angry prevent then"),
+      (b"\xff" * 32, "4379af1a809b77cf96d36fae33d74824d17ede4312c1494d90a0e9a1a3090851",
+       "drop sniff shop abuse resist treat forget hospital purchase pact spirit endless blood hundred arrange flag enable hold choice spy boss loyal candy deny")]
+check("derivation: the pinned vectors (secret -> 32 bytes of entropy -> 24 words)",
+      all(signer04.hkdf_sha256(sec, b"", signer04.DERIVE_LABEL, 32).hex() == e and signer04.derived_phrase(sec) == w for sec, e, w in DV))
+check("derivation: deterministic, and a one-bit change in the secret gives another phrase",
+      signer04.derived_phrase(bytes(range(32))) == signer04.derived_phrase(bytes(range(32)))
+      and signer04.derived_phrase(bytes([1]) + bytes(range(1, 32))) != DV[0][2])
+check("derivation: the entropy is not the secret, and another label gives other entropy",
+      signer04.hkdf_sha256(DV[0][0], b"", signer04.DERIVE_LABEL, 32) != DV[0][0]
+      and signer04.hkdf_sha256(DV[0][0], b"", b"names-wallet/lez04/v2", 32).hex() != DV[0][1])
+check("derivation: only 32-byte secrets", all(_raises(lambda x=x: signer04.derived_phrase(x)) for x in (b"", bytes(31), bytes(33), "00" * 32)))
+SECRET = bytes(range(32))
+KS = ("public_keys:\n  BlendSigning: %s\n  LeaderFunding: %s\n  SdpFunding: %s\nsecret_keys:\n  BlendSigning: !Ed25519 %s\n"
+      "  SdpFunding: !Zk %s\n  LeaderFunding: !Zk %s\n  Stake: !Zk %s\nWARNING: Do not share these secret keys.\n"
+      % ("a1" * 32, "a2" * 32, "a3" * 32, "b1" * 32, "b2" * 32, SECRET.hex(), "b4" * 32))
+check("keystore: the LeaderFunding SECRET (not its public key, not another key), as the node writes it (!Zk tag)",
+      signer04.keystore_leader_secret(KS) == SECRET)
+check("keystore: the bare-hex form the tests' stand-in writes", signer04.keystore_leader_secret("secret_keys:\n  LeaderFunding: " + "c3" * 32 + "\n") == bytes.fromhex("c3" * 32))
+check("keystore: none without a secret_keys block, with two LeaderFunding secrets, or a short one, or too big",
+      all(signer04.keystore_leader_secret(t) is None for t in ("public_keys:\n  LeaderFunding: " + "a2" * 32 + "\n",
+          "secret_keys:\n  LeaderFunding: !Zk " + "11" * 32 + "\n  LeaderFunding: !Zk " + "22" * 32 + "\n",
+          "secret_keys:\n  LeaderFunding: !Zk " + "11" * 31 + "\n", KS + "#" * signer04.KEYSTORE_MAX, None, "")))
+
+dK = mkdtemp()
+evK = []
+sK = signer04.Signer04(dK, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0), event=lambda n, **d: evK.append((n, d)))
+code, rK = sK.derive(KS)
+check("made from the wallet's keys: 16 accounts, marked derived", code == 200 and rK["ready"] and len(rK["accounts"]) == 16 and rK["derived"] is True, rK)
+dR = mkdtemp()
+sR = signer04.Signer04(dR, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+check("the same accounts as restoring the derived phrase by hand (so a phone with the same keys gets the same account)",
+      sR.restore(DV[0][2])[0] == 200 and sR.state()["main"] == rK["account"])
+blobK = everything_under(dK) + json.dumps(evK).encode() + json.dumps(sK.view()).encode()
+check("neither the derived phrase nor the wallet secret is in any file, event or reply",
+      DV[0][2].encode() not in blobK and b"youth velvet" not in blobK and SECRET.hex().encode() not in blobK)
+# (the raw bytes too, with a secret that can't turn up by chance: 00 01 02 … 1f can, in a binary file)
+SECRET2 = hashlib.sha256(b"sign04_test wallet secret").digest()
+dK2 = mkdtemp()
+sK2 = signer04.Signer04(dK2, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+P2 = signer04.derived_phrase(SECRET2)
+code2, _ = sK2.derive(KS.replace(SECRET.hex(), SECRET2.hex()))
+blobK2 = everything_under(dK2) + json.dumps(sK2.view()).encode()
+check("…nor, for another secret, its raw bytes, its hex or its phrase", code2 == 200 and SECRET2 not in blobK2 and SECRET2.hex().encode() not in blobK2
+      and P2.encode() not in blobK2 and " ".join(P2.split()[:2]).encode() not in blobK2)
+callsK = [json.loads(l) for l in open(os.path.join(dK, "fake-names04-calls.jsonl"))]
+check("the tool got the phrase on standard input only, and never the keystore", all(SECRET.hex() not in json.dumps(c) for c in callsK)
+      and [c["stdin_len"] for c in callsK if c["args"][:2] == ["module", "restore"]] == [len(DV[0][2])])
+check("said in the events by account only", any(n == "lez04 account made from this wallet's keys" and d.get("account") == rK["account"] for n, d in evK))
+check("made again: refused, nothing changed", sK.derive(KS)[0] == 409 and sK.state()["main"] == rK["account"])
+
+# a phone that already has a separately-made LEZ 0.4 wallet: kept, never replaced, not marked derived
+dS = mkdtemp()
+sS = signer04.Signer04(dS, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+sS.restore(PHRASE)
+before = (open(sS.storage()).read(), sS.state())
+check("a separately-made wallet: derive refuses and changes nothing", sS.derive(KS)[0] == 409 and (open(sS.storage()).read(), sS.state()) == before
+      and sS.view()["derived"] is False)
+check("a separately-made wallet: nothing started by itself", sS.auto_derive(lambda: KS) is False)
+# a restore that stopped part way (keys written, no account recorded): not touched either
+dP = mkdtemp()
+sP = signer04.Signer04(dP, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+sP.lockdown(); open(sP.storage(), "w").write('{"x": 1}')
+check("keys left by a stopped restore: derive refuses ('stuck'), the file is untouched", sP.derive(KS)[0] == 409 and open(sP.storage()).read() == '{"x": 1}'
+      and sP.auto_derive(lambda: KS) is False)
+
+# by itself: once, in the background; after Remove, not again until pressed
+dA2 = mkdtemp()
+tick = [1000.0]
+sA2 = signer04.Signer04(dA2, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0), clock=lambda: tick[0])
+check("no keystore yet (the node never started): nothing made, said plainly", sA2.derive(None) == (409, {"error": signer04.TEXT["no_node_keys"]}))
+check("by itself: started once", sA2.auto_derive(lambda: KS) is True and sA2.auto_derive(lambda: KS) is False)
+end = time.time() + 20
+while sA2.view()["deriving"] and time.time() < end:
+    time.sleep(0.05)
+check("by itself: made, the same account as by hand", sA2.ready() and sA2.state()["main"] == rK["account"] and sA2.view()["derived"])
+code, _ = sA2.remove()
+check("Remove: gone, and marked as removed on purpose", code == 200 and not sA2.ready() and sA2.view()["auto_off"])
+tick[0] += 10 * 3600
+check("after Remove: not made again by itself, however long after", sA2.auto_derive(lambda: KS) is False and not sA2.ready())
+code, r = sA2.derive(KS)
+check("pressed (Make it from this wallet's keys): made again, the same account, the mark cleared",
+      code == 200 and r["account"] == rK["account"] and not r["auto_off"], r)
+dF = mkdtemp()
+tF = [5000.0]
+sF = signer04.Signer04(dF, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0), clock=lambda: tF[0])
+check("by itself with no keystore: tried, then not again within the retry time", sF.auto_derive(lambda: None) is True)
+end = time.time() + 5
+while sF.view()["deriving"] and time.time() < end:
+    time.sleep(0.05)
+tF[0] += 60
+check("…not again a minute later", sF.auto_derive(lambda: KS) is False)
+tF[0] += signer04.Signer04.AUTO_RETRY
+check("…tried again after the retry time, and made", sF.auto_derive(lambda: KS) is True)
+
 print("all checks passed" if not FAILS else "%d FAILED" % len(FAILS))
 sys.exit(1 if FAILS else 0)

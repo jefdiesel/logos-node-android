@@ -1,0 +1,102 @@
+# The LEZ 0.4 account made from the wallet's own keys (for an independent key review)
+
+Status: written 2026-11-28 on branch `wallet-04-fix`, not shipped. The project rule is that anything touching keys
+gets an independent review (a fresh reviewer, not given the author's reasoning) before it ships. This file is the
+brief for that review: what is derived, from what, with which labels, and why it can't leak the Logos key. The code
+is in `app/signer04.py` (search for `DERIVE_LABEL`), the wiring in `app/server.py` (`keystore_text`, the
+`/api/wallet/lez04` and `/api/wallet/lez04/derive` routes), the page in `app/net04/sign04.js`, and the tests in
+`tests/sign04_test.py` (section "the LEZ 0.4 account made from this wallet's own keys") and `tests/sign04_ui.mjs`.
+
+## Why
+
+Jef, 2026-11-28: the Wallet showed the Logos coins and, under them, "Set up your LEZ 0.4 wallet" ("why? it has a
+wallet"). He chose to have the phone's LEZ 0.4 account made automatically from the wallet's existing keys, with no
+second recovery phrase, so that the app backup brings back both.
+
+There is no recovery phrase behind the Logos coins. The node's `init-config` writes random keys to `keystore.yaml`, and
+only the app backup (which holds that file) brings them back. A LEZ 0.4 account, on the other hand, is made by the
+`names` tool from a BIP-39 phrase (`names module restore`). So the derivation goes: node secret → BIP-39 entropy →
+phrase → the existing restore path.
+
+## What is derived, from what
+
+1. **Input:** the `LeaderFunding` secret in the node's `keystore.yaml` (block `secret_keys:`, line
+   `  LeaderFunding: !Zk <64 hex>`). This is the wallet's "Main" key, the one that holds the Logos coins. The hex is
+   decoded as written, giving 32 bytes. `keystore_leader_secret()` reads only lines inside the `secret_keys` block,
+   takes exactly one `LeaderFunding` line (none, or two, gives no secret), and refuses files over 64 KiB. The public
+   key line of the same name in `public_keys:` is never taken. The tests' stand-in writes bare hex with no `!Zk` tag,
+   and both forms are accepted.
+2. **Entropy:** `HKDF-SHA256(IKM = that secret, salt = empty (RFC 5869: 32 zero bytes), info = "names-wallet/lez04/v1",
+   L = 32)`. This uses `hkdf_sha256()`, built on Python's stdlib `hmac`/`hashlib`. It is checked against RFC 5869 test
+   cases 1 and 3, and the pinned vectors below were checked against OpenSSL (`openssl kdf -kdfopt digest:SHA256
+   -kdfopt hexkey:<secret> -kdfopt info:names-wallet/lez04/v1 HKDF`) when they were written.
+3. **Phrase:** the 32 bytes as a 24-word BIP-39 English phrase (`phrase_from_entropy`, the same encoder that "Create
+   a new account" uses, already checked against the published BIP-39 vectors and the list's SHA-256).
+4. **Accounts:** that phrase goes, on standard input, into the same `Signer04.restore()` a typed phrase uses
+   (`names module restore`, the desktop's own restore). It derives the LEZ accounts the way the desktop does (16
+   public, first = this phone's). The `names` tool writes the LEZ keys to `<data>/.lez04-wallet/storage.json` (0600 in
+   a 0700 folder). `wallet-lez04.json` gets `"derived": true`.
+
+Pinned vectors (`tests/sign04_test.py`; the inputs are public test values, never a real key):
+
+| secret (32 bytes) | entropy | first words |
+|---|---|---|
+| `00 01 02 … 1f` | `ff7e4393…c811ea97` | `youth velvet top valley …` |
+| `ff` × 32 | `4379af1a…a3090851` | `drop sniff shop abuse …` |
+
+## When it runs
+
+- **By itself:** on `GET /api/wallet/lez04` with an unlocked session (the Wallet polls it while it shows). It starts
+  `Signer04.auto_derive()` on a background thread, once at a time and at most every 10 minutes. It runs only when:
+  the signer is in the build, there is no LEZ 0.4 wallet (`ready()` false and no `storage.json`), and the person
+  hasn't removed one (no `wallet-lez04-noauto`). The page shows "Making this phone's LEZ account from this wallet's
+  keys…" meanwhile. The environment switch `LEZ04_AUTO=0` turns it off; the UI test harness uses it, and the app never
+  sets it.
+- **Pressed:** "Make it from this wallet's keys", the first choice on the "Add a LEZ 0.4 account" card
+  (`POST /api/wallet/lez04/derive`, unlocked session). The card shows only when the account couldn't be made by itself
+  (no `keystore.yaml` yet: the node never started) or after a Remove. A press clears the `noauto` mark.
+- **Never over another wallet:** `restore()` refuses when this phone already has LEZ 0.4 accounts (a phrase typed or
+  made here, a backup's, or a restore that stopped part way). Such a wallet is kept as it is and shown as "Its own
+  recovery phrase, made separately". The tests check that the files and the state are unchanged, byte for byte.
+- **Remove** (PIN typed again) deletes the LEZ keys as before and writes `wallet-lez04-noauto`, so the account is not
+  made again by itself.
+
+## Why it can't leak the Logos key
+
+- **One way only.** The LEZ keys come from HKDF output, and HKDF (HMAC-SHA256) can't be reversed. Holding the LEZ
+  phrase, the LEZ keys or `storage.json` doesn't give the `LeaderFunding` secret. Going the other way does work: the
+  Logos secret gives the LEZ account, which is the point.
+- **Its own label.** The info string `names-wallet/lez04/v1` is used for nothing else. A future derivation for
+  anything else gets another label, and a new LEZ scheme gets `v2`. The Logos key itself is never used to sign anything
+  on LEZ, nor passed to the `names` tool. The tests check the tool's argv, environment and standard input never carry
+  the secret.
+- **Never kept or shown.** The derived phrase lives in memory for one call (variables set to `None` straight after),
+  and the secret likewise. Neither is written to a file, an event, a log or a reply. The page never sees the phrase.
+  The tests search every byte of the data folder, the events and the replies for the raw secret, its hex and the
+  phrase, both through the signer and through the app's routes.
+- **Read only where needed.** `keystore_text()` reads the key file on the signer's background thread, only behind an
+  unlocked session, and only for this.
+
+What it does change: **whoever has the Logos `LeaderFunding` secret also has this LEZ account.** Before, the LEZ wallet
+could have its own phrase, kept apart. A leak of `keystore.yaml` (or of an app backup and its password) now gives both.
+On a phone they already sit side by side in the app's private storage and in the same backup, so the exposure is the
+same file as before.
+
+## For the reviewer: open questions
+
+1. **Moving to a new phone with a backup.** A backup can only be restored once the node has made its own keys, so the
+   new phone's Wallet may already have derived a LEZ account from the new phone's keys. The backup then replaces
+   `keystore.yaml`, but `restore_part` keeps the LEZ wallet that's there ("kept"). The phone ends up with Logos keys
+   from the backup and a LEZ account derived from the replaced keys. That LEZ account is still recoverable from
+   `keystore.yaml.replaced-<date>`, but it's not what the user expects. Proposed (not built; needs Jef, since it's a
+   migration): during a backup restore that replaces the node keys, a wallet marked `derived` and made from the
+   replaced keys is moved aside to `.lez04-wallet.replaced-<date>`, never deleted. The backup's LEZ part, or a fresh
+   derivation from the restored keys, then takes its place.
+2. **Which secret.** `LeaderFunding` was chosen because it is the key that holds the coins ("Main") and never changes
+   for the life of a node. If a later node release rotates or renames it, the LEZ account would change. Should the
+   choice be pinned to `public_keys.LeaderFunding`, so a mismatch can be detected?
+3. **The desktop.** The phrase is never shown, so this LEZ account can't be opened in the desktop Names Wallet except
+   through an app backup. Is a "Show this account's recovery phrase" (secured screen, PIN) wanted later?
+4. **Byte order.** The secret's hex is used as written in the file. It is a field element (`!Zk`). If the node ever
+   writes it in another form (say, another byte order or a different tag), parsing must not quietly give another
+   account. Today a different tag gives no secret at all, and the card then shows instead.

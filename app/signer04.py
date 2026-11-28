@@ -30,6 +30,7 @@ The keys stay in this module's wallet folder (`.lez04-wallet` in the app's data 
 reach a reply, a log or the page.
 """
 import hashlib
+import hmac
 import http.client
 import json
 import os
@@ -164,6 +165,7 @@ TEXT = {
     "stuck": "An earlier restore on this phone didn't finish, so its keys are still here. Remove the LEZ 0.4 accounts from "
              "this phone (below), then restore again.",
     "none_here": "This phone has no LEZ 0.4 accounts to remove.",
+    "no_node_keys": "This wallet's keys aren't here yet: start the node once (Settings → Node), then try again.",
     "restore_failed": "The accounts couldn't be restored from that phrase. Nothing was kept. Check the words and try again.",
     "faucet_once": "This wallet already got its free test LEZ: once per wallet.",
     "name": "An LNS name is 5 to 32 characters: lowercase letters a-z, digits and inner hyphens. Shorter names are locked.",
@@ -264,6 +266,53 @@ def new_phrase():
     return phrase_from_entropy(secrets.token_bytes(32))
 
 
+# ---- the LEZ 0.4 account made from this wallet's own keys (KEY-DERIVATION.md) ----
+# Jef, 2026-11-28: one wallet, so the phone's LEZ 0.4 account comes from the node wallet's own secret, automatically,
+# and the app backup (which holds keystore.yaml) brings both back. One way only: HKDF-SHA256 (RFC 5869) of the
+# LeaderFunding secret (the "Main" key, the one holding the Logos coins) with its own label, to 32 bytes of BIP-39
+# entropy, then the ordinary restore of those 24 words (`names module restore`). Nothing about the Logos key can be
+# learnt from the LEZ keys (HKDF is one-way); the Logos key itself is never used to sign anything on LEZ.
+DERIVE_LABEL = b"names-wallet/lez04/v1"
+KEYSTORE_MAX = 65536
+KEYSTORE_SECRET_RE = re.compile(r"^  LeaderFunding:\s*(?:!Zk\s+)?([0-9a-fA-F]{64})\s*$", re.M)
+
+
+def hkdf_sha256(ikm, salt, info, length):
+    """RFC 5869 HKDF with SHA-256: extract (salt empty = 32 zero bytes), then expand to `length` bytes."""
+    if not 0 < length <= 255 * 32:
+        raise ValueError("bad HKDF length")
+    prk = hmac.new(salt or bytes(32), ikm, hashlib.sha256).digest()
+    out, block = b"", b""
+    for i in range(1, -(-length // 32) + 1):
+        block = hmac.new(prk, block + info + bytes([i]), hashlib.sha256).digest()
+        out += block
+    return out[:length]
+
+
+def keystore_leader_secret(text):
+    """The LeaderFunding secret (32 bytes) from the node's keystore.yaml (`secret_keys:` → `LeaderFunding: !Zk <hex>`),
+    or None. Only the `secret_keys` block is read, and only that one key in it; the hex is decoded as written."""
+    if not isinstance(text, str) or len(text) > KEYSTORE_MAX:
+        return None
+    inside, found = False, []
+    for line in text.splitlines():
+        if line and not line[0].isspace():              # a top-level key: secret_keys starts its block, any other ends it
+            inside = line.rstrip() == "secret_keys:"
+            continue
+        if inside:
+            m = KEYSTORE_SECRET_RE.match(line)
+            if m:
+                found.append(m.group(1))
+    return bytes.fromhex(found[0]) if len(found) == 1 else None
+
+
+def derived_phrase(secret):
+    """The 24 words of the LEZ 0.4 account made from the wallet's LeaderFunding secret. Never logged or kept."""
+    if not isinstance(secret, (bytes, bytearray)) or len(secret) != 32:
+        raise ValueError("the wallet secret must be 32 bytes")
+    return phrase_from_entropy(hkdf_sha256(bytes(secret), b"", DERIVE_LABEL, 32))
+
+
 def backup_part_ok(part):
     """Whether a backup's LEZ 0.4 part has the expected form: the wallet file and names.json as JSON objects of at most
     1 MB, account ids, the first of them, and a public key or none."""
@@ -331,6 +380,9 @@ class Signer04:
         self.lock = threading.Lock()                # guards self.job
         self.change = threading.Lock()              # one change at a time: a restore or a job
         self.job = {"kind": None, "state": "idle"}
+        # the account made from this wallet's keys (derive): made by itself once, unless the person removed one
+        self.noauto_file = os.path.join(data_dir, "wallet-lez04-noauto")
+        self.auto = {"running": False, "at": 0.0, "error": ""}
         self.faucet_info_cache = {"at": 0.0, "value": None}
         self.job_after_restart()
 
@@ -353,7 +405,8 @@ class Signer04:
         reg = d.get("registering")
         reg = {"name": reg["name"], "at": int(reg.get("at", 0)) if str(reg.get("at", "")).isdigit() else 0} \
             if isinstance(reg, dict) and isinstance(reg.get("name"), str) and NAME_RE.fullmatch(reg["name"]) else None
-        return {"accounts": accts, "main": main, "public_key": pk, "faucet": faucet, "name": name, "registering": reg}
+        return {"accounts": accts, "main": main, "public_key": pk, "faucet": faucet, "name": name, "registering": reg,
+                "derived": d.get("derived") is True}
 
     def save(self, **changes):
         d = self.state()
@@ -565,6 +618,61 @@ class Signer04:
             return 500, {"error": "A new recovery phrase couldn't be made on this phone. Nothing was changed."}
         return 200, {"phrase": phrase, "words": 24}
 
+    # ---- the account made from this wallet's own keys (KEY-DERIVATION.md) ----
+    AUTO_RETRY = 600            # seconds between tries by itself (a tool that fails, keys not there yet)
+
+    def derive(self, keystore_text, auto=False):
+        """(http status, reply). This phone's LEZ 0.4 account made from the node wallet's LeaderFunding secret
+        (derived_phrase), through the same restore as a typed phrase. Only on a phone with no LEZ 0.4 wallet: an
+        account made separately (a phrase typed or made here, or from a backup) is never touched (restore refuses).
+        `auto`: made by itself, so not after the person removed the accounts (noauto_file); a press clears that."""
+        if not self.available():
+            return 404, {"error": TEXT["no_tool"]}
+        if auto and os.path.exists(self.noauto_file):
+            return 409, {"error": "removed on purpose"}
+        secret = keystore_leader_secret(keystore_text)
+        keystore_text = None
+        if secret is None:
+            return 409, {"error": TEXT["no_node_keys"]}
+        try:
+            phrase = derived_phrase(secret)
+        finally:
+            secret = None
+        code, obj = self.restore(phrase)
+        phrase = None
+        if code == 200:
+            self.save(derived=True)
+            try:
+                os.remove(self.noauto_file)
+            except OSError:
+                pass
+            self.event("lez04 account made from this wallet's keys", account=self.state()["main"], auto=bool(auto))
+            obj = self.view()
+        return code, obj
+
+    def auto_derive(self, read_keystore):
+        """Starts derive(auto=True) in the background when this phone has no LEZ 0.4 wallet, at most every AUTO_RETRY
+        seconds, one at a time. `read_keystore()` gives the keystore's text (read on that thread). True if started."""
+        if not self.available() or self.ready() or os.path.exists(self.storage()) or os.path.exists(self.noauto_file):
+            return False
+        now = self.clock()
+        with self.lock:
+            if self.auto["running"] or (self.auto["at"] and now - self.auto["at"] < self.AUTO_RETRY):
+                return False
+            self.auto.update(running=True, at=now, error="")
+
+        def go():
+            err = ""
+            try:
+                code, obj = self.derive(read_keystore(), auto=True)
+                err = "" if code == 200 else str(obj.get("error", ""))
+            except Exception:
+                err = "The LEZ 0.4 account couldn't be made from this wallet's keys."
+            with self.lock:
+                self.auto.update(running=False, error=err)
+        threading.Thread(target=go, name="lez04-derive", daemon=True).start()
+        return True
+
     # ---- the app's encrypted backup ----
     BACKUP_MAX = 1048576
 
@@ -679,6 +787,11 @@ class Signer04:
                 self.job = {"kind": None, "state": "idle"}
             if not gone:
                 return 500, {"error": "The accounts couldn't all be removed. Try again."}
+            try:                                            # removed on purpose: not made again by itself (derive)
+                with open(self.noauto_file, "w") as f:
+                    f.write("removed\n")
+            except OSError:
+                pass
             self.event("lez04 accounts removed from this phone")
             return 200, self.view()
         finally:
@@ -710,7 +823,8 @@ class Signer04:
         return {"available": self.available(), "ready": self.ready(), "stored": os.path.exists(self.storage()),
                 "account": st["main"], "public_key": st["public_key"], "accounts": st["accounts"], "job": job,
                 "faucet": {"used": bool(f.get("ok")), "amount": f.get("amount"), "at": f.get("at")},
-                "shortlist": os.path.isfile(self.shortlist), "name": st["name"], "registering": st["registering"]}
+                "shortlist": os.path.isfile(self.shortlist), "name": st["name"], "registering": st["registering"],
+                "derived": st["derived"], "deriving": bool(self.auto["running"]), "auto_off": os.path.exists(self.noauto_file)}
 
     # ---- jobs ----
     def start(self, kind, args, extra_env=None, before=None, **shown):

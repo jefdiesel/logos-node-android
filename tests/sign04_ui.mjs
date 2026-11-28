@@ -93,9 +93,9 @@ await js(`document.getElementById("tok-lez04").click(); true`);      // LEZ's ro
 await waitFor("LEZ 0.4: the 'Add a LEZ 0.4 account' card", `document.getElementById("s4-setup").offsetParent !== null`);
 check("no phrase box or phrase until a choice is tapped, and nothing asked of the app's screen protection yet",
   !(await shown("#s4-restore")) && !(await shown("#s4-create")) && !(await js(`(window.__secure || []).length > 0`)));
-check("the card: its title, then 'Create a new account' first and 'Use a recovery phrase' second",
+check("the card: its title, then 'Make it from this wallet's keys', 'Create a new account' and 'Use a recovery phrase'",
   await js(`(() => { const c = document.getElementById("s4-setup"), b = [...c.querySelectorAll("button")].map(x => x.textContent);
-    return c.querySelector("h3").textContent === "Add a LEZ 0.4 account" && b.join("|") === "Create a new account|Use a recovery phrase"; })()`));
+    return c.querySelector("h3").textContent === "Add a LEZ 0.4 account" && b.join("|") === "Make it from this wallet's keys|Create a new account|Use a recovery phrase"; })()`));
 // Jef 2026-11-28 ("it has a wallet"): nothing on the Wallet may say the app has no wallet while it shows the Logos
 // coins; the LEZ 0.4 part says it is a separate network with its own account
 check("no 'set up your wallet' wording anywhere on the Wallet",
@@ -114,13 +114,13 @@ check("node line: stopped on purpose: says stopped, and where to start it (this 
   await js(`(() => { nodeWaiting = { running: false, replay: 1032, stopped: true }; syncNote();
     return document.getElementById("m-sync").textContent === "The blockchain node is stopped, so the balance can't be read. Start it in Settings → Node."; })()`));
 check("no 'Waiting for the node to start' anywhere", !(await js(`/Waiting for the node to start/.test(document.documentElement.innerHTML)`)));
-check("a small card: no taller than 220 px", await js(`document.getElementById("s4-setup").getBoundingClientRect().height <= 220`));
+check("a small card: no taller than 280 px (three choices)", await js(`document.getElementById("s4-setup").getBoundingClientRect().height <= 280`));
 check("44 px, nothing past the screen", (await tall("#net04 button")) && (await fits()));
 await shot("setup-card", "#s4-setup");
 await click("#n4-send");
 await waitFor("Send before the setup: set up first, not 'switch to 0.3'", `document.getElementById("n4-na").offsetParent !== null && document.getElementById("n4-na").textContent === "Add a LEZ 0.4 account first (above)."`);
 await click("#n4-na");
-check("a tap on that line goes to the card (no phrase box opened)", (await shown("#s4-setup")) && !(await shown("#s4-restore")) && (await js(`document.activeElement && document.activeElement.id === "s4-new"`)));
+check("a tap on that line goes to the card (no phrase box opened)", (await shown("#s4-setup")) && !(await shown("#s4-restore")) && (await js(`document.activeElement && document.activeElement.id === "s4-derive"`)));
 
 // ---- Create a new wallet, then Cancel: shown once, secured, not copyable; gone after Cancel ----
 const before = bodies.length;
@@ -360,6 +360,19 @@ await shot("create-backup-prompt", "#s4-c-bk");
 await click("#s4-c-bk-later");
 await waitFor("Later: a 'Back up needed' line stays until a backup holds this wallet", `document.getElementById("s4-bk-needed").offsetParent !== null && document.getElementById("s4-c-bk").offsetParent === null`);
 await shot("backup-needed", "#s4-bk-needed");
+
+// ---- made from this wallet's own keys (KEY-DERIVATION.md): Remove, then the card's first choice ----
+await click("#s4-rm-open"); await val("#s4-rm-pin", PIN); await click("#s4-rm-go");
+await waitFor("removed again: the card is back", `document.getElementById("s4-setup").offsetParent !== null`, 15000);
+check("after a Remove nothing is made by itself (the server marked it)", (await get("/api/wallet/lez04", session)).auto_off === true);
+const p10 = await pressNow("#s4-derive");
+check("Make it from this wallet's keys: 'Making…' at once", p10 === "Making…|true", p10);
+await waitFor("made: this phone's account, and where it came from", `/^Made\\. This phone sends from Public\\//.test(document.getElementById("s4-restore-m").textContent)
+  && /Made from this wallet's own keys: an app backup brings it back together with the Logos coins\\./.test(document.getElementById("s4-origin").textContent)
+  && document.getElementById("s4-setup").offsetParent === null`, 20000);
+const dv = await get("/api/wallet/lez04", session);
+check("the server: ready, derived, the mark cleared", dv.ready && dv.derived === true && dv.auto_off === false, dv);
+await shot("derived", "#s4-origin");
 
 // ---- a lock: nothing of it stays ----
 await val("#s4-to", "typed, not sent");

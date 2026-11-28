@@ -29,7 +29,14 @@ actions stay off on the phone: they need a RISC Zero proof, and a phone has no p
   claim from a bare build has not been run on any chain. It uses the same unchecked path as a bare register. Its cap:
   `unchecked_limit(165,000 + 150,000)` = gas limit 945,000; a claim measured on our LEZ 0.4 used 164,922.
 
-## The accounts: the phone's own wallet, or a recovery phrase
+## The accounts: made from the wallet's own keys, or a recovery phrase
+
+**Since 2026-11-28 (branch wallet-04-fix, not shipped; Jef: one wallet):** the phone's LEZ 0.4 account is made by
+itself from the node wallet's own `LeaderFunding` secret (HKDF-SHA256, label `names-wallet/lez04/v1`, to a 24-word
+phrase, then the restore below), the first time the unlocked Wallet asks for it, so the card below normally never shows.
+An app backup brings both back. A wallet made separately (the two choices below, or a backup's) is never replaced.
+Remove stops it being made again by itself; the card's first choice, **Make it from this wallet's keys**, makes it
+again. Every detail, and what an independent key review must look at before this ships: `android/KEY-DERIVATION.md`.
 
 The Wallet on LEZ 0.4, with no accounts yet, shows one small card, **Add a LEZ 0.4 account**, with two choices
 (Jef, 2026-11-20: "i want the phone sep account"; the big phrase box on the front page read as alarming). Above it

@@ -23,8 +23,9 @@ phone. Unofficial community work, testnet only.
   bundled fonts in `net04/fonts/` (OFL, see its `VENDORED.txt`); an LNS name's NFT is read from the name's record
   (`lez04.read_deed`, following the names project's LNS name NFT ("deed") design, live on our LEZ 0.4).
   `signer04.py` (with `net04/sign04.js`) is the LEZ 0.4 signer (Android only, with `libnames04.so`; see
-  `android/NAMES04.md`): the phone's own wallet (a new phrase) or the desktop's accounts restored from its recovery
-  phrase, then public sends, NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
+  `android/NAMES04.md`): the account made by itself from the node wallet's own keys (`android/KEY-DERIVATION.md`;
+  key changes there need an independent review), the phone's own wallet (a new phrase) or the desktop's accounts
+  restored from its recovery phrase, then public sends, NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
   folder and forwarder. `net04/name04.js` is Settings > Your name: an LNS name registered for the phone's own LEZ 0.4
   account (the signer's register job). Without the signer, LEZ 0.4 is view-only. `release.json` lists every file and its sha256: the in-app updater uses it.
 - `android/`: the Android app (Kotlin) that runs the node, the messaging node and `server.py` (in embedded
@@ -147,7 +148,8 @@ CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headles
 
 - `README.md`: what it is, installing on Linux or Termux, what works.
 - `android/README.md`: the Android app, building, signing. `android/LOCAL-APIS.md`: the local APIs and
-  their protection. `android/NAMES04.md`: the LEZ 0.4 signer and Your name. `android/BATTERY.md`: battery.
+  their protection. `android/NAMES04.md`: the LEZ 0.4 signer and Your name. `android/KEY-DERIVATION.md`: the LEZ 0.4
+  account made from the wallet's keys (brief for the key review). `android/BATTERY.md`: battery.
 - `native/README.md`, `native/patches/README.md`: the node build and its patches.
 - `messaging/README.md`: the messaging node.
 - `docs/messages.md`: Messages (requests, safety codes, limits). `docs/backup.md`, `docs/updating.md`.

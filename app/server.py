@@ -1815,6 +1815,18 @@ def backup_key(password, salt, kdf=BACKUP_SCRYPT):
                           dklen=kdf["dklen"], maxmem=2 ** 27)
 
 
+def keystore_text():
+    """The node's keystore.yaml as text (for the LEZ 0.4 account made from the wallet's keys: signer04.derive), or None.
+    Read on the signer's own thread; never logged, never sent anywhere."""
+    try:
+        import signer04 as m4
+        path, _ = keystore_location()
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read(m4.KEYSTORE_MAX + 1)
+    except Exception:
+        return None
+
+
 def keystore_location():
     """(path, where it came from): `kms.keystore` from the node's effective config, resolved against the config
     file's folder the way the node does it, or keystore.yaml beside the config when the config doesn't say."""
@@ -3898,6 +3910,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "not found"})
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
+            # no LEZ 0.4 wallet here yet: make it from this wallet's own keys, by itself (KEY-DERIVATION.md)
+            if os.environ.get("LEZ04_AUTO", "1") != "0":
+                s4.auto_derive(keystore_text)
             n = net04()
             v = s4.view(n.state.get("channel") if n else None)
             v["faucet_info"] = s4.faucet_info() if v["ready"] and not v["faucet"]["used"] else None
@@ -4168,6 +4183,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body.clear()
             elif what == "new-phrase":                  # this phone's own wallet: a new phrase, shown once, kept nowhere
                 code, obj = s4.new_phrase()
+            elif what == "derive":                      # made from this wallet's keys, pressed (after a Remove)
+                code, obj = s4.derive(keystore_text())
             elif what == "send":
                 code, obj = s4.send(body)
             elif what == "register":                    # the phone's own LNS name: register it, then point it here

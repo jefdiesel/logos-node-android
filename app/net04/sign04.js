@@ -2,7 +2,11 @@
 // /net04/net04.js and before /net04/nft.js in the Android app, when the app carries the LEZ 0.4 signer
 // (app/signer04.py, libnames04.so); uses index.html's globals ($, api, lockedNow, copyBtn, qrSvg, balHidden, MASK).
 // - Set up: until there are accounts, one small card, "Add a LEZ 0.4 account", with two choices. Once there are
-//   accounts, it goes. (It said "Set up your LEZ 0.4 wallet" until 2026-11-28, which read as if the app had no wallet
+//   accounts, it goes. Normally it never shows: the server makes this phone's LEZ 0.4 account by itself from the node
+//   wallet's own keys (signer04.derive, KEY-DERIVATION.md; Jef 2026-11-28), and "Making…" shows meanwhile. The card is
+//   for a phone where that couldn't happen yet (the node never started), or after Remove: "Make it from this wallet's
+//   keys" first, then the two older choices (a phrase of its own, or one the person has).
+//   (It said "Set up your LEZ 0.4 wallet" until 2026-11-28, which read as if the app had no wallet
 //   while it showed the Logos coins: Jef, "it has a wallet". The LEZ 0.4 account is a separate network's account.)
 //   - "Create a new wallet": the phone's own wallet. The server makes a new 24-word phrase (the OS's randomness, BIP-39
 //     as the desktop makes its own, so it restores there too) and keeps nothing. The page shows it once, with the
@@ -45,9 +49,10 @@
   document.head.append(style);
   state.insertAdjacentHTML("afterend", `<div id="s4-box" hidden>
     <p class="msg bad" id="s4-unsure" role="status" hidden></p>
+    <p class="msg" id="s4-deriving" role="status" hidden>Making this phone's LEZ account from this wallet's keys…</p>
     <div class="card" id="s4-setup" hidden>
       <h3 id="h-s4-setup">Add a LEZ 0.4 account</h3>
-      <div class="s4-acts s4-col"><button type="button" id="s4-new" aria-controls="s4-create">Create a new account</button><button type="button" id="s4-use" aria-controls="s4-restore">Use a recovery phrase</button></div>
+      <div class="s4-acts s4-col"><button type="button" id="s4-derive">Make it from this wallet's keys</button><button type="button" id="s4-new" aria-controls="s4-create">Create a new account</button><button type="button" id="s4-use" aria-controls="s4-restore">Use a recovery phrase</button></div>
     </div>
     <div class="card" id="s4-create" hidden>
       <div id="s4-c-show">
@@ -105,6 +110,7 @@
       <div class="s4-f" id="s4-copy"></div>
       <div id="s4-qr"></div>
     </div>
+    <p class="note" id="s4-origin" hidden></p>
     <p class="note" id="s4-private">Private sends and balances: not on this phone yet.</p>
     <div id="s4-rm" hidden>
       <button type="button" class="small" id="s4-rm-open" aria-expanded="false" aria-controls="s4-rm-f">Remove the LEZ 0.4 accounts from this phone</button>
@@ -134,12 +140,12 @@
   const on04 = () => window.NET04.net() === "04" && !$("v-open").hidden;
   const box = $("s4-box");
   // the set-up card's two choices: null (the card), "create" (a new phrase, shown once) or "use" (the phrase box)
-  let setupMode = null, bkPrompt = false;
+  let setupMode = null, bkPrompt = false, deriveTimer = null;
   let newWords = null, askAt = null;      // the new phrase while it is shown and checked: in this page only, then gone
   function setupShow() {
     const ready = !!(last && last.ready);
     if (ready) setupMode = null;
-    $("s4-setup").hidden = !last || ready || setupMode !== null;
+    $("s4-setup").hidden = !last || ready || setupMode !== null || !!last.deriving;
     $("s4-restore").hidden = !last || ready || setupMode !== "use";
     $("s4-create").hidden = !last || ready || setupMode !== "create";
     $("s4-c-bk").hidden = !(last && ready && bkPrompt);
@@ -152,7 +158,7 @@
   }
   function setupOpenNow() {               // "Add a LEZ 0.4 account first (above)": a tap goes to the card
     if (!last || !last.available || last.ready) return false;
-    if (setupMode === null) { $("s4-setup").scrollIntoView({ block: "center" }); $("s4-new").focus(); }
+    if (setupMode === null) { $("s4-setup").scrollIntoView({ block: "center" }); $("s4-derive").focus(); }
     return true;
   }
 
@@ -164,6 +170,15 @@
       : v.ready ? "Sends from this phone are public. Balances are read from the network, which is reset now and then."
       : "A separate test network from the Logos coins above, with its own account. This phone has no LEZ 0.4 account yet: add one below to send or receive LEZ. Balances are read from the network, which is reset now and then.";
     setupShow();
+    // being made from this wallet's keys right now (by itself): said, and read again shortly
+    $("s4-deriving").hidden = !(v && v.deriving && !v.ready);
+    clearTimeout(deriveTimer);
+    if (v && v.deriving && !v.ready) deriveTimer = setTimeout(load, 1500);
+    // where this phone's LEZ account came from, and so what brings it back
+    $("s4-origin").hidden = !(v && v.ready);
+    $("s4-origin").textContent = !(v && v.ready) ? "" : v.derived
+      ? "Made from this wallet's own keys: an app backup brings it back together with the Logos coins."
+      : "Its own recovery phrase, made separately from the Logos coins' keys: that phrase, or an app backup, brings it back.";
     if (!v) { $("s4-rm").hidden = true; return; }
     // the keys are here (restored, or a restore that stopped part way): they can be removed, with the PIN
     $("s4-rm").hidden = !v.stored;
@@ -242,6 +257,20 @@
     };
     follow = setTimeout(poll, 800);
   }
+
+  // Make it from this wallet's keys (pressed: after a Remove, or when it couldn't be made by itself)
+  $("s4-derive").addEventListener("click", async () => {
+    const m = $("s4-restore-m"), b = $("s4-derive"), g = gen;
+    b.disabled = true; b.textContent = "Making…"; m.className = "msg"; m.textContent = "Making this phone's LEZ account from this wallet's keys. This takes a few seconds.";
+    const r = await api("/api/wallet/lez04/derive", {});
+    if (g !== gen || r.stale || $("v-open").hidden) return;
+    b.disabled = false; b.textContent = "Make it from this wallet's keys";
+    if (r.status === 401) return lockedNow();
+    if (!r.ok) { m.className = "msg bad"; m.textContent = r.data.error || "It couldn't be made. Nothing was changed."; return; }
+    m.className = "msg ok"; m.textContent = "Made. This phone sends from Public/" + r.data.account + ".";
+    setupMode = null;
+    render(r.data);
+  });
 
   $("s4-restore-go").addEventListener("click", async () => {
     const t = $("s4-phrase"), m = $("s4-restore-m"), b = $("s4-restore-go");
@@ -390,7 +419,8 @@
   }
 
   function lock() {
-    gen++; clearTimeout(follow); last = null; active = false; setupMode = null; bkPrompt = false; forgetNew();
+    gen++; clearTimeout(follow); clearTimeout(deriveTimer); last = null; active = false; setupMode = null; bkPrompt = false; forgetNew();
+    $("s4-deriving").hidden = $("s4-origin").hidden = true;
     for (const id of ["s4-restore-m", "s4-faucet-m", "s4-send-m", "s4-acct", "s4-pk", "s4-qr", "s4-rm-m", "s4-unsure", "s4-copy"]) $(id).replaceChildren();
     for (const id of ["s4-phrase", "s4-to", "s4-amt", "s4-rm-pin"]) $(id).value = "";
     $("s4-send").hidden = $("s4-recv").hidden = true; $("s4-rm").hidden = $("s4-rm-f").hidden = $("s4-unsure").hidden = true; box.hidden = true;

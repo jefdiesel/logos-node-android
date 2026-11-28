@@ -233,6 +233,7 @@ if not SIGNER04:                                         # the phone's LEZ 0.4 w
         f.write("{}")
     with open(os.path.join(data, "wallet-lez04.json"), "w") as f:
         json.dump({"accounts": [OWN04], "main": OWN04, "public_key": "ab" * 32, "faucet": {"ok": True, "amount": "10000000", "at": 1}}, f)
+os.environ.setdefault("LEZ04_AUTO", "0")     # (the UI tests set up LEZ 0.4 by hand; LEZ04_AUTO=1 for the one made by itself)
 os.environ.update(APP_EMBEDDED="android", APP_PORT=port, APP_DATA=data, NODE_BIN=os.path.join(bins, "fake_node_bin.py"),
                   NODE_CFG=os.path.join(node, "user_config.yaml"), UPDATE_URL="", NODE_RESTART_CMD="",
                   NODE_API="http://127.0.0.1:%d" % node_api.server_address[1], HISTORY_POLL="1",
