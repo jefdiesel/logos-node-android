@@ -1,8 +1,9 @@
 // Sending on LEZ 0.4 from this phone: the accounts of the desktop's recovery phrase, public only. Loaded after
 // /net04/net04.js and before /net04/nft.js in the Android app, when the app carries the LEZ 0.4 signer
 // (app/signer04.py, libnames04.so); uses index.html's globals ($, api, lockedNow, copyBtn, qrSvg, balHidden, MASK).
-// - Set up: until there are accounts, one small card, "Set up your LEZ 0.4 wallet", with two choices. Once there are
-//   accounts, it goes.
+// - Set up: until there are accounts, one small card, "Add a LEZ 0.4 account", with two choices. Once there are
+//   accounts, it goes. (It said "Set up your LEZ 0.4 wallet" until 2026-11-28, which read as if the app had no wallet
+//   while it showed the Logos coins: Jef, "it has a wallet". The LEZ 0.4 account is a separate network's account.)
 //   - "Create a new wallet": the phone's own wallet. The server makes a new 24-word phrase (the OS's randomness, BIP-39
 //     as the desktop makes its own, so it restores there too) and keeps nothing. The page shows it once, with the
 //     screen secured (no screenshots, recents picture or autofill) and no way to copy it (not selectable, no copy
@@ -45,8 +46,8 @@
   state.insertAdjacentHTML("afterend", `<div id="s4-box" hidden>
     <p class="msg bad" id="s4-unsure" role="status" hidden></p>
     <div class="card" id="s4-setup" hidden>
-      <h3 id="h-s4-setup">Set up your LEZ 0.4 wallet</h3>
-      <div class="s4-acts s4-col"><button type="button" id="s4-new" aria-controls="s4-create">Create a new wallet</button><button type="button" id="s4-use" aria-controls="s4-restore">Use a recovery phrase</button></div>
+      <h3 id="h-s4-setup">Add a LEZ 0.4 account</h3>
+      <div class="s4-acts s4-col"><button type="button" id="s4-new" aria-controls="s4-create">Create a new account</button><button type="button" id="s4-use" aria-controls="s4-restore">Use a recovery phrase</button></div>
     </div>
     <div class="card" id="s4-create" hidden>
       <div id="s4-c-show">
@@ -149,7 +150,7 @@
     $("s4-words").replaceChildren();
     $("s4-c-w1").value = $("s4-c-w2").value = "";
   }
-  function setupOpenNow() {               // "Set up your LEZ 0.4 wallet first (above)": a tap goes to the card
+  function setupOpenNow() {               // "Add a LEZ 0.4 account first (above)": a tap goes to the card
     if (!last || !last.available || last.ready) return false;
     if (setupMode === null) { $("s4-setup").scrollIntoView({ block: "center" }); $("s4-new").focus(); }
     return true;
@@ -161,7 +162,7 @@
     const about = $("n4-about");
     if (about) about.textContent = !v || !v.available ? "Read-only here. Balances are read from the network, which is reset now and then."
       : v.ready ? "Sends from this phone are public. Balances are read from the network, which is reset now and then."
-      : "Read-only until you set up your LEZ 0.4 wallet below. Balances are read from the network, which is reset now and then.";
+      : "A separate test network from the Logos coins above, with its own account. This phone has no LEZ 0.4 account yet: add one below to send or receive LEZ. Balances are read from the network, which is reset now and then.";
     setupShow();
     if (!v) { $("s4-rm").hidden = true; return; }
     // the keys are here (restored, or a restore that stopped part way): they can be removed, with the PIN
@@ -352,7 +353,7 @@
     if (!r.ok) { m.className = "msg bad"; m.textContent = r.data.error || "They couldn't be removed. Try again."; return; }
     $("s4-rm-f").hidden = true; $("s4-rm-open").setAttribute("aria-expanded", "false");
     $("s4-restore-m").className = "msg ok";
-    $("s4-restore-m").textContent = "Removed. This phone has no LEZ 0.4 accounts now. Set up your LEZ 0.4 wallet again to bring them back.";
+    $("s4-restore-m").textContent = "Removed. This phone has no LEZ 0.4 accounts now. Add a LEZ 0.4 account again (Use a recovery phrase) to bring them back.";
     for (const id of ["s4-acct", "s4-pk", "s4-qr", "s4-send-m", "s4-faucet-m", "s4-copy"]) $(id).replaceChildren();
     render(r.data);
     window.NET04.reload();

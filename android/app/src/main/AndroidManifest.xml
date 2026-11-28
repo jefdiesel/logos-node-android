@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- keeps the CPU awake while the node runs, so it keeps up with its peers with the screen off -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- the node starts again after the phone restarts, if it was running before (AutoStart.kt) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- the phone's fingerprint check, for unlocking the wallet (strong biometrics only) -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- whether the network is metered: the messaging node runs only on unmetered networks unless allowed -->
@@ -102,5 +104,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs a Logos blockchain node, a peer-to-peer process that must stay connected to its peers while the user wants it running" />
         </service>
+
+        <!-- the node again after an app update or a phone restart, if it was running (AutoStart.kt). Not exported:
+             only Android's own broadcasts reach it; in the main process, with the node's service -->
+        <receiver
+            android:name=".AutoStartReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

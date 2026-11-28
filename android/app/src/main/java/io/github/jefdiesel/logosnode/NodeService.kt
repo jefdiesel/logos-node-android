@@ -493,6 +493,7 @@ class NodeService : Service() {
                     importCancel = true
                     log.app("stop requested during a snapshot import: cancelling it")
                 }
+                AutoStart.record(files.wanted, on = false)  // the person stopped it: not started again by itself
                 stopEverything()
                 return START_NOT_STICKY
             }
@@ -544,6 +545,19 @@ class NodeService : Service() {
             }
         }
         // ACTION_START, or a null intent when Android restarts this sticky service
+        val auto = intent?.getStringExtra(AutoStart.EXTRA_AUTO)
+        if (auto != null) {
+            // started by itself (AutoStart: app updated, phone started, app opened): nothing to do if it already
+            // runs or a Stop is finishing (that Stop wins), and the notification's text stays as it is
+            if (supervisor?.isAlive == true || stopping || importRunning) {
+                goForeground(status)                     // (startForegroundService needs it, whatever happens next)
+                main.post { stopIfIdle() }               // ends this start if nothing is left to run
+                return START_STICKY
+            }
+            log.app("starting the node by itself: $auto")
+        } else if (intent != null) {
+            AutoStart.record(files.wanted, on = true)   // Start pressed: started again after an update or a restart
+        }
         if (BuildConfig.DEBUG && intent?.getBooleanExtra("fullreplay", false) == true) {
             replayPrefs().edit().putBoolean("full_next", true).commit()     // the next node start replays in full
         }

@@ -21,6 +21,7 @@ class NodeFiles(context: Context) {
     val previousState = File(home, "state.previous")    // kept by an import (see Snapshot.kt)
     val replayInfo = File(home, "replay-info.txt")      // how the last start replayed its stored blocks (ReplayInfo)
     val binaryRecord = File(home, "state-node.sha256")  // the node binary that last ran on the state (NodeBinaryRecord)
+    val wanted = File(home, "node-wanted.txt")          // "on" after Start, "off" after Stop (AutoStart)
     /** files/node/api: the node API's Unix socket folder (0700; patch 0002, NodeApi), and the socket in it. */
     val apiDir = File(home, "api")
     val apiSocket = File(apiDir, "api.sock")

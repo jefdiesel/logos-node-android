@@ -20,7 +20,7 @@ slot.innerHTML = `
     <section class="card" id="s-lns" aria-labelledby="h-s-lns" hidden>
       <h2 id="h-s-lns">Your name</h2>
       <p class="msg" id="n4n-wait" hidden>Reading…</p>
-      <p class="note" id="n4n-nowallet" hidden>Set up your LEZ 0.4 wallet first (Wallet, under LEZ 0.4): the name belongs to its account.</p>
+      <p class="note" id="n4n-nowallet" hidden>Add a LEZ 0.4 account first (Wallet, under LEZ 0.4): the name belongs to it.</p>
       <div id="n4n-none" hidden>
         <p class="note" style="margin-top:0">An LNS name for this phone's LEZ 0.4 account <span class="hash" id="n4n-acct"></span>. People can then pay you and write to you by the name.</p>
         <label for="lns-in">LNS name (5 to 32 characters)</label>
@@ -205,7 +205,7 @@ window.LNS = {
   // one short line for Settings' list; [text, "warn"] for something to look at
   state() {
     const v = last; if (!v) return "";
-    if (!v.ready) return "Set up LEZ 0.4 first";
+    if (!v.ready) return "Add a LEZ 0.4 account first";
     if (running(v) && v.job.kind === "register") return "Registering " + (v.job.name || "");
     if (v.registering && !v.name) return ["Registering " + v.registering.name + " stopped", "warn"];
     return v.name || "No name yet";

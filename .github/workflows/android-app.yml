@@ -164,8 +164,12 @@ jobs:
           done
           # exactly these permissions and no others (DUMP is the service's guard, not a permission the app asks for)
           got=$(grep -oE '"android\.permission\.[A-Z_]+"' manifest.txt | tr -d '"' | sed 's/android.permission.//' | sort -u | tr '\n' ' ')
-          want="ACCESS_NETWORK_STATE CAMERA DUMP FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE INTERNET POST_NOTIFICATIONS USE_BIOMETRIC WAKE_LOCK "
+          want="ACCESS_NETWORK_STATE CAMERA DUMP FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE INTERNET POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED USE_BIOMETRIC WAKE_LOCK "
           [ "$got" = "$want" ] || fail "permissions are '$got', expected '$want'"
+          # the node again after an update or a restart (AutoStart.kt): a receiver only Android's own broadcasts reach
+          grep -q '"io.github.jefdiesel.logosnode.AutoStartReceiver"' manifest.txt || fail "AutoStartReceiver not declared"
+          grep -A3 '"io.github.jefdiesel.logosnode.AutoStartReceiver"' manifest.txt | grep -q 'exported(0x01010010)=false' || fail "AutoStartReceiver is exported"
+          grep -q '"android.intent.action.MY_PACKAGE_REPLACED"' manifest.txt || fail "no MY_PACKAGE_REPLACED for AutoStart"
           # the QR scanner: our own screen in the wallet's process; the ZXing library's screen is not in the app,
           # and no Google Play services, ML Kit, Firebase or AndroidX code came along with it
           grep -q '"io.github.jefdiesel.logosnode.ScanActivity"' manifest.txt || fail "ScanActivity not declared"

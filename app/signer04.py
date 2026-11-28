@@ -157,7 +157,7 @@ UNSURE_KEEP = 24 * 3600          # how long, after the app stopped part way, the
 
 TEXT = {
     "busy": "Wait until the send that is running now has finished.",
-    "not_ready": "Set up your LEZ 0.4 wallet first (Wallet, on LEZ 0.4).",
+    "not_ready": "Add a LEZ 0.4 account first (Wallet, under LEZ 0.4).",
     "no_tool": "The LEZ 0.4 signer isn't in this build of the app.",
     "phrase": "A recovery phrase is 12 to 24 words, in lowercase letters, with spaces between them.",
     "have_wallet": "This phone already has LEZ 0.4 accounts, so nothing was restored or changed.",

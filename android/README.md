@@ -56,6 +56,12 @@ It is a debug build for testing, not something to publish.
     5 s after a run of more than 10 minutes.
   - stops it on Stop: SIGTERM, then SIGKILL after 20 s
   - holds a partial wake lock while the node runs
+- **Starting by itself** (`AutoStart.kt`). Start and Stop on the Node screen (and the notification's Stop) are
+  remembered in `files/node/node-wanted.txt` (`on`/`off`). While it says `on`, the node starts again by itself after
+  an app update (`MY_PACKAGE_REPLACED`), after the phone restarts (`BOOT_COMPLETED`) and when the wallet is opened
+  and the node isn't running. A phone updated from a build without that file counts as `on` when the node has a
+  database. A fresh install never starts the node by itself (a first sync from block 0 can't finish on a phone);
+  after Stop it stays stopped until Start.
 - **On first start**, the service runs the node's own `init-config`, which creates fresh keys. It
   then writes `user_config.yaml` in the same shape as `install.sh`: the four testnet initial peers,
   the API on `127.0.0.1:18180` (unused with the `api` variant, whose API is on its socket instead,
@@ -186,8 +192,8 @@ adb shell am startservice -n io.github.jefdiesel.logosnode/.NodeService -a io.gi
 ```
 
 The service is exported only to callers that hold `android.permission.DUMP`. The adb shell has that
-permission and ordinary apps cannot get it. Stop the node before installing a new build, and start
-it again after.
+permission and ordinary apps cannot get it. A new build installed over a running node starts it again
+by itself (see "Starting by itself"); a node stopped with Stop stays stopped.
 
 ## Starting from a snapshot
 

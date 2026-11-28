@@ -1,5 +1,19 @@
 # Changes
 
+## Next (branch wallet-04-fix, not released; version numbers left to the release)
+
+- **The node starts by itself again** (`AutoStart.kt`, `android/README.md` "Starting by itself"): after an app update,
+  after the phone restarts, and when the wallet is opened, if the person had it running (Start/Stop are remembered
+  in `files/node/node-wanted.txt`). Before this, an update stopped the node and nothing started it until Start was
+  pressed on the Node screen. Never on a fresh install. JVM test `AutoStartTest`; CI checks the receiver isn't
+  exported and the one new permission (`RECEIVE_BOOT_COMPLETED`).
+- **The Wallet's node line says what is happening**: "Starting the blockchain node: re-checking N saved blocks,
+  usually under a minute", or "The blockchain node is stopped… Start it in Settings → Node", in place of "Waiting
+  for the node to start".
+- **LEZ 0.4 wording**: "Add a LEZ 0.4 account" (was "Set up your LEZ 0.4 wallet"), and one line saying LEZ 0.4 is a
+  separate test network from the Logos coins, with its own account. `sign04_ui` fails if "set up your wallet"
+  shows on the Wallet.
+
 ## Android 0.5.34 (versionCode 45), web app 0.9.34
 
 - **LNS Browser: Storage sites open without a Storage node.** Every blob (root, folder lists, files) is fetched by

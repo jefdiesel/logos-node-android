@@ -31,10 +31,14 @@ actions stay off on the phone: they need a RISC Zero proof, and a phone has no p
 
 ## The accounts: the phone's own wallet, or a recovery phrase
 
-The Wallet on LEZ 0.4, with no accounts yet, shows one small card, **Set up your LEZ 0.4 wallet**, with two choices
-(Jef, 2026-11-20: "i want the phone sep account"; the big phrase box on the front page read as alarming):
+The Wallet on LEZ 0.4, with no accounts yet, shows one small card, **Add a LEZ 0.4 account**, with two choices
+(Jef, 2026-11-20: "i want the phone sep account"; the big phrase box on the front page read as alarming). Above it
+one line says LEZ 0.4 is a separate test network from the Logos coins, with its own account. (Until 2026-11-28 the
+card said "Set up your LEZ 0.4 wallet", which read as if the app had no wallet while it showed the Logos coins:
+Jef, "it has a wallet". The Logos coins are the node's own keys on the Logos blockchain; a LEZ 0.4 account is made
+from a recovery phrase, so the two can't share keys.)
 
-1. **Create a new wallet** (first): the phone's own wallet, its own accounts.
+1. **Create a new account** (first): the phone's own wallet, its own accounts.
    - `POST /api/wallet/lez04/new-phrase` (unlocked session): `signer04.new_phrase()` makes 32 bytes with `secrets`
      (the OS's randomness) into a 24-word BIP-39 English phrase, as the desktop makes its own (LEZ
      `SeedHolder::new_mnemonic`: 32 bytes, `Mnemonic::from_entropy`), so the phrase restores on the desktop too. The
@@ -327,7 +331,7 @@ Steps (the Mini drives the phone over adb):
     add NFTs' programs and names again.
 11. Check the release build on the phone before the phrase: with the phrase box focused, `adb shell screencap` gives
     a black picture, and `chrome://inspect` on the computer lists no WebView of the app.
-12. Only now: Wallet on LEZ 0.4 → Set up your LEZ 0.4 wallet → **Create a new wallet** (the phone's own accounts;
+12. Only now: Wallet on LEZ 0.4 → Add a LEZ 0.4 account → **Create a new account** (the phone's own accounts;
     write the 24 words on paper), then make an app backup. ("Use a recovery phrase" takes a phrase you already have.)
 
 From then on install only release builds signed with the same key. A CI debug APK won't install over the release

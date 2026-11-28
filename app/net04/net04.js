@@ -1,7 +1,7 @@
 // The Wallet's LEZ 0.4 part (the network at lez.nameswallet.app, or another LEZ 0.4 entered in Settings), below the
 // Logos coins. Loaded by index.html in the Android app; uses its globals ($, api, lockedNow, openSettings, balHidden,
 // MASK).
-// - The phone's own LEZ 0.4 account (once its LEZ 0.4 wallet is set up: /net04/sign04.js) and the watched addresses
+// - The phone's own LEZ 0.4 account (once it has one: /net04/sign04.js) and the watched addresses
 //   (view-only), read by the server (app/lez04.py) at most every 30 s and only while the Wallet itself is on screen
 //   (once more after an unlock or a change of what is watched). Send and Receive open the signer's panels.
 // - Settings > Network (#s-net): which LEZ 0.4 network is in use (ours, or one entered by RPC URL and chain id, which
@@ -45,7 +45,7 @@
     <div id="n4-accts"></div>
     <p class="note" id="n4-private"></p>
     <div class="row" style="margin-top:10px"><button type="button" id="n4-send">Send</button><button type="button" id="n4-recv">Receive</button></div>
-    <button type="button" class="notice" id="n4-na" role="status" hidden>Set up your LEZ 0.4 wallet first (above).</button>`;
+    <button type="button" class="notice" id="n4-na" role="status" hidden>Add a LEZ 0.4 account first (above).</button>`;
   view.hidden = false;
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -64,7 +64,7 @@
     $("n4-private").textContent = d.private || "";
     const box = $("n4-accts"); box.replaceChildren();
     if (!d.accounts.length) box.append(el("p", "note", window.SIGN04 && window.SIGN04.available()
-      ? "No account to show yet. Set up your LEZ 0.4 wallet (above), or watch an address in Settings → Network."
+      ? "No LEZ 0.4 account on this phone yet. Add one (above), or watch an address in Settings → Network."
       : "No account to show yet. Watch an address in Settings → Network."));
     for (const a of d.accounts) {
       const c = el("div", "card n4-acct");
@@ -193,7 +193,7 @@
   // Send / Receive: the signer's panels once the wallet is set up; until then, what stands in the way
   const na = which => {
     if (window.SIGN04 && window.SIGN04.panel(which)) { $("n4-na").hidden = true; return; }
-    $("n4-na").textContent = window.SIGN04 && window.SIGN04.available() ? "Set up your LEZ 0.4 wallet first (above)."
+    $("n4-na").textContent = window.SIGN04 && window.SIGN04.available() ? "Add a LEZ 0.4 account first (above)."
       : "This build of the app can't send on LEZ 0.4.";
     $("n4-na").hidden = false;
   };

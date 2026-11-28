@@ -1,7 +1,7 @@
 // Sending on LEZ 0.4 (app/net04/sign04.js, and Collectibles' Claim / Send / Receive in app/net04/nft.js) in a real
 // browser (headless Chrome over the DevTools protocol) at 360 px, with the stand-ins of tests/ui_app.py run with
 // WITH_SIGNER04=1 (the stand-in LEZ 0.4 tool and network): the recovery-phrase card, Send before it ("restore first"),
-// "Set up your LEZ 0.4 wallet" (a small row; the phrase box only after a tap, Cancel closes it emptied),
+// "Add a LEZ 0.4 account" (a small row; the phrase box only after a tap, Cancel closes it emptied),
 // the restore ("Restoring…" at once, the box emptied as the request goes, the phrase in no request but that one and
 // nowhere in the page after), "Get free test LEZ" ("Asking the faucet…", then the amount, then gone), Send ("Sending…",
 // then in a block), Receive (the account and its public key as one item: one Copy, one QR code), Your name (a name
@@ -89,17 +89,23 @@ await cdp("Page.navigate", { url: BASE + "/" });
 await waitFor("unlocked", `!document.getElementById("v-open").hidden`);
 
 // ---- LEZ 0.4, not set up yet: one small card with two choices; no phrase until one is tapped ----
-await waitFor("LEZ 0.4: the 'Set up your LEZ 0.4 wallet' card", `document.getElementById("s4-setup").offsetParent !== null`);
+await waitFor("LEZ 0.4: the 'Add a LEZ 0.4 account' card", `document.getElementById("s4-setup").offsetParent !== null`);
 check("no phrase box or phrase until a choice is tapped, and nothing asked of the app's screen protection yet",
   !(await shown("#s4-restore")) && !(await shown("#s4-create")) && !(await js(`(window.__secure || []).length > 0`)));
-check("the card: its title, then 'Create a new wallet' first and 'Use a recovery phrase' second",
+check("the card: its title, then 'Create a new account' first and 'Use a recovery phrase' second",
   await js(`(() => { const c = document.getElementById("s4-setup"), b = [...c.querySelectorAll("button")].map(x => x.textContent);
-    return c.querySelector("h3").textContent === "Set up your LEZ 0.4 wallet" && b.join("|") === "Create a new wallet|Use a recovery phrase"; })()`));
+    return c.querySelector("h3").textContent === "Add a LEZ 0.4 account" && b.join("|") === "Create a new account|Use a recovery phrase"; })()`));
+// Jef 2026-11-28 ("it has a wallet"): nothing on the Wallet may say the app has no wallet while it shows the Logos
+// coins; the LEZ 0.4 part says it is a separate network with its own account
+check("no 'set up your wallet' wording anywhere on the Wallet",
+  !(await js(`/set up (your|the) (LEZ 0\.4 )?wallet/i.test(document.getElementById("v-open").innerText)`)));
+check("the LEZ 0.4 part says it is a separate network from the Logos coins, with its own account",
+  await js(`/separate test network from the Logos coins above, with its own account/.test(document.getElementById("n4-about").textContent)`));
 check("a small card: no taller than 220 px", await js(`document.getElementById("s4-setup").getBoundingClientRect().height <= 220`));
 check("44 px, nothing past the screen", (await tall("#net04 button")) && (await fits()));
 await shot("setup-card", "#s4-setup");
 await click("#n4-send");
-await waitFor("Send before the setup: set up first, not 'switch to 0.3'", `document.getElementById("n4-na").offsetParent !== null && document.getElementById("n4-na").textContent === "Set up your LEZ 0.4 wallet first (above)."`);
+await waitFor("Send before the setup: set up first, not 'switch to 0.3'", `document.getElementById("n4-na").offsetParent !== null && document.getElementById("n4-na").textContent === "Add a LEZ 0.4 account first (above)."`);
 await click("#n4-na");
 check("a tap on that line goes to the card (no phrase box opened)", (await shown("#s4-setup")) && !(await shown("#s4-restore")) && (await js(`document.activeElement && document.activeElement.id === "s4-new"`)));
 

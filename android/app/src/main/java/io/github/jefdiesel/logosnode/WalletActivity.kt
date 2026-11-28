@@ -163,6 +163,10 @@ class WalletActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WalletServer.start(this)
+        // the node again if the person had it running and it isn't now (stopped from Android's settings, or an
+        // update or restart that didn't bring it back): AutoStart.kt. A Stop on the Node screen keeps it stopped.
+        val appContext = applicationContext
+        thread(name = "node-autostart", isDaemon = true) { AutoStart.startIfWanted(appContext, "app opened") }
         val dp = resources.displayMetrics.density
 
         root = android.widget.FrameLayout(this).apply { setBackgroundColor(cream) }

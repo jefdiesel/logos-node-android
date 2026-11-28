@@ -1204,8 +1204,11 @@ function syncNote() {
   const w = nodeWaiting;
   $("m-sync").textContent = online ? ""
     : nodeInfo ? "The node is catching up, so the balance can be behind. Sending opens when it's online."
-    : w && w.replay ? "The node is re-checking saved blocks. The balance shows when it's done, and sending opens once it's online."
-    : "Waiting for the node to start. The balance shows then, and sending opens once it's online.";
+    : w && w.running === false ? "The blockchain node is stopped, so the balance can't be read."
+      + (window.LogosAndroid && typeof window.LogosAndroid.openNode === "function" ? " Start it in Settings → Node." : "")
+    : w && w.replay ? "Starting the blockchain node: re-checking " + Number(w.replay).toLocaleString("en-US")
+      + " saved blocks, usually under a minute. The balance shows when it's done, and sending opens once it's online."
+    : "Starting the blockchain node, usually under a minute. The balance shows then, and sending opens once it's online.";
   $("b-review").disabled = !online;
 }
 
