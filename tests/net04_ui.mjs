@@ -108,33 +108,50 @@ await waitFor("the phone's own LEZ account, read from LEZ 0.4: LEZ and 0.1 wETH"
   return /This phone's LEZ account/.test(t) && t.includes(${JSON.stringify(OWN)}) && /LEZ: 23,786,858/.test(t) && /wETH: 0\\.1\\b/.test(t) && /Wrapped Sepolia ETH \\(demo\\)/.test(t) && /dUSDC: 0/.test(t) && /As of .*, LEZ 0\\.4/.test(t); })()`, 20000);
 check("the LEZ row under Tokens shows the phone's own LEZ balance, no unit after it", (await js(`document.querySelector("#tok-lez04 .tok-amt").textContent`)).trim() === "23,786,858");
 check("the LEZ row's TalkBack label: 'LEZ, balance 23,786,858'", (await js(`document.getElementById("tok-lez04").getAttribute("aria-label")`)) === "LEZ, balance 23,786,858");
-// every state of a row's balance (Jef 2026-11-28: "0" when there is nothing, "…" only while reading, plain words when
-// the network can't be reached; never "—" as a final value), drawn from the view the server would send
-const lezRow = (d) => js(`(() => { NET04.render(Object.assign({ accounts: [], private: "", read_at: 1 }, ${JSON.stringify(d)}));
-  const r = document.getElementById("tok-lez04"); return { text: r.querySelector(".tok-amt").textContent.trim(), label: r.getAttribute("aria-label") }; })()`);
+// every state of a row's balance (Jef 2026-11-28): a number, "0" when there is nothing, the last one read (with
+// "Updated 12:03, refreshing…") until a fresh one lands, "Updating…" under an empty slot only when nothing was ever
+// read, plain words when the network can't be reached; hidden: the same mask on both rows, loading or not
+const lezRow = (d, pre) => js(`(() => { ${pre || ""}; NET04.render(Object.assign({ accounts: [], private: "", read_at: 1 }, ${JSON.stringify(d)}));
+  const r = document.getElementById("tok-lez04"), w = r.querySelector(".tok-when");
+  return { text: r.querySelector(".tok-amt").textContent.trim(), line: w && !w.hidden ? w.textContent : "", label: r.getAttribute("aria-label") }; })()`);
 const acct = (status, extra) => ({ id: OWN, short: "x", own: true, view_only: false, status, ...extra });
+await waitFor("the fresh balances were saved for next time (the server's last-balances)", `fetch("/api/wallet/last-balances", { headers: { "X-Session": sessionStorage.getItem("session") } }).then(r => r.json())
+  .then(d => d.logos && d.logos.amount === document.querySelector("#tok-logos .tok-amt").textContent.trim() && d.lez04 && d.lez04.amount === "23,786,858")`);
 let st = await lezRow({ accounts: [acct("nothing", { text: "Nothing on this network" })] });
-check("LEZ row: the account holds nothing (the network hasn't seen it): '0'", st.text === "0" && st.label === "LEZ, balance 0", st);
-st = await lezRow({ accounts: [acct("ok", { native: "0", tokens: [] })] });
-check("LEZ row: a balance of 0: '0'", st.text === "0", st);
-st = await lezRow({ accounts: [acct("not read yet")] });
-check("LEZ row: not read yet: '…', read as loading", st.text === "…" && st.label === "LEZ, balance loading", st);
-st = await lezRow({ unreachable: "Can't reach LEZ 0.4 now.", accounts: [acct("not read yet")] });
-check("LEZ row: the network can't be reached: says so", st.text === "Can't reach the network" && st.label === "LEZ, Can't reach the network", st);
-st = await lezRow({ unreachable: "Can't reach LEZ 0.4 now.", accounts: [acct("ok", { native: "23,786,858", tokens: [] })] });
-check("LEZ row: can't be reached but read before: the last number stays", st.text === "23,786,858", st);
-st = await lezRow({ accounts: [acct("unreadable", { text: "Can't read this account" })] });
-check("LEZ row: the account can't be read: 'Can't reach the network', not a dash", st.text === "Can't reach the network", st);
-check("no state is a bare dash", !(await js(`/^[—-]$/.test(document.querySelector("#tok-lez04 .tok-amt").textContent.trim())`)));
-// the Logos row: loading while the node starts, "Node stopped", "Can't reach the node"; a number when known
-const logosRow = (expr) => js(`(() => { ${expr}; logosRowWait(); const r = document.getElementById("tok-logos"); return { text: r.querySelector(".tok-amt").textContent.trim(), label: r.getAttribute("aria-label") }; })()`);
-st = await logosRow(`logosUnreachable = false; nodeWaiting = { running: true, replay: null, stopped: false }`);
-check("Logos row: the node starting: '…', read as loading", st.text === "…" && st.label === "Logos, balance loading", st);
-st = await logosRow(`logosUnreachable = false; nodeWaiting = { running: false, replay: null, stopped: true }`);
-check("Logos row: the node stopped: says so", st.text === "Node stopped" && st.label === "Logos, Node stopped", st);
-st = await logosRow(`logosUnreachable = true`);
+check("LEZ row: the account holds nothing (the network hasn't seen it): '0', no line", st.text === "0" && st.line === "" && st.label === "LEZ, balance 0", st);
+st = await lezRow({ accounts: [acct("not read yet")] }, `lastBal = { lez04: { amount: "5,000", at: Math.floor(Date.now() / 1000) - 60 } }`);
+check("LEZ row: being read, read before: the last number, 'Updated …, refreshing…'", st.text === "5,000" && /^Updated .+, refreshing…$/.test(st.line) && /^LEZ, balance 5,000, Updated /.test(st.label), st);
+st = await lezRow({ accounts: [acct("not read yet")] }, `lastBal = {}`);
+check("LEZ row: never read: an empty slot, 'Updating…' under it (never a sign in the slot)", st.text === "" && st.line === "Updating…" && st.label === "LEZ, balance not read yet, Updating…", st);
+st = await lezRow({ unreachable: "Can't reach LEZ 0.4 now.", accounts: [acct("not read yet")] }, `lastBal = {}`);
+check("LEZ row: can't be reached, never read: says so in the slot", st.text === "Can't reach the network" && st.line === "", st);
+st = await lezRow({ unreachable: "Can't reach LEZ 0.4 now.", accounts: [acct("not read yet")] }, `lastBal = { lez04: { amount: "5,000", at: Math.floor(Date.now() / 1000) - 60 } }`);
+check("LEZ row: can't be reached, read before: the last number, 'Can't reach the network · updated …'", st.text === "5,000" && /^Can't reach the network · updated /.test(st.line), st);
+st = await lezRow({ accounts: [acct("ok", { native: "23,786,858", tokens: [] })] });
+check("LEZ row: read fresh: the number, no line", st.text === "23,786,858" && st.line === "", st);
+check("no state is a dash or a loading sign in the slot", !(await js(`/^[—…-]$/.test(document.querySelector("#tok-lez04 .tok-amt").textContent.trim())`)));
+// the Logos row: the same
+const logosRow = (expr) => js(`(() => { ${expr}; logosRowWait(); const r = document.getElementById("tok-logos"), w = r.querySelector(".tok-when");
+  return { text: r.querySelector(".tok-amt").textContent.trim(), line: w && !w.hidden ? w.textContent : "", label: r.getAttribute("aria-label") }; })()`);
+st = await logosRow(`logosUnreachable = false; nodeWaiting = { running: true, replay: 1000, stopped: false }; lastBal = { logos: { amount: "30,400,000", at: Math.floor(Date.now() / 1000) - 120 } }`);
+check("Logos row after a restart, the node re-checking blocks: the last balance at once, 'Updated …, refreshing…'", st.text === "30,400,000" && /^Updated .+, refreshing…$/.test(st.line), st);
+st = await logosRow(`lastBal = {}`);
+check("Logos row: never read: an empty slot, 'Updating…'", st.text === "" && st.line === "Updating…" && st.label === "Logos, balance not read yet, Updating…", st);
+st = await logosRow(`nodeWaiting = { running: false, replay: null, stopped: true }; lastBal = {}`);
+check("Logos row: the node stopped, never read: says so", st.text === "Node stopped" && st.line === "", st);
+st = await logosRow(`nodeWaiting = { running: false, replay: null, stopped: true }; lastBal = { logos: { amount: "30,400,000", at: Math.floor(Date.now() / 1000) - 120 } }`);
+check("Logos row: the node stopped, read before: the last balance, 'Node stopped · updated …'", st.text === "30,400,000" && /^Node stopped · updated /.test(st.line), st);
+st = await logosRow(`logosUnreachable = true; lastBal = {}`);
 check("Logos row: the app's server not answering: 'Can't reach the node'", st.text === "Can't reach the node", st);
-await js(`logosUnreachable = false; nodeWaiting = null; loadAccounts(); NET04.reload(); true`);
+// hidden (the eye): the same mask on both rows, the same size; loading shows the mask too, the line says Updating…
+const masks = await js(`(() => { balHidden = true; logosUnreachable = false; nodeWaiting = { running: true, stopped: false }; lastBal = {}; logosRowWait();
+  NET04.render({ accounts: [{ id: ${JSON.stringify(OWN)}, short: "x", own: true, view_only: false, status: "ok", native: "23,786,858", tokens: [] }], private: "", read_at: 1 });
+  const g = id => { const r = document.getElementById(id), m = r.querySelector(".tok-amt .mask"), w = r.querySelector(".tok-when");
+    return { mask: m ? m.textContent : null, px: m ? getComputedStyle(m).fontSize : null, w: m ? Math.round(m.getBoundingClientRect().width) : null, line: w && !w.hidden ? w.textContent : "", label: r.getAttribute("aria-label") }; };
+  return { logos: g("tok-logos"), lez: g("tok-lez04") }; })()`);
+check("hidden: both rows show the same mask at the same size and width", masks.logos.mask === "••••••" && masks.lez.mask === "••••••" && masks.logos.px === masks.lez.px && masks.logos.w === masks.lez.w, masks);
+check("hidden + loading: the mask too, 'Updating…' under it; TalkBack 'balance hidden'", masks.logos.line === "Updating…" && /^Logos, balance hidden, Updating…$/.test(masks.logos.label) && masks.lez.label === "LEZ, balance hidden", masks);
+await js(`balHidden = false; logosUnreachable = false; nodeWaiting = null; loadAccounts(); NET04.reload(); true`);
 await waitFor("…and back to the numbers once read", `/^[0-9][0-9,]*$/.test(document.querySelector("#tok-logos .tok-amt").textContent.trim()) && document.querySelector("#tok-lez04 .tok-amt").textContent.trim() === "23,786,858"`);
 const all = (await words("#v-open")).toLowerCase();
 check("never 'official', never 'bridge test network'", !/official|bridge test network/.test(all));

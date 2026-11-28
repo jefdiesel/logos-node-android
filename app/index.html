@@ -73,7 +73,7 @@ h3{font-size:15px;font-weight:650;margin:16px 0 6px}
 .toks{margin:0 -16px;border-top:1px solid var(--line)}
 /* a token row (Jef 2026-11-28): its icon on the left; its name above; the balance big and as wide as the row, no unit
    after it (the name says what it is); the network is in the token's own part below, not on the row */
-.tok{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"ic name" "ic amt";align-items:center;column-gap:14px;row-gap:0;width:100%;min-height:72px;margin:0;padding:10px 16px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;text-align:left;font-weight:400;color:var(--ink);box-shadow:inset 3px 0 0 transparent}
+.tok{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"ic name" "ic amt" "ic when";align-items:center;column-gap:14px;row-gap:0;width:100%;min-height:72px;margin:0;padding:10px 16px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;text-align:left;font-weight:400;color:var(--ink);box-shadow:inset 3px 0 0 transparent}
 .tok[aria-checked="true"]{background:var(--field);box-shadow:inset 3px 0 0 var(--accent)}
 .tok-ic{grid-area:ic;flex:none;width:38px;height:38px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--field);border:1px solid var(--line);color:var(--ink);font-size:12px;font-weight:700;letter-spacing:.02em}
 /* a token's name and network wrap if the text is large; the balance is never cut (fitAmt makes it smaller instead) */
@@ -82,6 +82,7 @@ h3{font-size:15px;font-weight:650;margin:16px 0 6px}
 .tok-amt{grid-area:amt;min-width:0;width:100%;text-overflow:ellipsis;font-size:26px;font-weight:680;letter-spacing:-.02em;text-align:left;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;line-height:1.2}
 .tok-amt .unit{font-size:max(8px,.7em);font-weight:500;color:var(--dim);letter-spacing:0;margin-left:.3em}
 .tok-amt .mask{letter-spacing:.08em}
+.tok-amt{min-height:1.2em}.tok-when{grid-area:when;font-size:13px;line-height:1.3;color:var(--dim)}.tok-when[hidden]{display:none}
 .wtabs{display:flex;gap:6px;margin:16px 0 0;border-bottom:1px solid var(--line)}
 .wtabs button{flex:1;margin:0;min-height:46px;border:0;border-radius:0;background:none;font-weight:600;color:var(--dim);box-shadow:inset 0 -3px 0 transparent}
 .wtabs button[aria-selected="true"]{color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
@@ -1419,12 +1420,47 @@ function acctNode(a) {   // Receive: the account's name, its address in full, Co
 // "—" as a final value (Jef 2026-11-28).
 let logosUnreachable = false;
 function logosRowWait() {
-  const tot = $("bal-total"), w = nodeWaiting;
+  const w = nodeWaiting, c = lastBal && lastBal.logos;
   const words = logosUnreachable ? "Can't reach the node" : w && w.stopped ? "Node stopped" : null;
-  tot.replaceChildren(words ? Object.assign(document.createElement("span"), { className: "says", textContent: words })
-    : Object.assign(document.createElement("span"), { className: "ph", textContent: "…", title: "Loading" }));
-  tot.title = "";
-  $("tok-logos").setAttribute("aria-label", "Logos, " + (words ? words : "balance loading"));
+  tokRowShow($("tok-logos"), "Logos", lastRowState(c, words));
+  $("bal-total").title = "";
+}
+// ---- every token row's balance, the same way on each row (Jef 2026-11-28) ----
+// The amount slot shows a number (fresh, or the last one read), the same mask on every row while balances are hidden,
+// or a few plain words when there is no number to show; never a loading sign. The small line under it says what is
+// going on: "Updating…" (nothing read yet), "Updated 12:03, refreshing…" (the last one read, until a fresh one lands),
+// "Can't reach the network · updated 12:03". TalkBack: "LEZ, balance hidden", "Logos, balance 1,000, updated …".
+let lastBal = null;                     // { logos: {amount, at}, lez04: {amount, at} }: the server's, read once per page
+async function loadLastBal() {
+  const r = await api("/api/wallet/last-balances");
+  lastBal = r.ok && r.data && typeof r.data === "object" ? r.data : {};
+}
+function saveLastBal(token, amount) {
+  const c = lastBal && lastBal[token];
+  if (c && c.amount === amount && Date.now() / 1000 - c.at < 600) return;
+  if (lastBal) lastBal[token] = { amount, at: Math.floor(Date.now() / 1000) };
+  api("/api/wallet/last-balances", { token, amount }).catch(() => {});
+}
+const atShown = t => { try { const d = new Date(t * 1000), tm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? tm : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + tm; } catch (e) { return ""; } };
+/** A row's state while it has no fresh number: the last one read (if any) and what is going on. */
+function lastRowState(cached, words) {
+  if (cached) return { value: cached.amount, when: words ? words + " · updated " + atShown(cached.at) : "Updated " + atShown(cached.at) + ", refreshing…" };
+  return words ? { value: null, words, when: "" } : { value: null, when: "Updating…" };
+}
+function tokRowShow(row, name, st) {
+  const amtEl = row.querySelector(".tok-amt");
+  let line = row.querySelector(".tok-when");
+  if (!line) { line = document.createElement("span"); line.className = "tok-when"; row.append(line); }
+  const hidden = typeof balHidden !== "undefined" && balHidden, el = (cls, t) => Object.assign(document.createElement("span"), { className: cls, textContent: t });
+  if (hidden && (st.value != null || !st.words)) amtEl.replaceChildren(el("mask", MASK));
+  else if (st.value != null) amtEl.replaceChildren(String(st.value));
+  else if (st.words) amtEl.replaceChildren(el("says", st.words));
+  else amtEl.replaceChildren();
+  line.textContent = st.when || ""; line.hidden = !st.when;
+  row.setAttribute("aria-label", name + ", " + (hidden && (st.value != null || !st.words) ? "balance hidden" : st.value != null ? "balance " + st.value
+    : st.words ? st.words : "balance not read yet") + (st.when ? ", " + st.when : ""));
+  if (typeof fitAmt === "function") fitAmt(amtEl);
 }
 async function loadAccounts() {
   const r = await api("/api/wallet/accounts");
@@ -1439,11 +1475,14 @@ async function loadAccounts() {
   const main = accts.filter((a, i) => i === 0 || (a.balance && a.balance !== "0"));
   // the balance first: the wallet's total, or a placeholder while the node can't tell yet
   const known = accts.filter(a => a.balance != null), tot = $("bal-total");
+  if (lastBal === null) { await loadLastBal(); if (window.NET04 && window.NET04.redrawRow) window.NET04.redrawRow(); }
   if (!accts.length || known.length < accts.length) logosRowWait();
-  else if (balHidden) tot.replaceChildren(Object.assign(document.createElement("span"), { className: "mask", textContent: MASK }));
-  else tot.replaceChildren(fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString()));      // (no unit: the row's name says it)
-  tot.title = balHidden || known.length < accts.length ? "" : tot.textContent;      // the whole amount, if the row shows "…"
-  if (accts.length && known.length === accts.length) $("tok-logos").setAttribute("aria-label", "Logos, " + (balHidden ? "balance hidden" : "balance " + tot.textContent));
+  else {
+    const total = fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString());     // (no unit: the row's name says it)
+    tokRowShow($("tok-logos"), "Logos", { value: total, when: "" });
+    tot.title = balHidden ? "" : total;                                                  // the whole amount, if cut short
+    saveLastBal("logos", total);
+  }
   const rest = accts.filter(a => !main.includes(a));
   $("accts").replaceChildren(...(main.length ? main.map(acctNode) : [Object.assign(document.createElement("p"), { className: "note", textContent: "The node hasn't listed this wallet's accounts yet. This can take a minute after it starts." })]));
   $("accts-more").replaceChildren(...rest.map(acctNode)); $("more").hidden = rest.length === 0;

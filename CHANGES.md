@@ -1,5 +1,16 @@
 # Changes
 
+## Android 0.5.38 (versionCode 49), web app 0.9.38
+
+- **The last balance shows at once after an update or a restart** (Jef): each row's last-read balance is kept with its
+  time (`wallet-last-balances.json`, given only to an unlocked page, cleared when a backup replaces the keys). It shows
+  straight away with "Updated 12:03, refreshing…" under it until a fresh read lands. With nothing ever read, the slot is
+  empty and the line says "Updating…". When the network or node is down, the line names the problem with the time of
+  the last read.
+- **Hidden balances look the same on every row:** the same "••••••" at the balance's size. Loading never goes in the
+  balance slot; it is said on the small line under it, so hidden + loading shows the mask and "Updating…". TalkBack
+  says "balance hidden".
+
 ## Android 0.5.37 (versionCode 48), web app 0.9.37
 
 - **"Add a name" only when you hold none** (Jef): the card and the gear's dot now use the same list Settings > Names

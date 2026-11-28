@@ -54,14 +54,14 @@
   // this phone's own LEZ balance as last read (a number, "0" when the account holds nothing or the network hasn't seen
   // it yet), or what stands in for it: "…" (loading) only while it is being read; "Can't reach the network"; "No LEZ
   // account yet". Never a bare "—" as a final value (Jef 2026-11-28).
-  let rowNative = null, rowSays = "loading";
+  // (drawn by index.html's tokRowShow, the same as the Logos row: the last balance read stands in until a fresh one)
+  let rowNative = null, rowSays = "loading", rowOwn = false;
   const drawRow = () => {
-    const hidden = typeof balHidden !== "undefined" && balHidden;
-    rowAmt.replaceChildren(rowNative != null ? Object.assign(document.createElement("span"), { textContent: amt(rowNative) })
-      : rowSays === "loading" ? Object.assign(document.createElement("span"), { className: "ph", textContent: "…", title: "Loading" })
-      : Object.assign(document.createElement("span"), { className: "says", textContent: rowSays }));
-    row.setAttribute("aria-label", "LEZ, " + (rowNative != null ? (hidden ? "balance hidden" : "balance " + rowNative) : rowSays === "loading" ? "balance loading" : rowSays));
-    if (typeof fitAmt === "function") fitAmt(rowAmt);
+    const cached = rowOwn && typeof lastBal !== "undefined" && lastBal ? lastBal.lez04 : null;
+    if (rowNative != null) { tokRowShow(row, "LEZ", { value: rowNative, when: "" }); saveLastBal("lez04", rowNative); }
+    else if (rowSays === "loading") tokRowShow(row, "LEZ", lastRowState(cached, null));
+    else if (rowSays === "Can't reach the network") tokRowShow(row, "LEZ", lastRowState(cached, rowSays));
+    else tokRowShow(row, "LEZ", { value: null, words: rowSays, when: "" });
   };
   drawRow();
   $("b-eye").addEventListener("click", drawRow);          // (index.html flips balHidden first: its listener came first)
@@ -83,6 +83,7 @@
     // the row under Tokens: this phone's own LEZ account's balance; "—" until there is one (or it can't be read)
     const own = d.accounts.find(a => a.own), sv = window.SIGN04 && window.SIGN04.view ? window.SIGN04.view() : null;
     rowNative = own && own.status === "ok" ? own.native : own && own.status === "nothing" ? "0" : null;
+    rowOwn = !!own;
     rowSays = rowNative != null ? "" : own && (own.status === "unreadable" || d.unreachable) ? "Can't reach the network"
       : own ? "loading" : sv && sv.deriving ? "loading" : sv && !sv.ready ? "No LEZ account yet" : d.unreachable ? "Can't reach the network" : "loading";
     drawRow();
@@ -207,7 +208,7 @@
     $("n4-watch-m").className = "msg"; $("n4-net-m").className = "msg"; $("n4-state").hidden = true; $("n4-na").hidden = true;
     for (const id of ["n4-watch", "n4-net-url", "n4-net-id"]) $(id).value = "";
     clearInterval(timer); timer = null; started = false; netRead = false;
-    rowNative = null; rowSays = "loading"; drawRow();
+    rowNative = null; rowSays = "loading"; rowOwn = false; drawRow();
   }
 
   $("n4-net-ours").addEventListener("click", () => setNetwork({ ours: true }, $("n4-net-ours")));
@@ -247,6 +248,6 @@
   seen.observe($("v-open"), { attributes: true, attributeFilter: ["hidden"] });
   seen.observe($("page-main"), { attributes: true, attributeFilter: ["hidden"] });
   // net() stays for the files that ask it (LEZ 0.4 is the only network now)
-  window.NET04 = { render, lock, state: () => "LEZ 0.4 · " + host, net: () => "04", reload: () => load(true) };
+  window.NET04 = { render, redrawRow: () => drawRow(), lock, state: () => "LEZ 0.4 · " + host, net: () => "04", reload: () => load(true) };
   start();
 })();

@@ -8,7 +8,7 @@ Python standard library only. Wallet calls need a PIN that is set on first use.
 import base64, calendar, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-APP_VERSION = "0.9.37"
+APP_VERSION = "0.9.38"
 # APP_EMBEDDED=android: this app runs inside the Android app (embedded Python, page in a WebView).
 # Then it never updates or restarts itself (the Android app brings new versions), and fingerprint
 # unlock goes through the phone's own fingerprint check instead of a passkey. Unset: nothing changes.
@@ -1827,6 +1827,44 @@ def keystore_text():
         return None
 
 
+# ---- the token rows' last-read balances (Jef 2026-11-28: after an update or a restart the Logos row showed "…" until
+# the node had re-checked its blocks, though the balance was known). Per token, the balance as the row last showed it
+# and when; public facts about this wallet, kept in the app's own data folder (0600), given only to an unlocked page.
+LAST_BAL_FILE = os.path.join(DATA_DIR, "wallet-last-balances.json")
+LAST_BAL_TOKENS = ("logos", "lez04")
+LAST_BAL_RE = re.compile(r"\A[0-9][0-9,]{0,60}(\.[0-9]{1,30})?\Z")
+
+
+def last_balances():
+    try:
+        with open(LAST_BAL_FILE) as f:
+            d = json.load(f)
+    except Exception:
+        d = {}
+    out = {}
+    for t in LAST_BAL_TOKENS:
+        e = d.get(t) if isinstance(d, dict) else None
+        if isinstance(e, dict) and isinstance(e.get("amount"), str) and LAST_BAL_RE.match(e["amount"]) and isinstance(e.get("at"), (int, float)):
+            out[t] = {"amount": e["amount"], "at": int(e["at"])}
+    return out
+
+
+def save_last_balance(token, amount):
+    if token not in LAST_BAL_TOKENS or not isinstance(amount, str) or not LAST_BAL_RE.match(amount):
+        return False
+    d = last_balances()
+    d[token] = {"amount": amount, "at": int(time.time())}
+    try:
+        tmp = LAST_BAL_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, LAST_BAL_FILE)
+        return True
+    except OSError:
+        return False
+
+
 def keystore_public():
     """The key file's public LeaderFunding key (hex), or None: which wallet keys a derived LEZ 0.4 account must match
     to be "this wallet's" (signer04 derived_from)."""
@@ -3191,6 +3229,10 @@ def restore_backup_held(s4, live, new_bytes, reported, current, lz, lz_earlier, 
     os.replace(live + ".tmp", live)
     with lock:
         keys_cache["keys"], keys_cache["at"] = [], 0.0       # the wallet's key list comes from the new file now
+    try:
+        os.remove(LAST_BAL_FILE)                             # (the rows' last balances were the old keys')
+    except OSError:
+        pass
     # Only now that the new key file is in place (review S4): a LEZ 0.4 account this phone made from the keys just
     # replaced (signer04.derive, KEY-DERIVATION.md) is set aside, kept and still shown ("Earlier LEZ account"), so the
     # backup's LEZ 0.4 wallet, or one made from the restored keys, becomes this phone's. One made separately is never
@@ -4006,6 +4048,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             df = s4.state()["derived_from"]
             v["derived_current"] = bool(v["derived"]) and (df is None or df == keystore_public())
             return self.reply(200, v)
+        if path == "/api/wallet/last-balances":         # the rows' last-read balances, shown until a fresh read lands
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            return self.reply(200, last_balances())
         if path == "/api/wallet/accounts":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
@@ -4144,6 +4190,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, {"ok": True})
         if path == "/api/wallet/activity":
             return self.reply(200, {"ok": True}) if self.authed() else self.reply(401, {"error": "locked"})
+        if path == "/api/wallet/last-balances":         # the page saves a row's balance as it reads it fresh
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            ok = save_last_balance(body.get("token"), body.get("amount"))
+            return self.reply(200 if ok else 400, last_balances() if ok else {"error": "bad request"})
         if path == "/api/wallet/visibility":
             # the page tells us when it is hidden or shown again; leaving locks after LEAVE_GRACE
             if not self.authed():
