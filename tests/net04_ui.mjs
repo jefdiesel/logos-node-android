@@ -87,7 +87,15 @@ const again = async () => { await js(`openSettings(); true`); await toWallet(); 
 // LEZ is a row under Tokens, after the Logos coins (Jef 2026-11-28); its part shows in place of Logos' tabs when picked
 await waitFor("the Logos coins and LEZ, both rows under Tokens", `(() => { const r = [...document.querySelectorAll("#tokens .tok")].map(b => b.id);
   return r.join(",") === "tok-logos,tok-lez04" && document.getElementById("tok-lez04").offsetParent !== null; })()`);
-check("the LEZ row says it is a separate network", /LEZ 0\.4, a separate test network/.test(await js(`document.getElementById("tok-lez04").innerText`)));
+// every row (Jef 2026-11-28): icon on the left, the name above, the balance big and wide under it, no unit after it,
+// no network line ("LEZ 0.4, a separate test network" is gone from the row; LEZ 0.4 is said in its part)
+check("rows: no network line on any row", !/separate test network|Logos blockchain/.test(await js(`document.getElementById("tokens").innerText`)));
+await waitFor("the Logos row: its balance with no 'Logos' after it, and its TalkBack label", `(() => { const a = document.querySelector("#tok-logos .tok-amt").textContent.trim();
+  return /^[0-9][0-9,]*$/.test(a) && document.getElementById("tok-logos").getAttribute("aria-label") === "Logos, balance " + a; })()`);
+check("rows: the icon left of the name, the name above the balance, the balance as wide as the row", await js(`[...document.querySelectorAll("#tokens .tok")].every(r => {
+  const ic = r.querySelector(".tok-ic").getBoundingClientRect(), nm = r.querySelector(".tok-t b").getBoundingClientRect(), am = r.querySelector(".tok-amt").getBoundingClientRect();
+  return ic.right <= nm.left && ic.right <= am.left && nm.bottom <= am.top + 1 && am.width >= r.getBoundingClientRect().width * 0.6
+    && parseFloat(getComputedStyle(r.querySelector(".tok-amt")).fontSize) >= parseFloat(getComputedStyle(r.querySelector(".tok-t b")).fontSize) * 1.4; })`));
 await waitFor("Logos' Activity: no 'History starts here' row (Jef 2026-11-28), a plain line instead", `(() => { const h = document.getElementById("hist").innerText;
   return !/History starts here/.test(h) && !/Earlier activity isn't listed/.test(h) && /No activity yet\./.test(h); })()`, 15000);
 check("Logos picked first: its tabs show, LEZ 0.4's part doesn't", await js(`document.querySelector(".wtabs").offsetParent !== null && document.getElementById("net04").offsetParent === null`));
@@ -98,7 +106,8 @@ check("LEZ 0.4 comes after the token list, under its own heading", await js(`(()
 check("no network switch anywhere, no LEZ 0.3", !(await js(`!!document.querySelector("#nw-03, #nw-04, #net-line, #net-sw")`)) && !/LEZ 0\.3/.test(await js(`document.body.textContent`)));
 await waitFor("the phone's own LEZ account, read from LEZ 0.4: LEZ and 0.1 wETH", `(() => { const t = document.getElementById("n4-accts").innerText;
   return /This phone's LEZ account/.test(t) && t.includes(${JSON.stringify(OWN)}) && /LEZ: 23,786,858/.test(t) && /wETH: 0\\.1\\b/.test(t) && /Wrapped Sepolia ETH \\(demo\\)/.test(t) && /dUSDC: 0/.test(t) && /As of .*, LEZ 0\\.4/.test(t); })()`, 20000);
-check("the LEZ row under Tokens shows the phone's own LEZ balance", /23,786,858/.test(await js(`document.querySelector("#tok-lez04 .tok-amt").textContent`)));
+check("the LEZ row under Tokens shows the phone's own LEZ balance, no unit after it", (await js(`document.querySelector("#tok-lez04 .tok-amt").textContent`)).trim() === "23,786,858");
+check("the LEZ row's TalkBack label: 'LEZ, balance 23,786,858'", (await js(`document.getElementById("tok-lez04").getAttribute("aria-label")`)) === "LEZ, balance 23,786,858");
 const all = (await words("#v-open")).toLowerCase();
 check("never 'official', never 'bridge test network'", !/official|bridge test network/.test(all));
 check("the Logos send screens name their network", /Network\s*Logos blockchain, public Logos testnet/.test(await words("#v-review")) && /Network\s*Logos blockchain, public Logos testnet/.test(await words("#v-sent")));

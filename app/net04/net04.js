@@ -47,13 +47,15 @@
     <div class="row" style="margin-top:10px"><button type="button" id="n4-send">Send</button><button type="button" id="n4-recv">Receive</button></div>
     <button type="button" class="notice" id="n4-na" role="status" hidden>Add a LEZ 0.4 account first (above).</button>`;
   // its row under Tokens, next to the Logos coins; #net04 shows while it is picked (index.html's walletToken)
-  const row = walletToken({ id: "lez04", name: "LEZ", net: "LEZ 0.4, a separate test network", initials: "LEZ", panels: { top: "net04" } });
-  row.setAttribute("aria-label", "LEZ, on LEZ 0.4, a separate test network");
+  // (the row: icon, name, balance; LEZ 0.4 and what it is are said in its part below, not on the row: Jef 2026-11-28)
+  const row = walletToken({ id: "lez04", name: "LEZ", initials: "LEZ", panels: { top: "net04" } });
+  row.setAttribute("aria-label", "LEZ, balance not known yet");
   const rowAmt = row.querySelector(".tok-amt");
   let rowNative = null;                    // this phone's own LEZ balance as last read, null for none
   const drawRow = () => {
     rowAmt.replaceChildren(rowNative != null ? Object.assign(document.createElement("span"), { textContent: amt(rowNative) })
       : Object.assign(document.createElement("span"), { className: "ph", textContent: "—" }));
+    row.setAttribute("aria-label", "LEZ, " + (rowNative == null ? "balance not known yet" : (typeof balHidden !== "undefined" && balHidden) ? "balance hidden" : "balance " + rowNative));
     if (typeof fitAmt === "function") fitAmt(rowAmt);
   };
   drawRow();
