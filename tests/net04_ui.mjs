@@ -108,6 +108,34 @@ await waitFor("the phone's own LEZ account, read from LEZ 0.4: LEZ and 0.1 wETH"
   return /This phone's LEZ account/.test(t) && t.includes(${JSON.stringify(OWN)}) && /LEZ: 23,786,858/.test(t) && /wETH: 0\\.1\\b/.test(t) && /Wrapped Sepolia ETH \\(demo\\)/.test(t) && /dUSDC: 0/.test(t) && /As of .*, LEZ 0\\.4/.test(t); })()`, 20000);
 check("the LEZ row under Tokens shows the phone's own LEZ balance, no unit after it", (await js(`document.querySelector("#tok-lez04 .tok-amt").textContent`)).trim() === "23,786,858");
 check("the LEZ row's TalkBack label: 'LEZ, balance 23,786,858'", (await js(`document.getElementById("tok-lez04").getAttribute("aria-label")`)) === "LEZ, balance 23,786,858");
+// every state of a row's balance (Jef 2026-11-28: "0" when there is nothing, "…" only while reading, plain words when
+// the network can't be reached; never "—" as a final value), drawn from the view the server would send
+const lezRow = (d) => js(`(() => { NET04.render(Object.assign({ accounts: [], private: "", read_at: 1 }, ${JSON.stringify(d)}));
+  const r = document.getElementById("tok-lez04"); return { text: r.querySelector(".tok-amt").textContent.trim(), label: r.getAttribute("aria-label") }; })()`);
+const acct = (status, extra) => ({ id: OWN, short: "x", own: true, view_only: false, status, ...extra });
+let st = await lezRow({ accounts: [acct("nothing", { text: "Nothing on this network" })] });
+check("LEZ row: the account holds nothing (the network hasn't seen it): '0'", st.text === "0" && st.label === "LEZ, balance 0", st);
+st = await lezRow({ accounts: [acct("ok", { native: "0", tokens: [] })] });
+check("LEZ row: a balance of 0: '0'", st.text === "0", st);
+st = await lezRow({ accounts: [acct("not read yet")] });
+check("LEZ row: not read yet: '…', read as loading", st.text === "…" && st.label === "LEZ, balance loading", st);
+st = await lezRow({ unreachable: "Can't reach LEZ 0.4 now.", accounts: [acct("not read yet")] });
+check("LEZ row: the network can't be reached: says so", st.text === "Can't reach the network" && st.label === "LEZ, Can't reach the network", st);
+st = await lezRow({ unreachable: "Can't reach LEZ 0.4 now.", accounts: [acct("ok", { native: "23,786,858", tokens: [] })] });
+check("LEZ row: can't be reached but read before: the last number stays", st.text === "23,786,858", st);
+st = await lezRow({ accounts: [acct("unreadable", { text: "Can't read this account" })] });
+check("LEZ row: the account can't be read: 'Can't reach the network', not a dash", st.text === "Can't reach the network", st);
+check("no state is a bare dash", !(await js(`/^[—-]$/.test(document.querySelector("#tok-lez04 .tok-amt").textContent.trim())`)));
+// the Logos row: loading while the node starts, "Node stopped", "Can't reach the node"; a number when known
+const logosRow = (expr) => js(`(() => { ${expr}; logosRowWait(); const r = document.getElementById("tok-logos"); return { text: r.querySelector(".tok-amt").textContent.trim(), label: r.getAttribute("aria-label") }; })()`);
+st = await logosRow(`logosUnreachable = false; nodeWaiting = { running: true, replay: null, stopped: false }`);
+check("Logos row: the node starting: '…', read as loading", st.text === "…" && st.label === "Logos, balance loading", st);
+st = await logosRow(`logosUnreachable = false; nodeWaiting = { running: false, replay: null, stopped: true }`);
+check("Logos row: the node stopped: says so", st.text === "Node stopped" && st.label === "Logos, Node stopped", st);
+st = await logosRow(`logosUnreachable = true`);
+check("Logos row: the app's server not answering: 'Can't reach the node'", st.text === "Can't reach the node", st);
+await js(`logosUnreachable = false; nodeWaiting = null; loadAccounts(); NET04.reload(); true`);
+await waitFor("…and back to the numbers once read", `/^[0-9][0-9,]*$/.test(document.querySelector("#tok-logos .tok-amt").textContent.trim()) && document.querySelector("#tok-lez04 .tok-amt").textContent.trim() === "23,786,858"`);
 const all = (await words("#v-open")).toLowerCase();
 check("never 'official', never 'bridge test network'", !/official|bridge test network/.test(all));
 check("the Logos send screens name their network", /Network\s*Logos blockchain, public Logos testnet/.test(await words("#v-review")) && /Network\s*Logos blockchain, public Logos testnet/.test(await words("#v-sent")));

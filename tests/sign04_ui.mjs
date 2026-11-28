@@ -257,6 +257,20 @@ await click("#n-name-x");
 check("✕: the card and the dot go", (await js(`document.getElementById("n-name").hidden && !document.getElementById("b-gear").classList.contains("dot") && document.getElementById("b-gear").getAttribute("aria-label") === "Settings"`)));
 check("…and stay away on this device", (await js(`localStorage.getItem("name-nudge-off")`)) === "1");
 await js(`localStorage.removeItem("name-nudge-off"); nameNudgeOff = false; true`);
+// a name the phone holds on another registry (the card's own LEZ 0.4 account has none, Your name says "No name yet"):
+// Settings > Names lists it, so no card and no dot (Jef 2026-11-28: the card showed while Names listed `android`)
+await post("/api/wallet/net04/nft", { add_name: "android" }, session);
+await click("#nav-nft");
+await waitFor("(NFTs read: Names lists android)", `(window.NFT04.namesKnown() || []).includes("android")`);
+await click("#nav-wallet");
+await waitFor("Names lists a name (another registry): no 'Add a name' card, no dot", `document.getElementById("n-name").hidden && !document.getElementById("b-gear").classList.contains("dot")
+  && (window.NFT04.namesKnown() || []).includes("android")`);
+check("…while this phone's own LEZ 0.4 account still has no name of its own", !(await get("/api/wallet/lez04", session)).name);
+await post("/api/wallet/net04/nft", { remove_name: "android" }, session);
+await click("#nav-nft");
+await waitFor("(NFTs read: Names lists none)", `Array.isArray(window.NFT04.namesKnown()) && window.NFT04.namesKnown().length === 0`);
+await click("#nav-wallet");
+await waitFor("…and with that name gone (Names lists none): the card again", `!document.getElementById("n-name").hidden && document.getElementById("b-gear").classList.contains("dot")`);
 
 // ---- Your name: a name for this phone's own account, the name only ----
 await js(`openSettings("s-lns"); true`);

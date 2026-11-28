@@ -53,6 +53,9 @@ h3{font-size:15px;font-weight:650;margin:16px 0 6px}
 .hero-amt .unit{font-size:max(12px,.45em);font-weight:550;color:var(--dim);letter-spacing:0;margin-left:.25em}
 .hero-note{font-size:14px;color:var(--dim);margin:10px 0 0}.hero-note:empty{display:none}
 .ph{color:var(--dim);font-weight:500}
+/* a token row's balance when it isn't a number (Jef 2026-11-28: never "—" as a final value): "…" only while it is
+   being read, else a few plain words */
+.tok-amt .says{font-size:15px;font-weight:550;color:var(--dim);letter-spacing:0;white-space:normal}
 .acts{margin-top:18px}.acts button{min-height:50px}
 /* the Wallet: a list of tokens (tap one to pick it), then Send / Receive / Activity for the one picked */
 .runs{margin:8px 0 0;font-size:12.5px;color:var(--dim)}
@@ -985,8 +988,14 @@ $("n-bk").addEventListener("click", () => openSettings("s-bk", "bk-pw1"));
 // both away on this device (Jef 2026-11-28)
 let nameNudgeOff = false;
 try { nameNudgeOff = localStorage.getItem("name-nudge-off") === "1"; } catch (e) {}
+// Shown only when Settings > Names would list no name at all: the same list the page shows (NFT04's d.names, every
+// name the phone has or shows, whatever registry it is on), read once for this if it isn't yet; unknown = no card
+// (Jef 2026-11-28: the card showed while Names listed `android`)
 function nameNudge(v) {
-  const on = !nameNudgeOff && !!(v && v.ready && !v.name && !v.registering && !(v.job && v.job.state === "running" && v.job.kind === "register"));
+  const known = window.NFT04 && window.NFT04.namesKnown ? window.NFT04.namesKnown() : null;
+  if (known === null && window.NFT04 && window.NFT04.peekNames && v && v.ready && !nameNudgeOff) window.NFT04.peekNames();
+  const on = !nameNudgeOff && Array.isArray(known) && known.length === 0
+    && !!(v && v.ready && !v.name && !v.registering && !(v.job && v.job.state === "running" && v.job.kind === "register"));
   $("n-name").hidden = !on;
   $("b-gear").classList.toggle("dot", on);
   $("b-gear").setAttribute("aria-label", on ? "Settings: a name to add" : "Settings");
@@ -1282,6 +1291,7 @@ function syncNote() {
       + " saved blocks, usually under a minute. The balance shows when it's done, and sending opens once it's online."
     : "Starting the blockchain node, usually under a minute. The balance shows then, and sending opens once it's online.";
   $("b-review").disabled = !online;
+  if ($("bal-total").querySelector(".ph, .says")) logosRowWait();       // (the Logos row follows: loading / stopped)
 }
 
 // ---- fingerprint (passkey) ----
@@ -1404,10 +1414,23 @@ function acctNode(a) {   // Receive: the account's name, its address in full, Co
   });
   addr.append(code, btn); d.append(top, addr); return d;
 }
+// The Logos row while its balance isn't a number: "…" (read as "loading") while the node is starting or catching up;
+// "Node stopped" when it was stopped; "Can't reach the node" when the app's own server doesn't answer. Never a bare
+// "—" as a final value (Jef 2026-11-28).
+let logosUnreachable = false;
+function logosRowWait() {
+  const tot = $("bal-total"), w = nodeWaiting;
+  const words = logosUnreachable ? "Can't reach the node" : w && w.stopped ? "Node stopped" : null;
+  tot.replaceChildren(words ? Object.assign(document.createElement("span"), { className: "says", textContent: words })
+    : Object.assign(document.createElement("span"), { className: "ph", textContent: "…", title: "Loading" }));
+  tot.title = "";
+  $("tok-logos").setAttribute("aria-label", "Logos, " + (words ? words : "balance loading"));
+}
 async function loadAccounts() {
   const r = await api("/api/wallet/accounts");
   if (r.status === 401) return lockedNow();
-  if (!r.ok) return;
+  logosUnreachable = !r.ok && !r.stale;
+  if (!r.ok) { if (logosUnreachable && (!accts.length || accts.some(a => a.balance == null))) logosRowWait(); return; }
   accts = r.data.accounts || [];
   const lb = r.data.last_backup, st = $("bk-state"); lastBackup = lb;
   st.className = lb ? "msg" : "msg warn";
@@ -1416,11 +1439,11 @@ async function loadAccounts() {
   const main = accts.filter((a, i) => i === 0 || (a.balance && a.balance !== "0"));
   // the balance first: the wallet's total, or a placeholder while the node can't tell yet
   const known = accts.filter(a => a.balance != null), tot = $("bal-total");
-  if (!accts.length || known.length < accts.length) tot.replaceChildren(phSpan());
+  if (!accts.length || known.length < accts.length) logosRowWait();
   else if (balHidden) tot.replaceChildren(Object.assign(document.createElement("span"), { className: "mask", textContent: MASK }));
   else tot.replaceChildren(fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString()));      // (no unit: the row's name says it)
   tot.title = balHidden || known.length < accts.length ? "" : tot.textContent;      // the whole amount, if the row shows "…"
-  $("tok-logos").setAttribute("aria-label", "Logos, " + (balHidden ? "balance hidden" : known.length < accts.length || !accts.length ? "balance not known yet" : "balance " + tot.textContent));
+  if (accts.length && known.length === accts.length) $("tok-logos").setAttribute("aria-label", "Logos, " + (balHidden ? "balance hidden" : "balance " + tot.textContent));
   const rest = accts.filter(a => !main.includes(a));
   $("accts").replaceChildren(...(main.length ? main.map(acctNode) : [Object.assign(document.createElement("p"), { className: "note", textContent: "The node hasn't listed this wallet's accounts yet. This can take a minute after it starts." })]));
   $("accts-more").replaceChildren(...rest.map(acctNode)); $("more").hidden = rest.length === 0;

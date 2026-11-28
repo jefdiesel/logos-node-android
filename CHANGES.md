@@ -1,5 +1,16 @@
 # Changes
 
+## Android 0.5.37 (versionCode 48), web app 0.9.37
+
+- **"Add a name" only when you hold none** (Jef): the card and the gear's dot now use the same list Settings > Names
+  shows, on every registry. Before, they checked only this phone's LEZ 0.4 name, so they showed while Names listed
+  `android`. If the list hasn't been read yet, there's no card.
+- **Token rows never end on "—":**
+  - "0" when the account holds nothing.
+  - "…" (read as "loading") only while the balance is being read.
+  - Otherwise a plain line: "Can't reach the network", "Can't reach the node", "Node stopped" or "No LEZ account yet".
+  - A balance read before stays shown while the network is unreachable.
+
 ## Android 0.5.36 (versionCode 47), web app 0.9.36
 
 - **Token rows** (Jef): the icon on the left, the name above, the balance big and wide under it, with no unit after

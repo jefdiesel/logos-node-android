@@ -282,8 +282,11 @@
   }
   $("n4-back").addEventListener("click", () => { const k = detailKey; closeDetail(); const t = k && $("n4-grid").querySelector('[data-key="' + CSS.escape(k) + '"]'); if (t) t.focus(); });
 
+  let namesKnown = null;           // the names Settings > Names lists (d.names), once read: the "Add a name" card's source
   function render(d) {
     last = d;
+    namesKnown = Array.isArray(d.names) ? d.names.map(n => n.name) : null;
+    if (typeof nameNudge === "function" && window.SIGN04) nameNudge(window.SIGN04.view());
     const st = $("n4-col-state");
     const says = [d.unreachable, d.note].filter(Boolean);
     st.hidden = !says.length; st.textContent = says.join(" ");
@@ -358,14 +361,14 @@
     }
   }
 
-  async function load(once = false) {
+  async function load(once = false, quiet = false) {
     if (busy || (!once && !(onScreen() || namesShown()))) return;
     busy = true;
     const g = gen;
     try {
       if (window.SIGN04 && !window.SIGN04.view()) await window.SIGN04.load();     // (whether this phone can sign here)
       const r = await api("/api/wallet/net04/nft");
-      if (g !== gen || r.stale || !(open() || namesShown()) || $("v-open").hidden) return;
+      if (g !== gen || r.stale || !(quiet || open() || namesShown()) || $("v-open").hidden) return;
       if (r.status === 401) return lockedNow();
       if (r.ok && window.SIGN04 && window.SIGN04.running()) last = r.data;      // (a press is followed: drawn when it ends)
       else if (r.ok) render(r.data);
@@ -397,7 +400,7 @@
 
   // a lock: nothing stays, the drawn cards neither
   function lock() {
-    gen++; last = null;
+    gen++; last = null; namesKnown = null;
     for (const c of view.querySelectorAll("canvas")) { try { c.width = 0; c.height = 0; } catch (e) {} c.remove(); }
     for (const c of document.querySelectorAll("#n4-names canvas")) { try { c.width = 0; c.height = 0; } catch (e) {} c.remove(); }
     for (const id of ["n4-names", "n4-colls", "n4-groups", "n4-grid", "n4-ready", "n4-progs", "n4-name-m", "n4-prog-m", "n4-col-state", "n4-send-m"]) $(id).replaceChildren();
@@ -432,5 +435,7 @@
   // read again every 30 s while the NFTs screen or Settings > Names shows
   function every() { clearInterval(timer); timer = setInterval(() => { if ((onScreen() || namesShown()) && document.visibilityState === "visible") load(); }, 30000); }
   window.NFT04 = { lock, show, open, net: () => window.NET04.net(), last: () => last,
-    names: () => { if (!namesShown()) return; load(true); setTimeout(() => { if (namesShown()) load(true); }, 3000); if (!timer) every(); } };
+    names: () => { if (!namesShown()) return; load(true); setTimeout(() => { if (namesShown()) load(true); }, 3000); if (!timer) every(); },
+    // the names Settings > Names lists, or null until read; peekNames() reads them once (for the Wallet's card)
+    namesKnown: () => namesKnown, peekNames: () => { if (namesKnown === null) load(true, true); } };
 })();
