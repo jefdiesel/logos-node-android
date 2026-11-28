@@ -9,8 +9,9 @@ Open it from the **Browser** tab in the bottom navigation bar.
 - **Navigation**: Back, Forward, Reload/Stop, and a button to return to the wallet. Single-page view (no tabs).
 - **Name resolution**: resolves names directly on the app's configured LEZ 0.4 network (`app/lez04.json`, overridden by `files/wallet/wallet-net04-config.json`). The name's identifier and decryption key are derived on the phone with Argon2id; the name itself is never sent to the RPC.
 - **Byte sources**:
-  - If you configure a Logos Storage node URL in **Storage node settings** (HTTPS or local loopback; port 8080 is refused), the browser fetches files by CID from that node first.
+  - If you configure a Logos Storage node in **Storage node settings** (its API address, `https://…/api/storage/v1`, or `http://127.0.0.1:<port>/api/storage/v1` on the phone; port 8080 is refused), the browser fetches files by CID from that node first (`<api>/data/<cid>/network/stream`).
   - Otherwise, it fetches from the public gateway (`https://<name>.lnsweb.online/`) as a **byte source only**.
+  - **Known limit:** the public gateway rewrites HTML, CSS and SVG (it strips scripts and adds its banner), so those files never match the pinned hash and are refused. Without a Storage node only on-chain pages open; a Storage site (`cid`) needs a Storage node.
 - **Verification before display**: every file (root list/manifest, subfolder lists, HTML pages, stylesheets, images, and fonts) is checked against the SHA-256 hash pinned in the LNS record returned by your LEZ RPC before it is parsed or shown. Any tampered file, missing `cid.sha256`, missing entry hash, malformed folder list/manifest, or bare `cid://` address is refused with a plain error and never shown.
 - **Verification badge**:
   - **Verified**: every file matched the SHA-256 hash in the LNS record returned by your LEZ RPC.
@@ -37,6 +38,10 @@ Verified pages are rendered in a locked-down Android `WebView`:
 - Text uses `sp` units and the WebView updates `textZoom` to match Android's system font scaling.
 - No-site messages, error messages, home text, and verification details are selectable and copyable.
 - Colours follow the wallet's warm cream / dark ink / orange palette with no green or blue.
+
+## Emulator test
+
+`tests/browser_emulator_e2e.sh` (CI: `android-app.yml`, job `browser-e2e`) installs the debug APK on an API 30 emulator and reads the screen back: `lns://helloworld` on our LEZ 0.4 (an on-chain page) opens with **On chain**; an unregistered name on that chain shows the one no-site line; then, against `tests/browser_fixture.py` (a stand-in LEZ 0.4 RPC and Storage node made with argon2-cffi and cryptography, not with the app's code), `lns://fixsite` opens **Verified** with the right bytes and is refused with one byte changed (same name, same path), `fixnosite` (registered, no site) and `fixnobody` (unregistered) show identical screens, and every control has a TalkBack label. Screens, UI dumps and logcat are in the job's `browser-e2e` artifact.
 
 ## Test page list
 

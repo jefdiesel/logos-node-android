@@ -933,7 +933,8 @@ class BrowserActivity : Activity() {
             setPadding(dp(22), dp(14), dp(22), dp(8))
         }
         val note = TextView(this).apply {
-            text = "Optional Logos Storage node URL (HTTPS, or http://127.0.0.1:<port> on this phone; port 8080 is not allowed). " +
+            text = "Optional Logos Storage node: its API address, such as https://storage.example/api/storage/v1, or " +
+                "http://127.0.0.1:<port>/api/storage/v1 on this phone (port 8080 is not allowed). " +
                 "Leave blank to use the public gateway as a byte source only."
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(0, 0, 0, dp(10))
@@ -941,7 +942,7 @@ class BrowserActivity : Activity() {
         }
         val input = EditText(this).apply {
             setText(current)
-            hint = "https://storage.example or http://127.0.0.1:8081"
+            hint = "http://127.0.0.1:<port>/api/storage/v1"
             contentDescription = "Logos Storage node URL"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             isSingleLine = true

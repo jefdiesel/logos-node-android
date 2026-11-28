@@ -4,7 +4,7 @@ name: android-app
 # The APK is kept as a workflow artifact only; nothing is published.
 on:
   push:
-    paths: ['android/**', 'app/**', .github/workflows/android-app.yml]
+    paths: ['android/**', 'app/**', .github/workflows/android-app.yml, 'tests/browser_*']
   workflow_dispatch:      # build any branch by hand (gh workflow run android-app.yml --ref <branch>), no change needed
 permissions:
   contents: read
@@ -233,3 +233,46 @@ jobs:
             grep -qE "is the public debug key|is inside the repository" "$RUNNER_TEMP/release.log" || { tail -60 "$RUNNER_TEMP/release.log"; exit 1; }
             echo "$f as the release key: refused, as it should be"
           done
+
+  # The LNS Browser on an emulator (tests/browser_emulator_e2e.sh): a real on-chain site on our LEZ 0.4, then a
+  # stand-in RPC and Storage node (tests/browser_fixture.py) for a verified file, the same file with one byte
+  # changed (refused), the no-site line and TalkBack labels. The APK is arm64 only: the x86_64 image runs its
+  # native libraries through ARM translation (as names04-build.yml's emulator test does); the browser is Kotlin.
+  browser-e2e:
+    needs: apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: logos-node-app-debug-*
+          path: apk
+          merge-multiple: true
+      - name: The APK and the fixture's tools (test only, not in the app)
+        run: |
+          (cd apk && sha256sum -c SHA256SUMS)
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q argon2-cffi==23.1.0 cryptography==43.0.3
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          OUT: ${{ runner.temp }}/browser-e2e
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          ram-size: 4096M
+          disk-size: 6G
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: bash tests/browser_emulator_e2e.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-e2e
+          path: ${{ runner.temp }}/browser-e2e
+          retention-days: 14

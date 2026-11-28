@@ -98,11 +98,13 @@ object LnsVerifier {
         override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? {
             if (!LnsUrl.isValidCid(cid)) throw IOException("Invalid CID.")
             val encodedCid = URLEncoder.encode(cid, "UTF-8")
+            // Logos Storage REST API v0.5.x: <base>/data/<cid>/network/stream (and /data/<cid> for local blocks),
+            // where <base> is the API root, e.g. http://127.0.0.1:<port>/api/storage/v1 (as the desktop browser
+            // and lns publish take it). A bare http://127.0.0.1:<port> gets the /api/storage/v1 root added.
+            val api = if (baseUrl.endsWith("/api/storage/v1")) baseUrl else "$baseUrl/api/storage/v1"
             val urls = listOf(
-                "$baseUrl/api/codex/v1/data/$encodedCid/network/stream",
-                "$baseUrl/api/codex/v1/data/$encodedCid",
-                "$baseUrl/data/$encodedCid/network/stream",
-                "$baseUrl/data/$encodedCid",
+                "$api/data/$encodedCid/network/stream",
+                "$api/data/$encodedCid",
             )
             var lastError: IOException? = null
             for (u in urls) {
