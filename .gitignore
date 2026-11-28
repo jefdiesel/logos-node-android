@@ -6,3 +6,6 @@ __pycache__/
 *.p12
 *.keystore
 !android/debug.keystore
+
+# local Cloudflare CLI cache (account id, email): never commit
+.cloudflare/
