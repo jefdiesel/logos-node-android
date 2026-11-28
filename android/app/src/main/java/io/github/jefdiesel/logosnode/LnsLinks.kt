@@ -274,7 +274,9 @@ object LnsLinks {
             val mime = item.optString("mime", "").trim().ifEmpty { null }
             val size = if (item.has("size") && !item.isNull("size")) {
                 val s = item.optLong("size", -1L)
-                if (s < 0L || s > MAX_FILE_BYTES.toLong()) {
+                // video and audio are downloaded to a file, under their own cap (LnsMedia), not held in memory
+                val maxSize = if (LnsMedia.isMediaPath(normPath)) LnsMedia.MAX_CAP_MB * LnsMedia.MB else MAX_FILE_BYTES.toLong()
+                if (s < 0L || s > maxSize) {
                     throw IllegalArgumentException("Site manifest entry for $normPath has an invalid size.")
                 }
                 s
@@ -300,6 +302,7 @@ object LnsLinks {
 
     /** Extension-based MIME type for verified site files. Scripts are never returned as executable JS. */
     fun mimeForPath(path: String): String {
+        LnsMedia.mimeForMediaPath(path)?.let { return it }
         val ext = path.substringAfterLast('/', path).substringAfterLast('.', "").lowercase()
         return when (ext) {
             "html", "htm" -> "text/html"

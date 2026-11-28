@@ -580,6 +580,23 @@ class WalletActivity : Activity() {
             return if (raw.isEmpty()) "cleared" else "saved"
         }
 
+        /** Settings > Browser > Video and audio: the largest file the browser downloads, in MB ("0" = off). */
+        @JavascriptInterface
+        fun browserMediaCap(): String = LnsBrowserSettings.mediaCapMb(WalletServer.dataDir(this@WalletActivity)).toString()
+
+        /** Saves it; only the offered choices (0, 10, 25, 50, 100, 200). Answers "saved" or "invalid" (not saved). */
+        @JavascriptInterface
+        fun setBrowserMediaCap(mb: String): String {
+            val n = mb.trim().toIntOrNull() ?: return "invalid"
+            if (n !in LnsMedia.CAP_CHOICES_MB) return "invalid"
+            main.post {
+                if (FingerprintUnlock.isOwnPage(web.url)) {
+                    try { LnsBrowserSettings.setMediaCapMb(WalletServer.dataDir(this@WalletActivity), n) } catch (e: Exception) { Log.w(TAG, "browser media setting: $e") }
+                }
+            }
+            return "saved"
+        }
+
         /** The page's fingerprint button (web app 0.7.6). The answer comes back as logosNativeUnlocked/Failed. */
         @JavascriptInterface
         fun unlockWithFingerprint() {

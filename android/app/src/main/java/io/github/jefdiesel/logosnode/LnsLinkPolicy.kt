@@ -194,6 +194,14 @@ object LnsLinkPolicy {
         if (LnsLinks.isBlockedScriptPath(norm.path)) {
             return SubresourceDecision.Block("Blocked script resource.")
         }
+        // Video and audio play only through their tap-to-play player (LnsMedia, `/.lns-media/<token>/...`), never as a
+        // plain file a tag or a stylesheet could start downloading.
+        if (LnsMedia.isMediaPath(norm.path)) {
+            return SubresourceDecision.Block("Video and audio play only after a tap on their player.")
+        }
+        if (norm.path.startsWith(LnsMedia.PATH_PREFIX) || norm.path == LnsMedia.PATH_PREFIX.trimEnd('/')) {
+            return SubresourceDecision.Block("Unknown player address.")
+        }
         return SubresourceDecision.ServeSiteFile(norm.path)
     }
 

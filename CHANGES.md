@@ -12,6 +12,11 @@
   - Nothing is fetched from outside.
 - **Names in Settings:** Settings > Names holds this phone's name and the names you hold. While there is no name, a
   dismissible card on the Wallet says "Add a name so people can pay you by name" and the gear shows a dot.
+- **LNS browser video and audio** (merged from `browser-video`):
+  - Tap to play; nothing is downloaded before the tap.
+  - Every file is checked against the site's record before it plays.
+  - A size cap applies (Settings > Browser), and on mobile data the browser asks first. That question is drawn in the
+    browser's AA palette.
 - **Backup password:** the rule shows up front, with a live count. The repeat says at once if it doesn't match. Save
   stays off until everything is right.
 

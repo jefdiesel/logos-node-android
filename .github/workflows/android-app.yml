@@ -252,9 +252,11 @@ jobs:
         # API 30's image has an old WebView; 35 a newer one (newer WebViews send more to shouldInterceptRequest).
         # debug: the debug APK. e2e: the release build type (not debuggable), debug-signed, devtools on.
         include:
-          - { api: 30, build: debug }
-          - { api: 35, build: debug }
-          - { api: 35, build: e2e }
+          # API 35's emulator dies (the whole emulator process) as soon as a page with a <video> is drawn with
+          # swiftshader_indirect; swangle_indirect draws it (browser-video-spike, run 46161642819)
+          - { api: 30, build: debug, gpu: swiftshader_indirect }
+          - { api: 35, build: debug, gpu: swangle_indirect }
+          - { api: 35, build: e2e, gpu: swangle_indirect }
     steps:
       - uses: actions/checkout@v4
       - name: KVM
@@ -272,16 +274,26 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install -q argon2-cffi==23.1.0 cryptography==43.0.3
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - name: The video test's clip (self-made with ffmpeg's test pattern, no audio; test only)
+        run: |
+          command -v ffmpeg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null; }
+          mkdir -p "$RUNNER_TEMP/media"
+          # H.264 in MP4 with its index (moov) at the end, as many cameras write it: the player reads the end of the file
+          # with a byte range, from the browser's checked copy
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=duration=8:size=640x360:rate=25 -an \
+            -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 25 -b:v 4M -maxrate 4M -bufsize 2M "$RUNNER_TEMP/media/clip.mp4"
+          ls -la "$RUNNER_TEMP/media"; sha256sum "$RUNNER_TEMP/media/clip.mp4"
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
           OUT: ${{ runner.temp }}/browser-e2e
+          MEDIA_DIR: ${{ runner.temp }}/media
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           ram-size: 4096M
           disk-size: 6G
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -noaudio -no-boot-anim -no-snapshot
           script: bash tests/browser_emulator_e2e.sh
       - uses: actions/upload-artifact@v4
         if: always()

@@ -60,7 +60,8 @@ Everything is built in CI. Nothing needs to be built on a laptop.
   compiles, isn't debuggable, and is never packaged without the release key.
   It also builds the `e2e` APK (the release build type, not debuggable, signed with the public debug key, WebView
   devtools on; CI only, never shipped) and runs the LNS Browser's emulator test (`tests/browser_emulator_e2e.sh`,
-  with `tests/browser_fixture.py` and `tests/browser_devtools.py`, which reads the page's text) on API 30 and 35 with
+  with `tests/browser_fixture.py`, `tests/browser_devtools.py`, which reads the page's text, and `tests/browser_cdp.py`,
+  which taps on and reads the video player; the job makes its clip with ffmpeg) on API 30 and 35 with
   the debug APK and on API 35 with the `e2e` APK (`android/BROWSER.md`, "Emulator test").
 - `scripts/build-release.sh`: the release APK (not debuggable, signed with the owner's own key from
   `LOGOS_RELEASE_*`), built and checked on the owner's computer, never in CI (`android/NAMES04.md`, "The release
