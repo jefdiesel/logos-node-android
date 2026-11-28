@@ -53,8 +53,10 @@ jobs:
         id: deps
         uses: actions/cache/restore@v4
         with:
-          path: src/nimbledeps
-          key: storage-nimbledeps-${{ env.STORAGE_SHA }}-${{ matrix.abi }}
+          path: |
+            src/nimbledeps
+            src/nimble.paths
+          key: storage-nimbledeps-v2-${{ env.STORAGE_SHA }}-${{ matrix.abi }}
       - name: Nimble dependencies
         if: steps.deps.outputs.cache-hit != 'true'
         working-directory: src
@@ -62,7 +64,9 @@ jobs:
       - uses: actions/cache/save@v4
         if: steps.deps.outputs.cache-hit != 'true'
         with:
-          path: src/nimbledeps
+          path: |
+            src/nimbledeps
+            src/nimble.paths
           key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: NDK
         run: |
