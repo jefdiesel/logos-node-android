@@ -1,5 +1,23 @@
 # Changes
 
+## Android 0.5.34 (versionCode 45), web app 0.9.34
+
+- **LNS Browser: Storage sites open without a Storage node.** Every blob (root, folder lists, files) is fetched by
+  CID: from your own Storage node if you set one, else from the public gateway's raw route
+  (`https://<name>.lnsweb.online/.lns/raw/<cid>`, the stored bytes unchanged), else refused. Every blob is still
+  checked against the hash in the name's on-chain record before it is used. The gateway's sanitized pages are never
+  fetched any more (their bytes never matched, so `lns://web` was refused with "sha256 mismatch").
+- **LNS Browser: pages show on current WebViews.** The verified page is now opened at its
+  `https://lns-site.invalid/...` address and served from memory by `shouldInterceptRequest`, not through
+  `loadDataWithBaseURL`'s `data:` URL, which current WebViews send to `shouldInterceptRequest` too, where it was
+  refused (every page, `lns://helloworld` included, showed "Webpage not available ... ERR_HTTP_RESPONSE_CODE_FAILURE").
+  Inline `data:` images are left to the WebView.
+- **Settings > Browser > Advanced: own Storage node (optional).** Moved out of the browser's start page, which now
+  just says every file is checked against the on-chain hash.
+- **Emulator test:** checks the page's own text (over devtools), not just the badge; real `lns://web` opens
+  Verified from the raw route; a tampered raw response is refused; runs on API 30 and 35, and on API 35 also with
+  the release build type (`e2e`: not debuggable, debug-signed, CI only).
+
 ## Android 0.5.33 (versionCode 44)
 
 - **LNS Browser (`android/BROWSER.md`)**:

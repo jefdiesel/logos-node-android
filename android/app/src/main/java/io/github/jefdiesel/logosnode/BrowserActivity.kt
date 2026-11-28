@@ -38,7 +38,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -84,7 +83,6 @@ class BrowserActivity : Activity() {
     private lateinit var statusTitle: TextView
     private lateinit var statusBody: TextView
     private lateinit var statusRetry: Button
-    private lateinit var storageHintText: TextView
 
     private lateinit var verifiedCache: LnsVerifier.VerifiedCache
     private var activeSession: LnsVerifier.VerifiedSiteSession? = null
@@ -98,6 +96,15 @@ class BrowserActivity : Activity() {
     private var loading = false
     private var darkMode = false
     private var backCallback: android.window.OnBackInvokedCallback? = null
+
+    /**
+     * The verified page the WebView is opening: its `https://lns-site.invalid/...` URL and the sanitized HTML.
+     * The page is loaded with `loadUrl` and its main-frame request is answered here in `shouldInterceptRequest`,
+     * never through a `data:` URL (current WebViews send `loadDataWithBaseURL`'s `data:` navigation to
+     * `shouldInterceptRequest`, where a refusal broke every page with ERR_HTTP_RESPONSE_CODE_FAILURE).
+     */
+    private class PageDoc(val url: String, val html: ByteArray)
+    @Volatile private var pageDoc: PageDoc? = null
 
     private data class Palette(
         val bg: Int,
@@ -150,7 +157,8 @@ class BrowserActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         darkMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
+        // Debug builds, and the emulator test's release-type build (`e2e`, never shipped), let the test read the page.
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG || BuildConfig.E2E_DEVTOOLS)
         verifiedCache = LnsVerifier.VerifiedCache(File(cacheDir, "lns-verified"))
         activeRpcHost = currentLezConfig().rpcHost
 
@@ -336,39 +344,16 @@ class BrowserActivity : Activity() {
         }
         val intro = TextView(this).apply {
             text = "Enter an LNS name above, such as alice or lns://alice/docs. " +
-                "Every file is checked against the SHA-256 hash in the LNS record returned by your LEZ RPC before it is shown. " +
-                "JavaScript and external network requests are turned off."
+                "Every file is checked against the hash in the name's on-chain record before it is shown. " +
+                "JavaScript and outside requests are off."
             setTextColor(p.dim)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setLineSpacing(dp(4).toFloat(), 1f)
             setPadding(0, dp(10), 0, dp(12))
             setTextIsSelectable(true)
         }
-        storageHintText = TextView(this).apply {
-            setTextColor(p.dim)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setPadding(0, 0, 0, dp(12))
-            setTextIsSelectable(true)
-        }
-        refreshStorageHint()
-
-        val storageBtn = Button(this).apply {
-            text = "Storage node settings"
-            isAllCaps = false
-            contentDescription = "Configure optional Logos Storage node address"
-            setTextColor(p.ink)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f)
-            minHeight = dp(48)
-            minimumHeight = dp(48)
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = pillDrawable(p.field, p.fieldLine, dp(10).toFloat(), dp(1))
-            setOnClickListener { showStorageSettingsDialog() }
-        }
-
         card.addView(heading, LinearLayout.LayoutParams(MATCH, WRAP))
         card.addView(intro, LinearLayout.LayoutParams(MATCH, WRAP))
-        card.addView(storageHintText, LinearLayout.LayoutParams(MATCH, WRAP))
-        card.addView(storageBtn, LinearLayout.LayoutParams(WRAP, WRAP))
         box.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
 
         return ScrollView(this).apply {
@@ -512,8 +497,27 @@ class BrowserActivity : Activity() {
             }
         }
 
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url?.toString().orEmpty()
+            if (request.isForMainFrame) {
+                // Only the verified page being opened, from memory; any other top-level load is refused.
+                val doc = pageDoc
+                if (doc == null || !LnsLinkPolicy.isSamePageUrl(url, doc.url)) return blockedResponse()
+                return WebResourceResponse(
+                    "text/html",
+                    "UTF-8",
+                    200,
+                    "OK",
+                    mapOf(
+                        "Content-Security-Policy" to LnsHtmlSanitizer.STRICT_CSP,
+                        "X-Content-Type-Options" to "nosniff",
+                        "Cache-Control" to "no-store",
+                    ),
+                    ByteArrayInputStream(doc.html),
+                )
+            }
+            // `data:` images and fonts (the page's CSP allows them) never touch the network: the WebView decodes them.
+            if (LnsLinkPolicy.isDataUrl(url)) return null
             val decision = LnsLinkPolicy.decideSubresourceRequest(url)
             if (decision !is LnsLinkPolicy.SubresourceDecision.ServeSiteFile) {
                 return blockedResponse()
@@ -616,6 +620,7 @@ class BrowserActivity : Activity() {
         val config = currentLezConfig()
         activeRpcHost = config.rpcHost
         val storageUrl = readStorageUrl()
+        val gatewayTemplate = gatewayRawUrlTemplate()
 
         io.execute {
             val resolver = LnsNameResolver(
@@ -634,7 +639,7 @@ class BrowserActivity : Activity() {
                         }
                     }
                 },
-                gatewaySourceProvider = { LnsVerifier.GatewayByteSource() },
+                gatewaySourceProvider = { LnsVerifier.GatewayByteSource(gatewayTemplate) },
                 cache = verifiedCache,
             )
             val outcome = loader.open(rawInput)
@@ -660,9 +665,9 @@ class BrowserActivity : Activity() {
                 addressBar.setText(outcome.url.canonical)
 
                 val prepared = LnsHtmlSanitizer.prepareForWebView(outcome.file, darkMode)
-                val baseUrl = LnsLinkPolicy.baseUrlForSitePath(outcome.file.canonicalPath)
+                val pageUrl = LnsLinkPolicy.pageUrlForSitePath(outcome.file.canonicalPath)
                 applyBadge(outcome.file.status)
-                showWebPage(baseUrl, prepared.html)
+                showWebPage(pageUrl, prepared.html)
                 announce("Loaded ${prepared.title ?: outcome.url.canonical}, ${LnsLinkPolicy.badgeFor(outcome.file.status).label}")
             }
             is LnsVerifier.SiteLoadOutcome.NoSite -> {
@@ -753,7 +758,6 @@ class BrowserActivity : Activity() {
         applyBadge(LnsVerifier.VerificationStatus.NONE)
         updateReloadButton()
         updateHistoryButtons()
-        refreshStorageHint()
         homeView.visibility = View.VISIBLE
         webView.visibility = View.GONE
         statusView.visibility = View.GONE
@@ -797,15 +801,17 @@ class BrowserActivity : Activity() {
         statusRetry.visibility = if (showRetry) View.VISIBLE else View.GONE
     }
 
-    private fun showWebPage(baseUrl: String, sanitizedHtml: String) {
+    private fun showWebPage(pageUrl: String, sanitizedHtml: String) {
         homeView.visibility = View.GONE
         statusView.visibility = View.GONE
         webView.visibility = View.VISIBLE
         webView.settings.textZoom = computeTextZoom()
-        webView.loadDataWithBaseURL(baseUrl, sanitizedHtml, "text/html", "UTF-8", null)
+        pageDoc = PageDoc(pageUrl, sanitizedHtml.toByteArray(StandardCharsets.UTF_8))
+        webView.loadUrl(pageUrl)
     }
 
     private fun clearWebViewContent() {
+        pageDoc = null
         if (!::webView.isInitialized) return
         webView.stopLoading()
         webView.loadUrl("about:blank")
@@ -856,7 +862,7 @@ class BrowserActivity : Activity() {
         forwardButton.alpha = if (history.canGoForward) 1f else 0.4f
     }
 
-    // ---- Dialogs (external link confirmation, verification details, Storage node URL) ----
+    // ---- Dialogs (external link confirmation, verification details); the Storage node is in the wallet's Settings ----
 
     private fun confirmExternalLink(url: String) {
         val messageView = TextView(this).apply {
@@ -919,64 +925,10 @@ class BrowserActivity : Activity() {
             .setTitle("Verification details")
             .setView(view)
             .setPositiveButton("Close", null)
-            .setNeutralButton("Storage node") { _, _ -> showStorageSettingsDialog() }
             .setNegativeButton("Copy details") { _, _ ->
                 copyToClipboard("LNS verification", detailText)
                 Toast.makeText(this, "Details copied.", Toast.LENGTH_SHORT).show()
             }
-            .show()
-    }
-
-    private fun showStorageSettingsDialog() {
-        val current = readStorageUrl().orEmpty()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(14), dp(22), dp(8))
-        }
-        val note = TextView(this).apply {
-            text = "Optional Logos Storage node: its API address, such as https://storage.example/api/storage/v1, or " +
-                "http://127.0.0.1:<port>/api/storage/v1 on this phone (port 8080 is not allowed). " +
-                "Leave blank to use the public gateway as a byte source only."
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(0, 0, 0, dp(10))
-            setTextIsSelectable(true)
-        }
-        val input = EditText(this).apply {
-            setText(current)
-            hint = "http://127.0.0.1:<port>/api/storage/v1"
-            contentDescription = "Logos Storage node URL"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            isSingleLine = true
-            minHeight = dp(48)
-        }
-        container.addView(note)
-        container.addView(input)
-
-        AlertDialog.Builder(this)
-            .setTitle("Logos Storage node")
-            .setView(container)
-            .setPositiveButton("Save") { _, _ ->
-                val raw = input.text?.toString().orEmpty().trim()
-                if (raw.isEmpty()) {
-                    writeStorageUrl(null)
-                    refreshStorageHint()
-                    Toast.makeText(this, "Storage node cleared.", Toast.LENGTH_SHORT).show()
-                } else {
-                    val norm = LnsUrl.normalizeStorageUrl(raw)
-                    if (norm == null) {
-                        Toast.makeText(
-                            this,
-                            "Invalid Storage URL. Use https:// or http://127.0.0.1:<port>, and never port 8080.",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    } else {
-                        writeStorageUrl(norm)
-                        refreshStorageHint()
-                        Toast.makeText(this, "Storage node saved.", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -985,39 +937,9 @@ class BrowserActivity : Activity() {
     private fun currentLezConfig(): LnsNameResolver.Lez04Config =
         LnsNameResolver.loadConfig(File(filesDir, "webapp"), WalletServer.dataDir(this))
 
-    private fun settingsFile(): File = File(WalletServer.dataDir(this), "lns-browser-settings.json")
+    private fun readStorageUrl(): String? = LnsBrowserSettings.storageUrl(WalletServer.dataDir(this))
 
-    private fun readStorageUrl(): String? = try {
-        val f = settingsFile()
-        if (!f.isFile) null
-        else LnsUrl.normalizeStorageUrl(JSONObject(f.readText(StandardCharsets.UTF_8)).optString("storage_url", ""))
-    } catch (_: Exception) {
-        null
-    }
-
-    private fun writeStorageUrl(url: String?) {
-        try {
-            val f = settingsFile()
-            f.parentFile?.mkdirs()
-            if (url == null) {
-                f.delete()
-            } else {
-                f.writeText(JSONObject().put("storage_url", url).toString(), StandardCharsets.UTF_8)
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun refreshStorageHint() {
-        if (!::storageHintText.isInitialized) return
-        val s = readStorageUrl()
-        val cfg = currentLezConfig()
-        storageHintText.text = if (s != null) {
-            "LEZ RPC: ${cfg.rpcHost}\nStorage node: $s (public gateway fallback)"
-        } else {
-            "LEZ RPC: ${cfg.rpcHost}\nByte source: public gateway (verified locally by SHA-256)"
-        }
-    }
+    private fun gatewayRawUrlTemplate(): String = LnsBrowserSettings.gatewayRawUrlTemplate(WalletServer.dataDir(this))
 
     // ---- System chrome, back button, keyboard, clipboard ----
 

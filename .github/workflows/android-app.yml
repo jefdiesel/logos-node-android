@@ -96,7 +96,8 @@ jobs:
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;$BUILD_TOOLS" >/dev/null
           # unit tests first: the snapshot import's tar reader, RocksDB check and state swap
-          gradle --no-daemon testDebugUnitTest assembleDebug \
+          # assembleE2e: the release build type, debug-signed, for the emulator test only (app/build.gradle.kts, "e2e")
+          gradle --no-daemon testDebugUnitTest assembleDebug assembleE2e \
             -PnodeVersion=${{ steps.node.outputs.version }} -PnodeSha256=${{ steps.node.outputs.sha }} -PnodeVariant=${{ steps.node.outputs.variant }}
       - name: A build that doesn't say which node variant it packages fails (it could ship the socket node on TCP)
         working-directory: android
@@ -186,6 +187,21 @@ jobs:
         with:
           name: logos-node-app-debug-node${{ steps.node.outputs.version }}-${{ steps.node.outputs.variant }}
           path: out/
+      - name: The emulator test's release-type APK (e2e build type, debug-signed, never shipped)
+        run: |
+          set -o pipefail
+          E=android/app/build/outputs/apk/e2e/app-e2e.apk
+          BT="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          ls -la "$E"
+          "$BT/aapt2" dump xmltree --file AndroidManifest.xml "$E" > e2e-manifest.txt
+          ! grep -q 'debuggable(0x0101000f)=true' e2e-manifest.txt || { echo "::error::the e2e build is debuggable"; exit 1; }
+          echo "e2e build: not debuggable, like release"
+          mkdir out-e2e && cp "$E" "out-e2e/logos-node-${{ steps.node.outputs.version }}-${{ steps.node.outputs.variant }}-e2e.apk"
+          (cd out-e2e && sha256sum *.apk > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: logos-node-app-e2e-node${{ steps.node.outputs.version }}-${{ steps.node.outputs.variant }}
+          path: out-e2e/
       - name: The release build compiles, isn't debuggable, and is never made without the release key
         working-directory: android
         run: |
@@ -229,8 +245,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 30: the image's old WebView; 35: a current one (the phone's WebView sends more to shouldInterceptRequest)
-        api: [30, 35]
+        # API 30's image has an old WebView; 35 a newer one (newer WebViews send more to shouldInterceptRequest).
+        # debug: the debug APK. e2e: the release build type (not debuggable), debug-signed, devtools on.
+        include:
+          - { api: 30, build: debug }
+          - { api: 35, build: debug }
+          - { api: 35, build: e2e }
     steps:
       - uses: actions/checkout@v4
       - name: KVM
@@ -239,7 +259,7 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: logos-node-app-debug-*
+          pattern: logos-node-app-${{ matrix.build }}-*
           path: apk
           merge-multiple: true
       - name: The APK and the fixture's tools (test only, not in the app)
@@ -262,6 +282,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: browser-e2e-api${{ matrix.api }}
+          name: browser-e2e-api${{ matrix.api }}-${{ matrix.build }}
           path: ${{ runner.temp }}/browser-e2e
           retention-days: 14

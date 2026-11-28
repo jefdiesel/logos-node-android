@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
-# The LNS Browser on an Android emulator (android-app.yml, job browser-e2e). Installs the debug APK, opens the
-# Browser screen with an address and reads the screen back (uiautomator):
-#   1. lns://helloworld, a real site on our LEZ 0.4 (its page is on chain): shown, "On chain".
+# The LNS Browser on an Android emulator (android-app.yml, job browser-e2e). Installs the APK (the debug build, or
+# the release-type `e2e` build), opens the Browser screen with an address and reads the screen back (uiautomator)
+# and the page itself (its text, over the WebView devtools socket: tests/browser_devtools.py):
+#   1. lns://helloworld, a real site on our LEZ 0.4 (its page is on chain): "On chain", and the page's own text.
 #   2. an unregistered name on the real chain: the one line "There's no site at lns://NAME".
-#   3. lns://jef, a real Storage site, with no Storage node: logged only (the public gateway rewrites HTML, so
-#      its bytes never match the pinned hash and the page is refused).
-#   Then against tests/browser_fixture.py (a stand-in LEZ 0.4 RPC and Storage node, reached over adb reverse):
+#   3. lns://web, a real Storage site, with no Storage node: every file from the public gateway's raw route
+#      (https://web.lnsweb.online/.lns/raw/<cid>), "Verified", and the page's own text.
+#   Then against tests/browser_fixture.py (a stand-in LEZ 0.4 RPC, Storage node and gateway raw route, over adb reverse):
 #   4. fixsite with the right bytes: shown, "Verified", the page's marker in the page the WebView holds.
 #   5. fixsite with one byte changed (same name, same path): refused, no page, marker absent.
-#   6. fixnosite (registered, no site) and fixnobody (unregistered): the same one line, name aside.
-#   7. every control has a TalkBack label; the browser ran in its own process, without the wallet's.
-# The page itself is read from the debug build's WebView devtools socket (its title): uiautomator sees no text
-# inside a WebView with JavaScript off.
+#   6. fixraw (not on the Storage node; the stand-in gateway's raw route has it): "Verified", its marker shown;
+#      then with one byte of its raw page changed: refused, nothing shown.
+#   7. fixnosite (registered, no site) and fixnobody (unregistered): the same one line, name aside.
+#   8. every control has a TalkBack label; the browser ran in its own process, without the wallet's.
+# uiautomator sees no text inside a WebView with JavaScript off, so the page is read over devtools (on in debug
+# builds and in the `e2e` build only). A non-debuggable build has no run-as: the emulator's root shell writes the
+# app's files instead.
 # Needs: adb with a booted emulator, APK (or one apk/*.apk), python3 with argon2-cffi and cryptography, OUT.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -21,6 +25,7 @@ OUT=${OUT:-$PWD/browser-e2e}
 APK=${APK:-$(ls apk/*.apk 2>/dev/null | head -1)}
 RPC_PORT=18601
 ST_PORT=18602
+GW_PORT=18603
 WAIT=${WAIT:-240}
 mkdir -p "$OUT"
 FAILS=0
@@ -41,14 +46,26 @@ adb logcat -c
 adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 LOGCAT=$!
 
-python3 tests/browser_fixture.py "$RPC_PORT" "$ST_PORT" "$OUT/fixture" > "$OUT/fixture.log" 2>&1 &
+python3 tests/browser_fixture.py "$RPC_PORT" "$ST_PORT" "$OUT/fixture" "$GW_PORT" > "$OUT/fixture.log" 2>&1 &
 FIX=$!
 trap 'kill $LOGCAT $FIX 2>/dev/null' EXIT
 for _ in $(seq 60); do grep -q "^fixture:" "$OUT/fixture.log" && break; sleep 1; done
 grep -q "^fixture:" "$OUT/fixture.log" || { cat "$OUT/fixture.log"; echo "fixture did not start"; exit 1; }
 
-app_sh() { adb shell "run-as $PKG sh -c '$1'"; }
-put_file() { adb shell "run-as $PKG sh -c 'mkdir -p files/wallet && cat > files/wallet/$1'" < "$2"; }
+if adb shell "run-as $PKG true" > /dev/null 2>&1; then
+  echo "build: debuggable (run-as)"
+  app_sh() { adb shell "run-as $PKG sh -c '$1'"; }
+  put_file() { adb shell "run-as $PKG sh -c 'mkdir -p files/wallet && cat > files/wallet/$1'" < "$2"; }
+else
+  # not debuggable (the release-type e2e build): the emulator's root shell, in the app's own folder; new files take
+  # that folder's SELinux label, and are handed to the app's user
+  APPDIR=/data/data/$PKG
+  APPUID=$(adb shell stat -c %u "$APPDIR" | tr -d '\r')
+  echo "build: not debuggable (root shell, app uid $APPUID)"
+  [ -n "$APPUID" ] || { echo "no app folder"; exit 1; }
+  app_sh() { adb shell "cd $APPDIR && sh -c '$1'"; }
+  put_file() { adb shell "mkdir -p $APPDIR/files/wallet && cat > $APPDIR/files/wallet/$1 && chown -R $APPUID:$APPUID $APPDIR/files" < "$2"; }
+fi
 
 # Every text and content-desc on screen, one per line, as "T|text" / "D|desc" / "C|class".
 screen() {
@@ -91,16 +108,6 @@ wait_for() {  # wait_for <case> <line ...>: until one of the lines (exact, "T|..
 }
 
 has() { grep -qxF -- "$2" "$OUT/$1.txt"; }
-page_title() {  # page_title <case>: "title|url" of each page in the browser's WebView, into $OUT/<case>.pages
-  local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
-  : > "$OUT/$1.pages"
-  [ -n "$pid" ] || return 0
-  adb forward --remove tcp:9223 >/dev/null 2>&1
-  adb forward tcp:9223 "localabstract:webview_devtools_remote_$pid" >/dev/null 2>&1 || return 0
-  python3 -c 'import json, urllib.request
-for p in json.load(urllib.request.urlopen("http://127.0.0.1:9223/json", timeout=10)): print(p.get("title", "") + "|" + p.get("url", ""))' > "$OUT/$1.pages" 2>/dev/null
-  return 0
-}
 page_dom() {  # page_dom <case>: URL|, TITLE| and TEXT| (the document's text) of the WebView's page, into $OUT/<case>.dom
   local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
   : > "$OUT/$1.dom"
@@ -145,16 +152,26 @@ else
   fail "unregistered $NOBODY (real chain): not the no-site line"
 fi
 
-# ---- 3. the real chain: a Storage site with no Storage node (logged only) ----
-open_url "lns://jef"
-wait_for real-jef "T|Verified" "T|On chain" "${REFUSED[@]}" >/dev/null
-echo "INFO: lns://jef with no Storage node: $(grep '^T|' "$OUT/real-jef.txt" | cut -c3- | tr '\n' ' ' | cut -c1-300)"
+# ---- 3. the real chain: a Storage site with no Storage node, from the gateway's raw route ----
+open_url "lns://web"
+if wait_for real-web "T|Verified" "T|On chain" "${REFUSED[@]}" && has real-web "T|Verified"; then
+  sleep 3; page_dom real-web
+  if has real-web "C|android.webkit.WebView" && dom_has real-web "LNS web: the lns:// protocol"; then
+    pass "lns://web (real Storage site, no Storage node): Verified from the gateway's raw route, the page's own text shown"
+  else
+    fail "lns://web: Verified, but the page's text is not in the WebView: $(cut -c1-300 "$OUT/real-web.dom" | tr '\n' ' ')"
+  fi
+else
+  fail "lns://web (real Storage site, no Storage node): not Verified: $(grep '^T|' "$OUT/real-web.txt" | cut -c3- | tr '\n' ' ' | cut -c1-300)"
+fi
 
 # ---- the fixture chain and Storage node ----
 adb reverse "tcp:$RPC_PORT" "tcp:$RPC_PORT" >/dev/null
 adb reverse "tcp:$ST_PORT" "tcp:$ST_PORT" >/dev/null
+adb reverse "tcp:$GW_PORT" "tcp:$GW_PORT" >/dev/null
 printf '{"rpc_url": "http://127.0.0.1:%s/"}' "$RPC_PORT" > "$OUT/net04.json"
-printf '{"storage_url": "http://127.0.0.1:%s/api/storage/v1"}' "$ST_PORT" > "$OUT/browser-settings.json"
+printf '{"storage_url": "http://127.0.0.1:%s/api/storage/v1", "gateway_raw_url": "http://127.0.0.1:%s/{name}/.lns/raw/{cid}"}' \
+  "$ST_PORT" "$GW_PORT" > "$OUT/browser-settings.json"
 put_file wallet-net04-config.json "$OUT/net04.json"
 put_file lns-browser-settings.json "$OUT/browser-settings.json"
 MARKER="LNS-FIXTURE-PAGE-7Q2"
@@ -165,9 +182,10 @@ open_url "lns://fixsite"
 if wait_for fix-good "T|Verified" "${REFUSED[@]}" && has fix-good "T|Verified"; then
   sleep 3; dump fix-good
   has fix-good "C|android.webkit.WebView" || fail "fixsite: Verified but no page"
-  page_title fix-good
-  if grep -q "^$MARKER|" "$OUT/fix-good.pages"; then pass "fixsite, right bytes: Verified, the page is in the WebView ($(head -1 "$OUT/fix-good.pages"))"
-  else fail "fixsite, right bytes: Verified but the page isn't in the WebView: $(tr '\n' ' ' < "$OUT/fix-good.pages")"; fi
+  page_dom fix-good
+  if dom_has fix-good "This page comes from the browser test's stand-in Storage node" && grep -qxF "TITLE|$MARKER" "$OUT/fix-good.dom"; then
+    pass "fixsite, right bytes: Verified, the page's text is in the WebView"
+  else fail "fixsite, right bytes: Verified but the page isn't in the WebView: $(cut -c1-300 "$OUT/fix-good.dom" | tr '\n' ' ')"; fi
   grep -q "network/stream tamper=0" "$OUT/fixture/storage.log" || fail "fixsite: the Storage node was not asked"
 else
   fail "fixsite, right bytes: not Verified"
@@ -177,8 +195,8 @@ fi
 touch "$OUT/fixture/tamper"
 open_url "lns://fixsite"
 if wait_for fix-tampered "T|Verified" "${REFUSED[@]}" && has fix-tampered "T|Unverified file refused"; then
-  page_title fix-tampered
-  if ! has fix-tampered "C|android.webkit.WebView" && ! grep -qE "$TAMPERED|$MARKER" "$OUT/fix-tampered.pages" \
+  page_dom fix-tampered
+  if ! has fix-tampered "C|android.webkit.WebView" && ! grep -qE "$TAMPERED|$MARKER" "$OUT/fix-tampered.dom" \
      && ! has fix-tampered "T|Verified"; then
     pass "fixsite, one byte changed: refused, nothing of the page shown ($(grep -m1 'refused from' "$OUT/fix-tampered.txt" | cut -c3- | cut -c1-120))"
   else
@@ -190,7 +208,40 @@ else
 fi
 rm -f "$OUT/fixture/tamper"
 
-# ---- 6. no site and unregistered: one identical line ----
+# ---- 6. fixraw: not on the Storage node, so from the (stand-in) gateway's raw route; then one byte changed ----
+RAW_MARKER="LNS-FIXTURE-RAW-3K9"
+RAW_TAMPERED="LNS-FIXTURE-RAW-4K9"
+rm -f "$OUT/fixture/tamper-raw"
+open_url "lns://fixraw"
+if wait_for fix-raw "T|Verified" "${REFUSED[@]}" && has fix-raw "T|Verified"; then
+  sleep 3; page_dom fix-raw
+  if dom_has fix-raw "This page comes from the gateway's raw route" && grep -qxF "TITLE|$RAW_MARKER" "$OUT/fix-raw.dom"; then
+    pass "fixraw, raw route: Verified, the page's text is in the WebView"
+  else
+    fail "fixraw, raw route: Verified but the page isn't in the WebView: $(cut -c1-300 "$OUT/fix-raw.dom" | tr '\n' ' ')"
+  fi
+  grep -q "/fixraw/.lns/raw/zDvZFixtureRawPage0001 tamper=0" "$OUT/fixture/gateway.log" || fail "fixraw: the page didn't come from the raw route"
+  grep -q "zDvZFixtureRawPage0001" "$OUT/fixture/storage.log" || fail "fixraw: the Storage node was not asked first"
+else
+  fail "fixraw, raw route: not Verified: $(grep '^T|' "$OUT/fix-raw.txt" | tr '\n' ' ' | cut -c1-200)"
+fi
+touch "$OUT/fixture/tamper-raw"
+open_url "lns://fixraw"
+if wait_for fix-raw-tampered "T|Verified" "${REFUSED[@]}" && has fix-raw-tampered "T|Unverified file refused"; then
+  page_dom fix-raw-tampered
+  if ! has fix-raw-tampered "C|android.webkit.WebView" && ! grep -qE "$RAW_TAMPERED|$RAW_MARKER" "$OUT/fix-raw-tampered.dom" \
+     && ! has fix-raw-tampered "T|Verified"; then
+    pass "fixraw, one byte of the raw page changed: refused, nothing shown ($(grep -m1 'refused from' "$OUT/fix-raw-tampered.txt" | cut -c3- | cut -c1-120))"
+  else
+    fail "fixraw, one byte changed: refused, but page content or a Verified badge is on screen"
+  fi
+  grep -q "tamper=1" "$OUT/fixture/gateway.log" || fail "fixraw tampered: the raw route was not asked"
+else
+  fail "fixraw, one byte of the raw page changed: NOT refused: $(grep '^T|' "$OUT/fix-raw-tampered.txt" | tr '\n' ' ' | cut -c1-200)"
+fi
+rm -f "$OUT/fixture/tamper-raw"
+
+# ---- 7. no site and unregistered: one identical line ----
 for n in fixnosite fixnobody; do
   open_url "lns://$n"
   if wait_for "fix-$n" "T|There's no site at lns://$n" "${REFUSED[@]}" && has "fix-$n" "T|There's no site at lns://$n"; then
@@ -207,7 +258,7 @@ diff <(grep -E '^T\|' "$OUT/fix-fixnosite.txt" | sed 's/fixnosite/NAME/g' | grep
   && pass "no site and unregistered: identical screens, name aside" || fail "no site and unregistered screens differ"
 grep -q getAccountView "$OUT/fixture/rpc.log" || fail "the fixture RPC was never asked"
 
-# ---- 7. TalkBack labels on the controls ----
+# ---- 8. TalkBack labels on the controls ----
 for d in "D|Back to wallet" "D|LNS address" "D|Open address" "D|Back" "D|Forward" "D|Reload page"; do
   has fix-good "$d" || fail "no TalkBack label '${d#D|}'"
 done

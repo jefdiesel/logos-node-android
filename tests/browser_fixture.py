@@ -4,14 +4,18 @@ getAccountView for a few fixture names, and a Logos Storage node that serves the
 The fixture records are made here independently of the app's Kotlin code: Argon2id from argon2-cffi, AES-256-GCM from
 cryptography, the PDA and Borsh layout from app/lez04.py (the wallet's reader, checked against the real chain).
 
-  python3 tests/browser_fixture.py <rpc port> <storage port> <work dir>
+  python3 tests/browser_fixture.py <rpc port> <storage port> <work dir> [<gateway port>]
 
-Names (all with gateway=off, so the public gateway is never asked):
-  fixsite    cid + cid.sha256 of one HTML file; Storage serves it, or a copy with one byte changed while
-             <work dir>/tamper exists
-  fixnosite  registered, a profile with no site
+Names:
+  fixsite    (gateway=off) cid + cid.sha256 of one HTML file; Storage serves it, or a copy with one byte changed
+             while <work dir>/tamper exists
+  fixraw     a links site (root list, index.html, style.css) that the Storage node does NOT have: only the stand-in
+             gateway's raw route (/<name>/.lns/raw/<cid>) serves it, with one byte of index.html changed while
+             <work dir>/tamper-raw exists
+  fixnosite  (gateway=off) registered, a profile with no site
   any other  unregistered (no account)
-Every Storage request is logged to <work dir>/storage.log, every RPC call to <work dir>/rpc.log.
+Every Storage request is logged to <work dir>/storage.log, every gateway request to <work dir>/gateway.log, every
+RPC call to <work dir>/rpc.log.
 """
 import hashlib, json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +35,19 @@ PAGE = (f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{MARKER}</ti
         "<p><a href=\"lns://fixnosite\">a name with no site</a></p></body></html>").encode()
 TAMPERED = PAGE.replace(MARKER.encode(), MARKER.replace("7", "8").encode())
 assert len(TAMPERED) == len(PAGE) and TAMPERED != PAGE
+
+# fixraw: a links site held only by the stand-in gateway's raw route
+RAW_MARKER = "LNS-FIXTURE-RAW-3K9"
+RAW_PAGE = (f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{RAW_MARKER}</title>"
+            "<link rel=\"stylesheet\" href=\"style.css\"></head>"
+            f"<body><h1>{RAW_MARKER}</h1><p>This page comes from the gateway's raw route, checked on the phone.</p></body></html>").encode()
+RAW_TAMPERED = RAW_PAGE.replace(RAW_MARKER.encode(), RAW_MARKER.replace("3", "4").encode())
+assert len(RAW_TAMPERED) == len(RAW_PAGE) and RAW_TAMPERED != RAW_PAGE
+RAW_CSS = b"h1 { color: #A8470C; }\n"
+RAW_CID_PAGE, RAW_CID_CSS, RAW_CID_ROOT = "zDvZFixtureRawPage0001", "zDvZFixtureRawStyle002", "zDvZFixtureRawRoot0003"
+RAW_ROOT = (f"# lns-links/1\nindex.html {RAW_CID_PAGE} {hashlib.sha256(RAW_PAGE).hexdigest()}\n"
+            f"style.css {RAW_CID_CSS} {hashlib.sha256(RAW_CSS).hexdigest()}\n").encode()
+RAW_BLOBS = {RAW_CID_ROOT: RAW_ROOT, RAW_CID_PAGE: RAW_PAGE, RAW_CID_CSS: RAW_CSS}
 
 
 def derive(name):
@@ -61,11 +78,13 @@ def record(name, texts):
 STATES = dict([
     record("fixsite", {"cid": CID, "cid.sha256": hashlib.sha256(PAGE).hexdigest(), "cid.type": "single", "gateway": "off"}),
     record("fixnosite", {"bio": "a name with no site", "gateway": "off"}),
+    record("fixraw", {"cid": RAW_CID_ROOT, "cid.sha256": hashlib.sha256(RAW_ROOT).hexdigest(), "cid.type": "links"}),
 ])
 
 
 def main():
     rpc_port, storage_port, work = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+    gateway_port = int(sys.argv[4]) if len(sys.argv) > 4 else storage_port + 1
     os.makedirs(work, exist_ok=True)
     lock = threading.Lock()
 
@@ -110,10 +129,37 @@ def main():
             self.end_headers()
             self.wfile.write(body)
 
-    servers = [ThreadingHTTPServer(("127.0.0.1", rpc_port), Rpc), ThreadingHTTPServer(("127.0.0.1", storage_port), Storage)]
+    class Gateway(BaseHTTPRequestHandler):
+        """The public gateway's raw route, as the app asks it: /<name>/.lns/raw/<cid> (its template in the test)."""
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            tamper = os.path.exists(os.path.join(work, "tamper-raw"))
+            log("gateway.log", f"GET {self.path} tamper={int(tamper)}")
+            parts = self.path.split("/")
+            body = None
+            if len(parts) == 5 and parts[1] == "fixraw" and parts[2] == ".lns" and parts[3] == "raw":
+                body = RAW_BLOBS.get(parts[4])
+                if body is RAW_PAGE and tamper:
+                    body = RAW_TAMPERED
+            if body is None:
+                body = b"<!doctype html><title>No site</title>"
+                self.send_response(404)
+                self.send_header("Content-Type", "text/html")
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    servers = [ThreadingHTTPServer(("127.0.0.1", rpc_port), Rpc), ThreadingHTTPServer(("127.0.0.1", storage_port), Storage),
+               ThreadingHTTPServer(("127.0.0.1", gateway_port), Gateway)]
     for s in servers[1:]:
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    print(f"fixture: rpc 127.0.0.1:{rpc_port}, storage 127.0.0.1:{storage_port}, names fixsite fixnosite", flush=True)
+    print(f"fixture: rpc 127.0.0.1:{rpc_port}, storage 127.0.0.1:{storage_port}, gateway 127.0.0.1:{gateway_port}, "
+          "names fixsite fixraw fixnosite", flush=True)
     servers[0].serve_forever()
 
 

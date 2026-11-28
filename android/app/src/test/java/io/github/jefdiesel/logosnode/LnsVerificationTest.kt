@@ -35,21 +35,19 @@ class LnsVerificationTest {
         }
     }
 
+    /** A Storage node (by CID) or the gateway's raw route (by name and CID, `byName`). */
     private class FakeByteSource(
         override val label: String,
         val byCid: MutableMap<String, ByteArray> = HashMap(),
-        val byPath: MutableMap<Pair<String, String>, ByteArray> = HashMap(),
+        val byName: MutableMap<Pair<String, String>, ByteArray> = HashMap(),
     ) : LnsVerifier.ByteSource {
         var fetchCalls = 0
+        val asked = ArrayList<Pair<String, String>>()
 
-        override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? {
+        override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? {
             fetchCalls++
-            return byCid[cid]
-        }
-
-        override fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray? {
-            fetchCalls++
-            return byPath[name to sitePath]
+            asked.add(name to cid)
+            return byName[name to cid] ?: byCid[cid]
         }
     }
 
@@ -167,7 +165,7 @@ class LnsVerificationTest {
         val originalHtml = "<h1>Clean page</h1>".toByteArray(StandardCharsets.UTF_8)
         val gatewayModifiedHtml = "<div>Banner</div><h1>Clean page</h1>".toByteArray(StandardCharsets.UTF_8)
         val gateway = FakeByteSource("Public gateway (byte source)")
-        gateway.byPath["alice" to "/"] = gatewayModifiedHtml
+        gateway.byName["alice" to "zDvZRwzmSinglePage001"] = gatewayModifiedHtml
 
         putRecord(
             chain,
@@ -187,7 +185,7 @@ class LnsVerificationTest {
         val chain = FakeChain()
         val originalHtml = "<!doctype html><h1>Verified via gateway</h1>".toByteArray(StandardCharsets.UTF_8)
         val gateway = FakeByteSource("Public gateway (byte source)")
-        gateway.byPath["alice" to "/"] = originalHtml
+        gateway.byName["alice" to "zDvZRwzmSinglePage002"] = originalHtml
 
         putRecord(
             chain,
@@ -202,6 +200,113 @@ class LnsVerificationTest {
         val outcome = makeLoader(chain, storage = null, gateway = gateway).open("alice")
         assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Loaded)
         assertArrayEquals(originalHtml, (outcome as LnsVerifier.SiteLoadOutcome.Loaded).file.bytes)
+    }
+
+    // ---- The gateway's raw route (`https://<name>.lnsweb.online/.lns/raw/<cid>`) as the byte source ----
+
+    @Test fun gatewayRawRouteUrlAndTemplateRules() {
+        val gw = LnsVerifier.GatewayByteSource()
+        assertEquals(
+            "https://web.lnsweb.online/.lns/raw/zDvZRwzkxAgm61SbYoYUPYc2MdbqKWMQVjiyftVC8aCeTVGrN4mr",
+            gw.rawUrl("web", "zDvZRwzkxAgm61SbYoYUPYc2MdbqKWMQVjiyftVC8aCeTVGrN4mr"),
+        )
+        val local = LnsVerifier.GatewayByteSource("http://127.0.0.1:18603/{name}/.lns/raw/{cid}")
+        assertEquals("http://127.0.0.1:18603/fixraw/.lns/raw/zDvZFixture0001", local.rawUrl("fixraw", "zDvZFixture0001"))
+        for (bad in listOf(
+            "http://example.org/{name}/{cid}",          // plain http off the device
+            "https://{name}.lnsweb.online/",             // no {cid}
+            "https://lnsweb.online/.lns/raw/{cid}",      // no {name}
+            "https://{name}.lnsweb.online/.lns/raw/{cid} x",
+            "file:///{name}/{cid}",
+        )) {
+            assertFalse(bad, LnsVerifier.GatewayByteSource.isAllowedRawUrlTemplate(bad))
+        }
+        // a name or CID that could change the URL is refused before anything is fetched
+        for ((n, c) in listOf("we/b" to "zDvZFixture0001", "web" to "zDvZ/../x0001", "web" to "zDvZ?x=1abcd")) {
+            try {
+                gw.rawUrl(n, c)
+                throw AssertionError("accepted $n $c")
+            } catch (_: java.io.IOException) {
+            }
+        }
+    }
+
+    /** A links site (root list, folder list, page, CSS, nested page) held only by the gateway's raw route. */
+    private fun putRawOnlyLinksSite(chain: FakeChain, gateway: FakeByteSource, name: String): Map<String, ByteArray> {
+        val page = "<!doctype html><title>Raw</title><h1>RAW-ONLY</h1>".toByteArray(StandardCharsets.UTF_8)
+        val css = "h1 { color: #1B1A17; }".toByteArray(StandardCharsets.UTF_8)
+        val guide = "<h1>Guide</h1>".toByteArray(StandardCharsets.UTF_8)
+        val docs = "# lns-links/1\nguide.html zDvZRawGuide000003 ${LnsCrypto.sha256Hex(guide)}\n".toByteArray(StandardCharsets.UTF_8)
+        val root = (
+            "# lns-links/1\n" +
+                "index.html zDvZRawIndex000001 ${LnsCrypto.sha256Hex(page)}\n" +
+                "site.css zDvZRawStyle000002 ${LnsCrypto.sha256Hex(css)}\n" +
+                "docs/ zDvZRawDocs0000004 ${LnsCrypto.sha256Hex(docs)}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        val blobs = mapOf(
+            "zDvZRawRoot0000005" to root,
+            "zDvZRawIndex000001" to page,
+            "zDvZRawStyle000002" to css,
+            "zDvZRawGuide000003" to guide,
+            "zDvZRawDocs0000004" to docs,
+        )
+        for ((cid, b) in blobs) gateway.byName[name to cid] = b
+        putRecord(
+            chain,
+            name = name,
+            texts = mapOf("cid" to "zDvZRawRoot0000005", "cid.sha256" to LnsCrypto.sha256Hex(root), "cid.type" to "links"),
+        )
+        return blobs
+    }
+
+    @Test fun storageSiteOpensVerifiedFromGatewayRawRouteWithNoStorageNode() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val blobs = putRawOnlyLinksSite(chain, gateway, "web")
+        val loader = makeLoader(chain, storage = null, gateway = gateway)
+        val loaded = loader.open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.VerificationStatus.VERIFIED, loaded.file.status)
+        assertArrayEquals(blobs["zDvZRawIndex000001"], loaded.file.bytes)
+        val css = loaded.session.loadSubresource("/site.css") as LnsVerifier.FileOutcome.Ready
+        assertArrayEquals(blobs["zDvZRawStyle000002"], css.file.bytes)
+        val guide = loader.open("lns://web/docs/guide.html") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertArrayEquals(blobs["zDvZRawGuide000003"], guide.file.bytes)
+        // every blob was asked for by the site's name and its CID (the raw route), never by a page path
+        assertTrue(gateway.asked.all { it.first == "web" && LnsUrl.isValidCid(it.second) })
+    }
+
+    @Test fun tamperedRawResponseIsRefused() {
+        for (tamperCid in listOf("zDvZRawRoot0000005", "zDvZRawDocs0000004", "zDvZRawIndex000001")) {
+            val chain = FakeChain()
+            val gateway = FakeByteSource("Public gateway (byte source)")
+            val blobs = putRawOnlyLinksSite(chain, gateway, "web")
+            val good = blobs.getValue(tamperCid)
+            gateway.byName["web" to tamperCid] = good.copyOf().also { it[it.size - 2] = (it[it.size - 2] + 1).toByte() }
+            val target = if (tamperCid == "zDvZRawDocs0000004") "lns://web/docs/guide.html" else "lns://web"
+            val outcome = makeLoader(chain, storage = null, gateway = gateway).open(target)
+            assertTrue("$tamperCid: $outcome", outcome is LnsVerifier.SiteLoadOutcome.Unverified)
+            assertTrue((outcome as LnsVerifier.SiteLoadOutcome.Unverified).message.contains("SHA-256"))
+        }
+    }
+
+    @Test fun storageNodeFirstThenGatewayRawRouteThenRefuse() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val blobs = putRawOnlyLinksSite(chain, gateway, "web")
+        // a Storage node that has only the root: the rest comes from the gateway's raw route
+        val storage = FakeByteSource("Logos Storage")
+        storage.byCid["zDvZRawRoot0000005"] = blobs.getValue("zDvZRawRoot0000005")
+        val loaded = makeLoader(chain, storage = storage, gateway = gateway).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertArrayEquals(blobs["zDvZRawIndex000001"], loaded.file.bytes)
+        assertEquals(listOf("web" to "zDvZRawRoot0000005", "web" to "zDvZRawIndex000001"), storage.asked)
+        assertEquals(listOf("web" to "zDvZRawIndex000001"), gateway.asked)
+
+        // neither source has it: refused, nothing shown
+        val chain2 = FakeChain()
+        val empty = FakeByteSource("Public gateway (byte source)")
+        putRawOnlyLinksSite(chain2, FakeByteSource("unused"), "web")
+        val none = makeLoader(chain2, storage = FakeByteSource("Logos Storage"), gateway = empty).open("lns://web")
+        assertFalse(none is LnsVerifier.SiteLoadOutcome.Loaded)
     }
 
     // ---- Missing cid.sha256, bare cid://, and missing entry SHA-256 MUST refuse without fetching ----
@@ -391,7 +496,7 @@ class LnsVerificationTest {
             expiresMs = -1L, // u64::MAX deposit mode
         )
         val gateway = FakeByteSource("Public gateway (byte source)")
-        gateway.byPath["nobody" to "/"] = html
+        gateway.byName["nobody" to "zDvZRwzmGwOff0000001"] = html
         val rGwOff = makeLoader(chain, storage = null, gateway = gateway).open("nobody") as LnsVerifier.SiteLoadOutcome.NoSite
         assertEquals(expected, rGwOff.message)
         assertEquals(0, gateway.fetchCalls)

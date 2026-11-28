@@ -464,6 +464,17 @@ html.relock body{visibility:hidden}
     <section class="card" id="s-net" aria-labelledby="h-s-net" hidden>   <!-- filled by /net04/net04.js (Android app) -->
       <h2 id="h-s-net">Network</h2>
     </section>
+    <section class="card" id="s-brw" aria-labelledby="h-s-brw" hidden>
+      <h2 id="h-s-brw">Browser</h2>
+      <p style="margin:0">The LNS Browser checks every file against the hash in the name's on-chain record before it shows it. Nothing to set up.</p>
+      <h3 id="h-s-brw-st">Advanced: own Storage node (optional)</h3>
+      <p class="hint" style="margin-top:0">If you run a Logos Storage node, the browser fetches files from it first. Without one it uses the public gateway. Either way, every file is checked.</p>
+      <label for="brw-st">Storage node API address</label>
+      <input id="brw-st" type="url" inputmode="url" placeholder="http://127.0.0.1:&lt;port&gt;/api/storage/v1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <p class="hint">https://, or http://127.0.0.1 on this phone. Port 8080 isn't allowed. Leave it empty to use none.</p>
+      <button type="button" id="b-brw-st" style="width:100%;margin-top:12px">Save</button>
+      <p class="msg" id="m-brw" role="status"></p>
+    </section>
     <section class="card" id="s-look" aria-labelledby="h-s-look">
       <h2 id="h-s-look">Appearance</h2>
       <div class="seg" role="radiogroup" aria-labelledby="h-s-look">
@@ -773,6 +784,7 @@ function settingsUi() {
   const open = !$("v-open").hidden;
   for (const id of ["s-upd", "s-bk", "s-rs", "s-sec", "s-nodec"]) $(id).hidden = !open;
   if (window.NET04) $("s-net").hidden = !open;                            // Network: unlocked only (Android app)
+  if (androidBrowser()) $("s-brw").hidden = !open;                         // Browser: unlocked only (Android app)
   if (window.LNS) window.LNS.settings(open, !$("page-settings").hidden);   // Your name (/net04/name04.js), when there
   $("s-locked").hidden = open; aboutUpdate();
   if (!open) { resetBackup(); resetRestore(); $("upd-pin").value = ""; $("nfp-pin").value = ""; pinButtons(); }
@@ -799,6 +811,9 @@ const ST_GROUPS = [
     icon: GI('<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>') },
   { id: "bk", label: "Backup & restore", sections: ["s-bk", "s-rs"], state: bkState1,
     icon: GI('<rect x="3.5" y="4.5" width="17" height="4.5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>') },
+  // Browser: Android app only (the LNS Browser's optional own Storage node)
+  { id: "brw", label: "Browser", sections: ["s-brw"], state: () => brwStorage ? "Own Storage node" : "",
+    icon: GI('<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="M3.5 9h17M7 6.8h.1M9.6 6.8h.1"/>') },
   { id: "look", label: "Appearance", sections: ["s-look"], state: () => ({ light: "Light", dark: "Dark" })[document.documentElement.dataset.theme] || "System",
     icon: GI('<circle cx="12" cy="12" r="8.6"/><path d="M12 3.4v17.2" /><path d="M12 3.4a8.6 8.6 0 0 1 0 17.2z" fill="currentColor"/>') },
   { id: "about", label: "About", sections: ["s-about"], state: () => "Version " + (PAGE_VERSION || "-") + " · Testnet",
@@ -1113,6 +1128,27 @@ const phSpan = () => Object.assign(document.createElement("span"), { className: 
 const ANDROID_NODE = typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.openNode === "function";
 $("b-open-node").hidden = !ANDROID_NODE;
 $("b-open-node").addEventListener("click", () => { try { window.LogosAndroid.openNode(); } catch (e) {} });
+
+// ---- Settings > Browser: the LNS Browser's optional own Storage node (Android app; the app keeps the setting) ----
+// (a function and a var: settingsUi and stRows may run before this point of the script)
+function androidBrowser() { return typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.setBrowserStorage === "function"; }
+var brwStorage = "";
+if (androidBrowser()) {
+  try { brwStorage = String(window.LogosAndroid.browserStorage() || ""); } catch (e) { brwStorage = ""; }
+  $("brw-st").value = brwStorage;
+  $("b-brw-st").addEventListener("click", () => {
+    const btn = $("b-brw-st"), m = $("m-brw"), v = $("brw-st").value.trim();
+    btn.disabled = true; btn.textContent = "Saving…"; m.className = "msg"; m.textContent = "";
+    let r = "invalid";
+    try { r = String(window.LogosAndroid.setBrowserStorage(v)); } catch (e) { r = "error"; }
+    btn.disabled = false; btn.textContent = "Save";
+    if (r === "saved") { brwStorage = v; m.className = "msg ok"; m.textContent = "Saved. The browser uses it from the next page you open."; }
+    else if (r === "cleared") { brwStorage = ""; m.className = "msg ok"; m.textContent = "Cleared. The browser uses the public gateway."; }
+    else if (r === "invalid") { m.className = "msg bad"; m.textContent = "That address isn't allowed. Use https://, or http://127.0.0.1 on this phone, and not port 8080."; }
+    else { m.className = "msg bad"; m.textContent = "Couldn't save it. Please try again."; }
+    stRows();
+  });
+}
 
 // ---- updates: from the project's GitHub repository, applied by the app on this device ----
 const PAGE_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";

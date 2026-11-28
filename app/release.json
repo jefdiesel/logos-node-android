@@ -2,7 +2,7 @@
  "files": {
   "bip39/LICENSE": "3e5a99dd01eaf19bdbbc4146245dab4a7791569467adc03a1790d91a7163d04f",
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
-  "index.html": "2b73c1d3dd15390c26a33103a0ae0d1f83e99c3baefe9333a0578b44feac0adb",
+  "index.html": "b86bbbd4b08ee35a6ee69ff321c3c2e4e45dd7901a8b2f153f53d5d13f8f6ac9",
   "lez04.json": "cb4567db83ce8ea534d18da93731b292435b0c760afe79adee27dcc61b080a89",
   "lez04.py": "22965563e78d41449929529e03b696d2631c486947776c7569655686e01f62f6",
   "messages/VENDORED.txt": "6fbf95fc9f8f846e65996ac4c9e2179002b631af229d8c222ab19a4a756d98e0",
@@ -56,8 +56,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "31cbe2b87d0b64db7a640e6a74bfc2fad2e41596b5d550e44d9f8f616e789b3d",
+  "server.py": "b1891dbb56ce06630147f92e488b344d3d9ef85cc9775d29430db9bc68a9cd7c",
   "signer04.py": "ce93e8b5eb27f8dbdf76e7411ef07e5b38f3e82b345640e6067bd73394b93202"
  },
- "version": "0.9.33"
+ "version": "0.9.34"
 }

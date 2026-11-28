@@ -10,7 +10,7 @@ import java.security.MessageDigest
 import java.util.Collections
 
 /**
- * Core LNS site verifier, byte sources (Logos Storage and public gateway as a byte source only),
+ * Core LNS site verifier, byte sources (Logos Storage, and the public gateway's raw route as a byte source only),
  * content-addressed SHA-256 cache, and HTML defense-in-depth sanitizer.
  *
  * Security invariants:
@@ -71,17 +71,17 @@ object LnsVerifier {
         }
     }
 
-    /** Byte source abstraction: Logos Storage node or public gateway (byte source only). */
+    /**
+     * Byte source abstraction: a Logos Storage node, or the public gateway's raw route (byte source only). Either way
+     * every blob is fetched by its CID as stored, never as a rewritten page, and checked against its pinned SHA-256
+     * by the caller before it is used.
+     */
     interface ByteSource {
         val label: String
 
-        /** Fetches raw bytes by CID (Logos Storage). Returns null if not supported or 404. */
+        /** The stored bytes of [cid], a blob of [name]'s site (root, folder list or file). Null on 404. */
         @Throws(IOException::class)
-        fun fetchByCid(cid: String, maxBytes: Int): ByteArray?
-
-        /** Fetches raw bytes by site name & site path (public gateway fallback). Returns null on 404. */
-        @Throws(IOException::class)
-        fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray?
+        fun fetch(name: String, cid: String, maxBytes: Int): ByteArray?
     }
 
     /** Logos Storage REST client (tries `/data/<cid>/network/stream`, then `/data/<cid>`). */
@@ -95,7 +95,7 @@ object LnsVerifier {
 
         override val label: String = "Logos Storage"
 
-        override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? {
+        override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? {
             if (!LnsUrl.isValidCid(cid)) throw IOException("Invalid CID.")
             val encodedCid = URLEncoder.encode(cid, "UTF-8")
             // Logos Storage REST API v0.5.x: <base>/data/<cid>/network/stream (and /data/<cid> for local blocks),
@@ -118,28 +118,43 @@ object LnsVerifier {
             if (lastError != null) throw lastError
             return null
         }
-
-        override fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray? = null
     }
 
     /**
-     * Public HTTPS gateway (`https://<name>.lnsweb.online/<path>`) used strictly as an untrusted
-     * byte source. Every returned byte array is SHA-256 verified before use.
+     * The public HTTPS gateway's raw route, `https://<name>.lnsweb.online/.lns/raw/<cid>`: the unmodified stored bytes
+     * of one blob of that name's current tree (the gateway's pages are sanitized, so their bytes never match the
+     * pinned hash and are never asked for). Used strictly as an untrusted byte source: every returned byte array is
+     * SHA-256 verified before use. [rawUrlTemplate] has `{name}` and `{cid}` in it; the tests point it at a stand-in.
      */
     class GatewayByteSource(
-        private val baseDomain: String = "lnsweb.online",
+        private val rawUrlTemplate: String = DEFAULT_RAW_URL_TEMPLATE,
         private val connectTimeoutMs: Int = 6_000,
         private val readTimeoutMs: Int = 15_000,
     ) : ByteSource {
+        init {
+            require(isAllowedRawUrlTemplate(rawUrlTemplate)) { "Invalid gateway raw URL template." }
+        }
+
         override val label: String = "Public gateway (byte source)"
 
-        override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? = null
-
-        override fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray? {
+        fun rawUrl(name: String, cid: String): String {
             if (!LnsUrl.isValidName(name)) throw IOException("Invalid LNS name.")
-            val cleanPath = if (sitePath.startsWith("/")) sitePath else "/$sitePath"
-            val url = "https://$name.$baseDomain$cleanPath"
-            return httpGet(url, maxBytes, connectTimeoutMs, readTimeoutMs)
+            if (!LnsUrl.isValidCid(cid)) throw IOException("Invalid CID.")
+            return rawUrlTemplate.replace("{name}", name).replace("{cid}", cid)
+        }
+
+        override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? =
+            httpGet(rawUrl(name, cid), maxBytes, connectTimeoutMs, readTimeoutMs)
+
+        companion object {
+            const val DEFAULT_RAW_URL_TEMPLATE = "https://{name}.lnsweb.online/.lns/raw/{cid}"
+
+            /** `https://...` anywhere, or plain `http://` only to this device (127.0.0.1), with both placeholders. */
+            fun isAllowedRawUrlTemplate(t: String): Boolean {
+                if (!t.contains("{name}") || !t.contains("{cid}")) return false
+                if (t.any { it.isWhitespace() || it.code < 0x20 }) return false
+                return t.startsWith("https://") || t.startsWith("http://127.0.0.1:")
+            }
         }
     }
 
@@ -854,7 +869,7 @@ object LnsVerifier {
 
         for (src in sources) {
             val bytes = try {
-                src.fetchByCid(cid, maxBytes) ?: src.fetchBySitePath(name, sitePath, maxBytes)
+                src.fetch(name, cid, maxBytes)
             } catch (e: IOException) {
                 lastError = "${src.label}: ${e.message ?: "could not connect"}"
                 continue

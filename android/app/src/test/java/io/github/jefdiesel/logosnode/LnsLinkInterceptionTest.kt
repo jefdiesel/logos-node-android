@@ -75,6 +75,30 @@ class LnsLinkInterceptionTest {
         }
     }
 
+    @Test fun verifiedPageIsOpenedAtItsSiteUrlNeverThroughData() {
+        val page = LnsLinkPolicy.pageUrlForSitePath("/docs/index.html")
+        assertEquals("https://lns-site.invalid/docs/index.html", page)
+        // the main-frame request for that page (with or without a fragment or query) is the page itself
+        assertTrue(LnsLinkPolicy.isSamePageUrl("https://lns-site.invalid/docs/index.html", page))
+        assertTrue(LnsLinkPolicy.isSamePageUrl("https://lns-site.invalid/docs/index.html#part-2", page))
+        assertTrue(LnsLinkPolicy.isSamePageUrl("https://LNS-SITE.invalid/docs/./index.html?x=1", page))
+        // anything else at the top level is not
+        for (other in listOf(
+            "https://lns-site.invalid/docs/other.html",
+            "https://lns-site.invalid/",
+            "data:text/html;charset=utf-8;base64,PGgxPmhpPC9oMT4=",
+            "http://lns-site.invalid/docs/index.html",
+            "https://lns-site.invalid:8443/docs/index.html",
+            "https://evil.example/docs/index.html",
+            "about:blank",
+        )) {
+            assertFalse(other, LnsLinkPolicy.isSamePageUrl(other, page))
+        }
+        // inline data: images are left to the WebView (no network); every other URL goes through the site rules
+        assertTrue(LnsLinkPolicy.isDataUrl("data:image/png;base64,iVBORw0KGgo="))
+        assertFalse(LnsLinkPolicy.isDataUrl("https://lns-site.invalid/data:x"))
+    }
+
     @Test fun htmlSanitizerStripsScriptsEventsIframesAndInjectsStrictCsp() {
         val raw = """
             <!doctype html>

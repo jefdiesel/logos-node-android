@@ -97,13 +97,15 @@ android {
         applicationId = "io.github.jefdiesel.logosnode"
         minSdk = 28 // the node binary is built for API 28
         targetSdk = 36
-        versionCode = 44
-        versionName = "0.5.33"
+        versionCode = 45
+        versionName = "0.5.34"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "NODE_VERSION", "\"$nodeVersion\"")
         buildConfigField("String", "NODE_SHA256", "\"$nodeSha256\"")
         buildConfigField("String", "NODE_VARIANT", "\"$nodeVariant\"")
         buildConfigField("String", "WEB_APP_VERSION", "\"$webAppVersion\"")
+        // Only the emulator test's `e2e` build turns this on (WebView devtools, so the test can read the page).
+        buildConfigField("boolean", "E2E_DEVTOOLS", "false")
     }
 
     sourceSets {
@@ -141,6 +143,16 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = if (releaseSigning.problem == null) signingConfigs.getByName("release") else null
+        }
+        // The emulator test's release-type build (tests/browser_emulator_e2e.sh, CI only, never shipped): the release
+        // build type as it is (not debuggable, same code shrinking: none), signed with the public debug key so CI can
+        // install it, and with WebView devtools on (E2E_DEVTOOLS) so the test can read the page the browser shows.
+        // Signed with the debug key, it can never install over a release-signed app.
+        create("e2e") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("boolean", "E2E_DEVTOOLS", "true")
+            matchingFallbacks += listOf("release")
         }
     }
 

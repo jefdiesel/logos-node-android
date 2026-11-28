@@ -556,6 +556,26 @@ class WalletActivity : Activity() {
             main.post { if (FingerprintUnlock.isOwnPage(web.url)) openBrowserScreen(initialUrl) }
         }
 
+        /**
+         * Settings > Browser > "Advanced: own Storage node (optional)" (web app 0.9.34): the saved address, or "".
+         * The browser reads the same file (LnsBrowserSettings) at each page it opens.
+         */
+        @JavascriptInterface
+        fun browserStorage(): String = LnsBrowserSettings.storageUrl(WalletServer.dataDir(this@WalletActivity)).orEmpty()
+
+        /** Saves that address, or clears it when blank. Answers at once: "saved", "cleared" or "invalid" (not saved). */
+        @JavascriptInterface
+        fun setBrowserStorage(url: String): String {
+            val raw = url.trim()
+            if (raw.isNotEmpty() && LnsUrl.normalizeStorageUrl(raw) == null) return "invalid"
+            main.post {
+                if (FingerprintUnlock.isOwnPage(web.url)) {
+                    try { LnsBrowserSettings.setStorageUrl(WalletServer.dataDir(this@WalletActivity), raw) } catch (e: Exception) { Log.w(TAG, "browser storage setting: $e") }
+                }
+            }
+            return if (raw.isEmpty()) "cleared" else "saved"
+        }
+
         /** The page's fingerprint button (web app 0.7.6). The answer comes back as logosNativeUnlocked/Failed. */
         @JavascriptInterface
         fun unlockWithFingerprint() {

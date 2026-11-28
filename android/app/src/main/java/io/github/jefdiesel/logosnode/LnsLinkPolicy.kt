@@ -16,11 +16,41 @@ object LnsLinkPolicy {
     const val SITE_HOST = "lns-site.invalid"
     const val SITE_ORIGIN = "https://$SITE_HOST"
 
-    /** Synthetic base URL passed to `WebView.loadDataWithBaseURL` for a verified site path. */
+    /** Synthetic base URL of a verified site path (relative links and subresources resolve against it). */
     fun baseUrlForSitePath(sitePath: String): String {
         val clean = if (sitePath.startsWith("/")) sitePath else "/$sitePath"
         return "$SITE_ORIGIN$clean"
     }
+
+    /**
+     * The URL a verified page is opened at with `WebView.loadUrl`; `shouldInterceptRequest` answers that main-frame
+     * request with the verified HTML it holds in memory (no `data:` URL is ever navigated to).
+     */
+    fun pageUrlForSitePath(sitePath: String): String = baseUrlForSitePath(sitePath)
+
+    /** True when [requestUrl] is the same site page as [pageUrl] (same normalized path; query and fragment ignored). */
+    fun isSamePageUrl(requestUrl: String, pageUrl: String): Boolean {
+        val a = sitePathOf(requestUrl) ?: return false
+        val b = sitePathOf(pageUrl) ?: return false
+        return a == b
+    }
+
+    /** The normalized site path of an `https://lns-site.invalid/...` URL, or null for any other URL. */
+    private fun sitePathOf(url: String): String? {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || LnsUrl.hasControlOrBidi(trimmed)) return null
+        val uri = try { URI(trimmed) } catch (_: Exception) { return null }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        if (uri.userInfo != null || uri.port != -1 || !uri.host.equals(SITE_HOST, ignoreCase = true)) return null
+        return try {
+            LnsUrl.normalizeSitePath(uri.rawPath.orEmpty().ifEmpty { "/" }).path
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+    }
+
+    /** A `data:` URL (an inline image or font in a verified page): decoded by the WebView, never fetched. */
+    fun isDataUrl(url: String): Boolean = url.trimStart().startsWith("data:", ignoreCase = true)
 
     sealed class NavDecision {
         data class NavigateLns(val target: LnsUrl.ParsedUrl.Lns) : NavDecision()
