@@ -41,7 +41,8 @@ holder secret key, the shared secret or the viewing key.
 - `LnsGateTest` (`gradle testDebugUnitTest`): parsing, crypto vectors, and the publisher's fixture through the real
   loader in all four states. The plain text is never in the disk cache, and one changed byte is refused.
 - `tests/browser_emulator_e2e.sh` case 10, on an emulator with the stand-in Storage node serving `fixgate`. Every
-  build checks the public page and the locked panel. Debug builds also unlock the wallet through its page and check
+  build checks the public page and the locked panel. Debug builds also unlock the wallet through its page (not on API 30, where the wallet's arm64
+  Python dies of SIGILL under the x86_64 image's ARM translation before it starts; that is said, not hidden) and check
   no ticket, the ended panel, a live ticket (the page with its encrypted stylesheet, no dialog, no plain text on disk
   or in logcat), one changed byte refused, and the locked panel again after a lock.
 

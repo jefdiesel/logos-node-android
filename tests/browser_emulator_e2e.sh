@@ -521,7 +521,9 @@ browser_open() {  # browser_open <address>: a fresh Browser process, leaving the
   local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
   [ -n "$pid" ] && adb shell kill "$pid" >/dev/null 2>&1; sleep 1
   app_sh "rm -rf cache/lns-verified"
-  adb shell am start -W -n "$ACT" --es initial_url "$1" > /dev/null
+  # a task of its own: with the wallet's screen open, a plain start only brings the app's task to the front
+  # (result 3, START_TASK_TO_FRONT) and the Browser never opens
+  adb shell am start -W -n "$ACT" --activity-new-task --activity-multiple-task --es initial_url "$1" > /dev/null
 }
 
 # 10a. the public page of a gated site is an ordinary verified page
@@ -588,6 +590,19 @@ if adb shell "run-as $PKG true" > /dev/null 2>&1; then
   rm -f "$OUT/gate-seed.hex"
   gate_tickets none
   adb shell am start -W -n "$PKG/.WalletActivity" > /dev/null; sleep 8
+fi
+WALLET_UP=0
+if adb shell "run-as $PKG true" > /dev/null 2>&1; then
+  adb shell pidof "$PKG:wallet" > /dev/null && WALLET_UP=1
+  if [ "$WALLET_UP" = 0 ] && grep -q "Fatal signal 4 (SIGILL).*ogosnode:wallet" "$OUT/logcat.txt"; then
+    # the wallet's arm64 Python runs through the x86_64 image's ARM translation, which on this API level stops at an
+    # instruction it doesn't know (SIGILL), before the wallet starts: a limit of the emulator image, not of the app
+    echo "INFO: gate cases 10c-10g skipped on API $(adb shell getprop ro.build.version.sdk | tr -d '\r'): the wallet's process died of SIGILL under ARM translation"
+  elif [ "$WALLET_UP" = 0 ]; then
+    fail "the wallet's process didn't start for the gate cases"
+  fi
+fi
+if [ "$WALLET_UP" = 1 ]; then
   SETUP=""
   for _ in $(seq 20); do
     SETUP=$(wallet_js "fetch('/api/wallet/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:'135790'})}).then(r=>r.status)" 2>>"$OUT/cdp.err")
@@ -676,9 +691,9 @@ for f in sys.argv[1:]:
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 PYEOF
-else
-  echo "INFO: gate cases 10c-10g skipped on this build (the wallet page has devtools only in debug builds)"
 fi
+adb shell "run-as $PKG true" > /dev/null 2>&1 \
+  || echo "INFO: gate cases 10c-10g skipped on this build (the wallet page has devtools only in debug builds)"
 
 grep -E "Process: $PKG|Fatal signal.*:browse" "$OUT/logcat.txt" | head -20 | grep . && fail "a crash in logcat" || true
 echo
