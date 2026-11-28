@@ -6,10 +6,12 @@
 #   3. lns://jef, a real Storage site, with no Storage node: logged only (the public gateway rewrites HTML, so
 #      its bytes never match the pinned hash and the page is refused).
 #   Then against tests/browser_fixture.py (a stand-in LEZ 0.4 RPC and Storage node, reached over adb reverse):
-#   4. fixsite with the right bytes: shown, "Verified", the page's marker text on screen.
+#   4. fixsite with the right bytes: shown, "Verified", the page's marker in the page the WebView holds.
 #   5. fixsite with one byte changed (same name, same path): refused, no page, marker absent.
 #   6. fixnosite (registered, no site) and fixnobody (unregistered): the same one line, name aside.
-#   7. every control has a TalkBack label.
+#   7. every control has a TalkBack label; the browser ran in its own process, without the wallet's.
+# The page itself is read from the debug build's WebView devtools socket (its title): uiautomator sees no text
+# inside a WebView with JavaScript off.
 # Needs: adb with a booted emulator, APK (or one apk/*.apk), python3 with argon2-cffi and cryptography, OUT.
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -88,6 +90,16 @@ wait_for() {  # wait_for <case> <line ...>: until one of the lines (exact, "T|..
 }
 
 has() { grep -qxF -- "$2" "$OUT/$1.txt"; }
+page_title() {  # page_title <case>: "title|url" of each page in the browser's WebView, into $OUT/<case>.pages
+  local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
+  : > "$OUT/$1.pages"
+  [ -n "$pid" ] || return 0
+  adb forward --remove tcp:9223 >/dev/null 2>&1
+  adb forward tcp:9223 "localabstract:webview_devtools_remote_$pid" >/dev/null 2>&1 || return 0
+  python3 -c 'import json, urllib.request
+for p in json.load(urllib.request.urlopen("http://127.0.0.1:9223/json", timeout=10)): print(p.get("title", "") + "|" + p.get("url", ""))' > "$OUT/$1.pages" 2>/dev/null
+  return 0
+}
 has_part() { grep -qF -- "$2" "$OUT/$1.txt"; }
 NO_SITE_RE="^T\|There's no site at lns://"
 REFUSED=("T|Unverified file refused" "T|Could not open site" "T|Page not found")
@@ -98,6 +110,7 @@ app_sh "rm -f files/wallet/wallet-net04-config.json files/wallet/lns-browser-set
 open_url "lns://helloworld"
 if wait_for real-helloworld "T|On chain" "T|Verified" "${REFUSED[@]}"; then
   if has real-helloworld "T|On chain" || has real-helloworld "T|Verified"; then
+    page_title real-helloworld; echo "INFO: helloworld page: $(head -1 "$OUT/real-helloworld.pages")"
     has real-helloworld "C|android.webkit.WebView" && pass "lns://helloworld (real, LEZ 0.4): page shown, badge $(grep -xE 'T\|(On chain|Verified)' "$OUT/real-helloworld.txt" | cut -c3-)" \
       || fail "lns://helloworld: badge but no page"
   else
@@ -129,16 +142,17 @@ printf '{"rpc_url": "http://127.0.0.1:%s/"}' "$RPC_PORT" > "$OUT/net04.json"
 printf '{"storage_url": "http://127.0.0.1:%s/api/storage/v1"}' "$ST_PORT" > "$OUT/browser-settings.json"
 put_file wallet-net04-config.json "$OUT/net04.json"
 put_file lns-browser-settings.json "$OUT/browser-settings.json"
-MARKER="T|LNS-FIXTURE-PAGE-7Q2"
-TAMPERED="T|LNS-FIXTURE-PAGE-8Q2"
+MARKER="LNS-FIXTURE-PAGE-7Q2"
+TAMPERED="LNS-FIXTURE-PAGE-8Q2"
 
 # ---- 4. good bytes ----
 open_url "lns://fixsite"
 if wait_for fix-good "T|Verified" "${REFUSED[@]}" && has fix-good "T|Verified"; then
   sleep 3; dump fix-good
   has fix-good "C|android.webkit.WebView" || fail "fixsite: Verified but no page"
-  if has fix-good "$MARKER"; then pass "fixsite, right bytes: Verified, page text on screen"
-  else fail "fixsite, right bytes: Verified but the page's text isn't on screen"; fi
+  page_title fix-good
+  if grep -q "^$MARKER|" "$OUT/fix-good.pages"; then pass "fixsite, right bytes: Verified, the page is in the WebView ($(head -1 "$OUT/fix-good.pages"))"
+  else fail "fixsite, right bytes: Verified but the page isn't in the WebView: $(tr '\n' ' ' < "$OUT/fix-good.pages")"; fi
   grep -q "network/stream tamper=0" "$OUT/fixture/storage.log" || fail "fixsite: the Storage node was not asked"
 else
   fail "fixsite, right bytes: not Verified"
@@ -148,7 +162,8 @@ fi
 touch "$OUT/fixture/tamper"
 open_url "lns://fixsite"
 if wait_for fix-tampered "T|Verified" "${REFUSED[@]}" && has fix-tampered "T|Unverified file refused"; then
-  if ! has fix-tampered "C|android.webkit.WebView" && ! has fix-tampered "$TAMPERED" && ! has fix-tampered "$MARKER" \
+  page_title fix-tampered
+  if ! has fix-tampered "C|android.webkit.WebView" && ! grep -qE "$TAMPERED|$MARKER" "$OUT/fix-tampered.pages" \
      && ! has fix-tampered "T|Verified"; then
     pass "fixsite, one byte changed: refused, nothing of the page shown ($(grep -m1 'refused from' "$OUT/fix-tampered.txt" | cut -c3- | cut -c1-120))"
   else
@@ -190,7 +205,8 @@ print("\n".join(bad))
 sys.exit(1 if bad else 0)
 EOF
 
-adb shell pidof "$PKG:wallet" > /dev/null && echo "the :wallet process is still running" || echo "INFO: the :wallet process is not running"
-grep -E "FATAL EXCEPTION|AndroidRuntime" "$OUT/logcat.txt" | head -20 && fail "a crash in logcat" || true
+adb shell pidof "$PKG:wallet" > /dev/null && fail "the browser started the wallet's process" \
+  || pass "the browser ran in its own process, the wallet's never started"
+grep -E "Process: $PKG|Fatal signal.*:browse" "$OUT/logcat.txt" | head -20 | grep . && fail "a crash in logcat" || true
 echo
 [ "$FAILS" = 0 ] && { echo "browser e2e: all passed"; exit 0; } || { echo "browser e2e: $FAILS failed"; exit 1; }

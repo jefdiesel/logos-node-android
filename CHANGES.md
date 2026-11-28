@@ -11,5 +11,6 @@
   - Renders verified HTML in a locked-down `WebView` (JavaScript off, no DOM storage/cookies/file/content access, zero network egress via `shouldInterceptRequest` on `https://lns-site.invalid/`, `lns://` links handled in-browser, `https://` links confirmed via dialog).
   - Logos Storage: files come from `<api>/data/<cid>/network/stream`, where the Storage node setting is the API address (`…/api/storage/v1`, added if left out). The LEZ RPC reply cap now fits an 80 KiB on-chain page (the RPC sends state as a JSON array of numbers).
   - Known limit: the public gateway rewrites HTML, CSS and SVG, so without a Storage node only on-chain pages open; Storage sites are refused (their bytes never match the pinned hash).
+  - The browser runs in its own process (`:browser`) with its own WebView folder, not in the wallet's: a site never shares a process, cookies or cache with the wallet, and a wallet server crash can't close the browser.
   - Emulator test `tests/browser_emulator_e2e.sh` (job `browser-e2e`): a real on-chain site on our LEZ 0.4, a tampered file refused next to the same file accepted, the no-site line, TalkBack labels.
   - Added TalkBack labels on all controls, system font-scale support (`sp` + WebView `textZoom`), selectable/copyable status and verification text, and JVM unit tests (`LnsUrlTest`, `LnsVerificationTest`, `LnsLinkInterceptionTest`).

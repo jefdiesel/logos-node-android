@@ -466,8 +466,9 @@ class BrowserActivity : Activity() {
         settings.displayZoomControls = false
         settings.loadsImagesAutomatically = true
         settings.textZoom = computeTextZoom()
-        // Never enable third-party cookies on this WebView; verified pages live on
-        // https://lns-site.invalid/ so the wallet's 127.0.0.1 app_key cookie is never sent.
+        // The browser has its own process and WebView folder (LogosApp), so no cookies at all: the wallet's
+        // app key cookie lives in the wallet's WebView folder and is never in reach of a site.
+        CookieManager.getInstance().setAcceptCookie(false)
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
         clearCache(true)
         clearHistory()

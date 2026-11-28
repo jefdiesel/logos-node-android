@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: E402
 REGISTRY = json.load(open(os.path.join(HERE, "..", "app", "lez04.json")))["lns_registry"]
 CID = "zDvZFixtureSite0001browserE2E"
 MARKER = "LNS-FIXTURE-PAGE-7Q2"
-PAGE = ("<!doctype html><html><head><meta charset=\"utf-8\"><title>Fixture site</title></head>"
+PAGE = (f"<!doctype html><html><head><meta charset=\"utf-8\"><title>{MARKER}</title></head>"
         f"<body><h1>{MARKER}</h1><p>This page comes from the browser test's stand-in Storage node.</p>"
         "<p><a href=\"lns://fixnosite\">a name with no site</a></p></body></html>").encode()
 TAMPERED = PAGE.replace(MARKER.encode(), MARKER.replace("7", "8").encode())

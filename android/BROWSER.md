@@ -22,11 +22,11 @@ Open it from the **Browser** tab in the bottom navigation bar.
 
 ## WebView lock-down
 
-Verified pages are rendered in a locked-down Android `WebView`:
+Verified pages are rendered in a locked-down Android `WebView`, in the browser's own process (`:browser`) with its own WebView folder, apart from the wallet (`:wallet`: keys, server, app key cookie):
 
 - **JavaScript is off** (`javaScriptEnabled = false`), and an HTML sanitizer also strips `<script>`, `<iframe>`, `<object>`, `<embed>`, `<meta http-equiv>`, and `on*=` attributes while injecting a strict `Content-Security-Policy` (`script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'`).
 - **No network access from the page**: pages are loaded on the synthetic origin `https://lns-site.invalid/`. `shouldInterceptRequest` serves only hash-verified non-script files from the active site and blocks every other request (external websites, trackers, `127.0.0.1`, `file://`, `content://`).
-- **No storage or local file access**: `domStorageEnabled = false`, `databaseEnabled = false`, `allowFileAccess = false`, `allowContentAccess = false`, `LOAD_NO_CACHE`, third-party cookies off. Because pages never load on `127.0.0.1`, the wallet server's `app_key` cookie is never sent to site content.
+- **No storage or local file access**: `domStorageEnabled = false`, `databaseEnabled = false`, `allowFileAccess = false`, `allowContentAccess = false`, `LOAD_NO_CACHE`, cookies off. Because pages never load on `127.0.0.1`, the wallet server's `app_key` cookie is never sent to site content.
 - **Links**:
   - Same-site links and other `lns://` links open inside this browser.
   - External `https://` links show a confirmation dialog with the full URL before opening in the phone's web browser (with an option to copy the link or cancel).

@@ -17,12 +17,20 @@ import kotlin.concurrent.thread
 /**
  * The app runs in two processes. The main one holds the node's service and the Node screen. The
  * ":wallet" one holds the wallet screen and the wallet server (Python), so that nothing that goes
- * wrong in the wallet can take the node down.
+ * wrong in the wallet can take the node down. The LNS browser has a third, ":browser", with its own
+ * WebView folder (cookies, cache), so a site never shares a process or a WebView profile with the wallet.
  */
 class LogosApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        if (getProcessName().endsWith(WalletServer.PROCESS_SUFFIX)) WalletServer.start(this)
+        val proc = getProcessName()
+        if (proc.endsWith(WalletServer.PROCESS_SUFFIX)) WalletServer.start(this)
+        // before any WebView in this process: two processes may not share one WebView folder
+        if (proc.endsWith(BROWSER_PROCESS_SUFFIX)) android.webkit.WebView.setDataDirectorySuffix("browser")
+    }
+
+    companion object {
+        const val BROWSER_PROCESS_SUFFIX = ":browser"
     }
 }
 
