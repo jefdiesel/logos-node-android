@@ -3030,6 +3030,9 @@ def node_never_ran():
     return not os.path.isfile(NODE_CFG) or EMBEDDED
 
 
+LEZ04_HOLD_SECONDS = 30      # how long a backup restore waits for a running LEZ 0.4 change before it refuses
+
+
 def restore_backup(doc, password):
     """(http status, reply, event detail). Puts the key file from a backup in place of the node's own,
     only after the node itself has checked it, and keeps the old one beside it."""
@@ -3066,9 +3069,12 @@ def restore_backup(doc, password):
             raise ValueError
         chat = content.get("chat") if msg_key else None
         lz = content.get("lez04_wallet")
-        if lz is not None:
+        lz_earlier = content.get("lez04_earlier")
+        if lz is not None or lz_earlier is not None:
             import signer04 as _s4
-            if not _s4.backup_part_ok(lz):
+            if lz is not None and not _s4.backup_part_ok(lz):
+                raise ValueError
+            if lz_earlier is not None and not _s4.earlier_part_ok(lz_earlier):
                 raise ValueError
     except OldBackup:
         return 400, {"error": BACKUP_OLD, "old_backup": True}, "old version"
@@ -3110,20 +3116,38 @@ def restore_backup(doc, password):
     except Exception:
         current = []
     more, why_more = {}, ""
-    # the backup replaces the node's keys: a LEZ 0.4 account this phone made from the keys being replaced (signer04
-    # derive, KEY-DERIVATION.md) is set aside, kept and still shown ("Earlier LEZ account"), so the backup's LEZ 0.4
-    # wallet, or one made from the restored keys, becomes this phone's. One made separately is never moved.
-    if current and reported != current:
-        s4a = signer04()
-        if s4a and s4a.set_aside("backup"):
-            more, why_more = dict(more, lez04_earlier=True), why_more + ", lez04 earlier set aside"
-    # the phone's LEZ 0.4 wallet, if the backup has one: only where there is none (never over other accounts)
-    s4 = signer04() if lz is not None else None
+    # The LEZ 0.4 wallet's change lock is held from here until the key file and the LEZ 0.4 wallet are both settled, so
+    # no LEZ 0.4 account can be made from the node's keys in between (signer04.derive takes the same lock before it
+    # reads them). If a LEZ 0.4 change runs (a send, an account being made) the restore waits for it, then refuses
+    # with nothing changed (review M1).
+    s4 = signer04()
+    if s4 and not s4.hold(timeout=LEZ04_HOLD_SECONDS):
+        return 409, {"error": "A LEZ 0.4 send or account change is running on this phone. Restore again when it has finished. Nothing was changed."}, "lez04 busy"
+    try:
+        return restore_backup_held(s4, live, new_bytes, reported, current, lz, lz_earlier, msg_key, chat, more, why_more)
+    finally:
+        if s4:
+            s4.change.release()
+
+
+def restore_backup_lez04(s4, lz, lz_earlier, more, why_more):
+    """The LEZ 0.4 part of a backup restore, with the signer's change lock held: the backup's earlier accounts kept,
+    then its wallet, only where there is none (never over other accounts)."""
+    if s4 and lz_earlier:
+        n = s4.restore_earlier(lz_earlier)
+        if n:
+            more, why_more = dict(more, lez04_earlier_restored=n), why_more + ", lez04 earlier %d" % n
     if lz is not None:
-        lz_out, lz_msg = s4.restore_part(lz) if s4 else ("unchecked", "This app can't use LEZ 0.4 wallets, so the backup's wasn't restored.")
+        lz_out, lz_msg = s4.restore_part(lz, held=True) if s4 else ("unchecked", "This app can't use LEZ 0.4 wallets, so the backup's wasn't restored.")
         more = dict(more, lez04=lz_out, lez04_message=lz_msg)
         why_more += ", lez04 " + lz_out
+    return more, why_more
+
+
+def restore_backup_held(s4, live, new_bytes, reported, current, lz, lz_earlier, msg_key, chat, more, why_more):
+    """restore_backup from its checks on, with the LEZ 0.4 change lock held (or no LEZ 0.4 signer here)."""
     if reported == current:
+        more, why_more = restore_backup_lez04(s4, lz, lz_earlier, more, why_more)
         try:
             before, changed = msg_key_restore_with_store(msg_key, chat) if msg_key else ((msg_key_load() or {}).get("secret"), False)
         except MsgKeyNotRestored:
@@ -3150,6 +3174,18 @@ def restore_backup(doc, password):
     os.replace(live + ".tmp", live)
     with lock:
         keys_cache["keys"], keys_cache["at"] = [], 0.0       # the wallet's key list comes from the new file now
+    # Only now that the new key file is in place (review S4): a LEZ 0.4 account this phone made from the keys just
+    # replaced (signer04.derive, KEY-DERIVATION.md) is set aside, kept and still shown ("Earlier LEZ account"), so the
+    # backup's LEZ 0.4 wallet, or one made from the restored keys, becomes this phone's. One made separately is never
+    # moved. (The lock is held, so "busy" can't happen here.)
+    if s4 and current:
+        if s4.set_aside("backup", held=True) == "moved":
+            more, why_more = dict(more, lez04_earlier=True), why_more + ", lez04 earlier set aside"
+    more, why_more = restore_backup_lez04(s4, lz, lz_earlier, more, why_more)
+    if s4 and lz is None and not s4.ready() and os.path.exists(s4.noauto_file):
+        # LEZ 0.4 accounts were removed on purpose before, so none is made by itself from the restored keys: say how
+        more = dict(more, lez04_message="This phone has no LEZ 0.4 account now. To make one from the restored wallet keys: "
+                                        "Wallet → LEZ → Make it from this wallet's keys.")
     restarted = False
     if NODE_RESTART_CMD:
         try:
@@ -3327,6 +3363,9 @@ def backup_export(password, history=True):
         return 409, {"error": LEZ04_BACKUP_BUSY, "lez04_busy": True}, source
     if lz:                                    # the phone's LEZ 0.4 wallet (its keys): goes along
         content["lez04_wallet"] = lz
+    early = s4.earlier_part() if s4 else None
+    if early:                                 # earlier LEZ 0.4 accounts set aside on this phone (their keys): along too
+        content["lez04_earlier"] = early
     if EMBEDDED:
         version = BACKUP_APP_VERSION          # the app's own format (see BACKUP_APP_VERSION)
     sealed = aead_encrypt(backup_key(password, salt), nonce, json.dumps(content).encode(), BACKUP_AADS[version])
@@ -4200,7 +4239,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             elif what == "new-phrase":                  # this phone's own wallet: a new phrase, shown once, kept nowhere
                 code, obj = s4.new_phrase()
             elif what == "derive":                      # made from this wallet's keys, pressed (after a Remove)
-                code, obj = s4.derive(keystore_text())
+                code, obj = s4.derive(keystore_text)
             elif what == "send":
                 code, obj = s4.send(body)
             elif what == "register":                    # the phone's own LNS name: register it, then point it here

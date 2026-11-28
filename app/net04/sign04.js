@@ -116,7 +116,7 @@
       <button type="button" class="small" id="s4-rm-open" aria-expanded="false" aria-controls="s4-rm-f">Remove the LEZ 0.4 accounts from this phone</button>
       <div class="card" id="s4-rm-f" hidden>
         <p class="msg warn" id="s4-rm-why" style="margin-top:0" hidden></p>
-        <p class="note" style="margin-top:0">This deletes this wallet's keys from this phone. Your accounts, names and NFTs stay on the network, but only the recovery phrase (or an app backup that holds this wallet) brings them back: without either they are lost for good. The rest of this app (the Logos coins, Messages) isn't touched.</p>
+        <p class="note" style="margin-top:0" id="s4-rm-n">This deletes this wallet's keys from this phone. Your accounts, names and NFTs stay on the network, but only the recovery phrase (or an app backup that holds this wallet) brings them back: without either they are lost for good. The rest of this app (the Logos coins, Messages) isn't touched.</p>
         <label for="s4-rm-pin">Your PIN</label>
         <input id="s4-rm-pin" class="pin" type="text" inputmode="numeric" maxlength="12" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
         <button type="button" id="s4-rm-go" style="margin-top:10px">Remove from this phone</button>
@@ -180,8 +180,12 @@
       ? "Made from this wallet's own keys: an app backup brings it back together with the Logos coins."
       : "Its own recovery phrase, made separately from the Logos coins' keys: that phrase, or an app backup, brings it back.";
     if (!v) { $("s4-rm").hidden = true; return; }
-    // the keys are here (restored, or a restore that stopped part way): they can be removed, with the PIN
+    // the keys are here (restored, or a restore that stopped part way): they can be removed, with the PIN; what brings
+    // them back depends on where they came from (review: a derived account has no phrase of its own to type)
     $("s4-rm").hidden = !v.stored;
+    $("s4-rm-n").textContent = v.derived
+      ? "This deletes this account's keys from this phone, and it isn't made again by itself. Your accounts, names and NFTs stay on the network. They were made from this wallet's own keys, so \"Make it from this wallet's keys\" brings them back while this phone has those keys, and so does an app backup. The rest of this app (the Logos coins, Messages) isn't touched."
+      : "This deletes this wallet's keys from this phone. Your accounts, names and NFTs stay on the network, but only the recovery phrase (or an app backup that holds this wallet) brings them back: without either they are lost for good. The rest of this app (the Logos coins, Messages) isn't touched.";
     const stuck = v.stored && !v.ready;
     $("s4-rm-why").hidden = !stuck;
     $("s4-rm-why").textContent = stuck ? "An earlier restore on this phone didn't finish. Remove what it left here, then restore again." : "";
@@ -374,6 +378,7 @@
     if (!/^[0-9]{6,12}$/.test(pin.value)) { m.className = "msg bad"; m.textContent = "Enter your PIN: 6 to 12 digits."; return; }
     const g = gen;
     b.disabled = true; b.textContent = "Removing…"; m.className = "msg"; m.textContent = "";
+    const wasDerived = !!(last && last.derived);
     const r = await api("/api/wallet/lez04/remove", { pin: pin.value });
     pin.value = "";
     if (g !== gen || r.stale || $("v-open").hidden) return;
@@ -382,7 +387,9 @@
     if (!r.ok) { m.className = "msg bad"; m.textContent = r.data.error || "They couldn't be removed. Try again."; return; }
     $("s4-rm-f").hidden = true; $("s4-rm-open").setAttribute("aria-expanded", "false");
     $("s4-restore-m").className = "msg ok";
-    $("s4-restore-m").textContent = "Removed. This phone has no LEZ 0.4 accounts now. Add a LEZ 0.4 account again (Use a recovery phrase) to bring them back.";
+    $("s4-restore-m").textContent = wasDerived
+      ? "Removed. This phone has no LEZ 0.4 account now, and none is made by itself. \"Make it from this wallet's keys\" (below) brings it back."
+      : "Removed. This phone has no LEZ 0.4 accounts now. Add a LEZ 0.4 account again (Use a recovery phrase) to bring them back.";
     for (const id of ["s4-acct", "s4-pk", "s4-qr", "s4-send-m", "s4-faucet-m", "s4-copy"]) $(id).replaceChildren();
     render(r.data);
     window.NET04.reload();

@@ -373,6 +373,15 @@ await waitFor("made: this phone's account, and where it came from", `/^Made\\. T
 const dv = await get("/api/wallet/lez04", session);
 check("the server: ready, derived, the mark cleared", dv.ready && dv.derived === true && dv.auto_off === false, dv);
 await shot("derived", "#s4-origin");
+await click("#s4-rm-open");
+check("Remove on a derived account: says what brings it back (no phrase of its own to type)",
+  /"Make it from this wallet's keys" brings them back/.test(await js(`document.getElementById("s4-rm-n").textContent`)));
+await val("#s4-rm-pin", PIN); await click("#s4-rm-go");
+await waitFor("removed: 'Make it from this wallet's keys' brings it back, not 'Use a recovery phrase'",
+  `/^Removed\\. This phone has no LEZ 0\\.4 account now, and none is made by itself\\. "Make it from this wallet's keys"/.test(document.getElementById("s4-restore-m").textContent)`, 15000);
+await click("#s4-derive");
+await waitFor("…and pressing it brings the same account back", `/^Made\\. This phone sends from Public\\//.test(document.getElementById("s4-restore-m").textContent)`, 20000);
+check("…the same account", (await get("/api/wallet/lez04", session)).account === dv.account);
 
 // ---- a lock: nothing of it stays ----
 await val("#s4-to", "typed, not sent");

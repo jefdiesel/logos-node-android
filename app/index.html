@@ -1468,6 +1468,7 @@ $("b-rs").addEventListener("click", async () => {
     : "Restored: the wallet now has the " + r.data.addresses + " accounts from the backup. " + (r.data.restarted ? "The node is restarting with them." : r.data.manual))
     + (r.data.messages_restored ? " Messages: " + r.data.messages_restored + " restored." : "")
     + (r.data.messaging_message ? " " + r.data.messaging_message : "")
+    + (r.data.lez04_earlier ? " LEZ 0.4: the account this phone had made from its earlier wallet keys is kept, as \"Earlier LEZ account\"." : "")
     + (r.data.lez04_message ? " LEZ 0.4: " + r.data.lez04_message : "");
   resetRestore(); m.className = ["kept", "unchecked", "busy"].includes(r.data.lez04) || r.data.messaging_key_restored === false ? "msg warn" : "msg ok"; m.textContent = msg;
   loadAccounts(); loadHistory(); if (window.LNS) window.LNS.refresh();      // Your name follows what the restore did

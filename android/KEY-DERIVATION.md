@@ -82,6 +82,35 @@ could have its own phrase, kept apart. A leak of `keystore.yaml` (or of an app b
 On a phone they already sit side by side in the app's private storage and in the same backup, so the exposure is the
 same file as before.
 
+## Review 1 (2026-11-28): what changed
+
+The first independent review said "ship after fixes". Each fix below has a test in `tests/sign04_test.py` ("the
+review's fixes") or `tests/sign04_ui.mjs`:
+
+- **M1:** a backup restore holds the signer's change lock (`Signer04.hold`, waiting up to 30 s) from its checks until
+  the key file and the LEZ 0.4 wallet are both settled. If a LEZ 0.4 change is still running (a send, an account being
+  made), the restore refuses with nothing changed. `set_aside` now answers `"moved"`, `"none"` or `"busy"`, never one
+  `False` for two meanings.
+- **M2:** `derive()` takes the change lock *before* it reads the key file (it takes a reader, not the text), and
+  checks again under the lock that there is no wallet. A swap during a restore is therefore wholly before or wholly
+  after any derivation, and an account can't be made from keys that are about to be replaced.
+- **S3:** the `derived` mark goes into the backup's LEZ 0.4 part and comes back with it. A restored derived account
+  still says what brings it back, and is still set aside if a later backup replaces its keys.
+- **S4:** the key file is swapped first; only then is the old account set aside and the backup's LEZ wallet put in.
+  If the swap fails, the LEZ 0.4 wallet is exactly as it was.
+- **Also:**
+  - The earlier accounts (`.lez04-earlier/`, their keys) go into the app backup (`lez04_earlier`) and come back on
+    another phone, each once and never over anything.
+  - Remove on a derived account says "Make it from this wallet's keys" brings it back, not "Use a recovery phrase".
+  - After a Remove, a backup without a LEZ wallet says how to make one from the restored keys.
+  - An account set aside twice (made again from the same keys) is listed once, with both copies kept.
+
+**Known limit, linkability:** the Wallet reads this phone's LEZ account, its earlier accounts and the watched
+addresses in the same refresh. That is one `getAccount` request each, but from the same IP in the same few seconds,
+so the RPC operator (today ours, `lez.nameswallet.app`) can link them as one person's. This is no worse than the
+watched addresses, which already work that way. Reading the earlier accounts on their own schedule would not hide the
+IP. A private read needs a relay or a light client, and is not on the phone yet.
+
 ## For the reviewer: open questions
 
 1. **Moving to a new phone with a backup (built, Jef 2026-11-28).** A backup can only be restored once the node has

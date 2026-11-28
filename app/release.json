@@ -2,7 +2,7 @@
  "files": {
   "bip39/LICENSE": "3e5a99dd01eaf19bdbbc4146245dab4a7791569467adc03a1790d91a7163d04f",
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
-  "index.html": "03ac67f4c4c5ce8cbc273941e0588e50528d5d26ebb5e42b744b4accee629a07",
+  "index.html": "25faaaf712580de79408e735a31f53490d5535dccc867a5b58098342130f0df4",
   "lez04.json": "cb4567db83ce8ea534d18da93731b292435b0c760afe79adee27dcc61b080a89",
   "lez04.py": "103dce02d271269146d9ca477431af59e67d21c900bb108ab32959878ccc5dd6",
   "messages/VENDORED.txt": "6fbf95fc9f8f846e65996ac4c9e2179002b631af229d8c222ab19a4a756d98e0",
@@ -42,7 +42,7 @@
   "net04/name04.js": "72f5b212cb49706baa349f2ec22b82aff7f887bf6246d47390dd2a5b06568183",
   "net04/net04.js": "d6ed8f4cd784dc61aa6cf5a456c5731a68d1ab10ef2d2173447b32c4e1281c6e",
   "net04/nft.js": "9344a2be4cdf6e3c4900fc5b3249ddd023f2f21a96a0281ad52442554b1ce7ba",
-  "net04/sign04.js": "461c7f367278448e8b935b04b2a0913f92d1030c33f89ce52a17b54dffeb711b",
+  "net04/sign04.js": "50b8033c37ac55f7cb1e37f02c2661395d78ee9b6ca6cc9318874868fbe223fa",
   "noble-curves/LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
   "noble-curves/abstract/curve.js": "dbaeee3b41ff47efb76b78e14170fe4dda7c7ecdc387c402f16c5118e0bac356",
   "noble-curves/abstract/edwards.js": "f24a9c221a549a8fff259eb8f245ab0dc17679b13c532c3970d91acc4df9fffd",
@@ -56,8 +56,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "22cdb0ef8c33c7acf7d72e8d5d7cf3416cb445e129006226d664ce13522a44cf",
-  "signer04.py": "c8581203413f0752ed055f83951584918d6ed2dee9eca1c9e378864507610275"
+  "server.py": "4aeef8145ae3596eec7227c46bbbaeb6607e6f8919808146b0e8e54f2a9dbca3",
+  "signer04.py": "13b730a9ef4acd858b800aa39807a31d5b1b699ca31190d06913dca9c72b9d87"
  },
  "version": "0.9.35"
 }
