@@ -82,7 +82,8 @@
       : "No LEZ 0.4 account to show yet. Watch an address in Settings → Network."));
     for (const a of d.accounts) {
       const c = el("div", "card n4-acct");
-      c.append(el("p", "n4-who", a.own ? "This phone's LEZ account" : "Watched, view-only"));
+      c.append(el("p", "n4-who", a.own ? "This phone's LEZ account"
+        : a.earlier ? "Earlier LEZ account (made before your backup was restored)" : "Watched, view-only"));
       const id = el("p", "hash", a.id); id.title = a.id; c.append(id);
       if (a.status === "ok") {
         c.append(el("p", "n4-amt", "LEZ: " + amt(a.native)));

@@ -565,7 +565,7 @@ class Net04:
         return reply["result"]
 
     # -- one refresh --
-    def refresh(self, own):
+    def refresh(self, own, earlier=()):
         """Reads the network now; returns the new state (also kept and written when it changed)."""
         c = self.config()
         url = c.get("rpc_url") if isinstance(c.get("rpc_url"), str) else ""
@@ -578,7 +578,7 @@ class Net04:
         end = time.monotonic() + REFRESH_DEADLINE
         rpc = lambda method, params: self.rpc(url, method, params, end)
         ids = []
-        for i in ([own] if own else []) + self.watched():
+        for i in ([own] if own else []) + list(earlier)[:4] + self.watched():
             if i and i not in ids:
                 ids.append(i)
         try:
@@ -651,7 +651,7 @@ class Net04:
             self._save(self.state_file, {k: v for k, v in new.items()})
         return self.state
 
-    def look(self, own):
+    def look(self, own, earlier=()):
         """The page looked: read again in the background if the last read is POLL seconds old (one read at a time,
         and not while the endpoint asked to wait)."""
         now = self.clock()
@@ -662,7 +662,7 @@ class Net04:
 
         def run():
             try:
-                self.refresh(own)
+                self.refresh(own, earlier)
             except Exception:
                 pass
             finally:
@@ -671,7 +671,7 @@ class Net04:
         return True
 
     # -- what the page shows --
-    def view(self, own):
+    def view(self, own, earlier=()):
         s = self.state
         toks = s.get("tokens") or []
         # a read that has run past its own deadline (an answer trickling in, or none) counts as "can't reach" now
@@ -680,10 +680,13 @@ class Net04:
                "reset": RESET_TEXT if s.get("reset_at") and self.clock() - s["reset_at"] < 86400 else None, "unreachable": UNREACHABLE_TEXT if s.get("unreachable") or slow else None,
                "height": s.get("height") if type(s.get("height")) is int else None,
                "read_at": s.get("read_at"), "accounts": []}
-        ids = ([own] if own else []) + [w for w in self.watched() if w != own]
+        # `earlier`: this phone's earlier LEZ accounts, set aside when a backup replaced the keys they were made from
+        # (signer04.set_aside): shown with their balance, view-only here
+        earlier = [e for e in list(earlier)[:4] if e != own]
+        ids = ([own] if own else []) + earlier + [w for w in self.watched() if w != own and w not in earlier]
         for i in ids:
             a = (s.get("accounts") or {}).get(i)
-            row = {"id": i, "short": short(i), "own": i == own, "view_only": i != own}
+            row = {"id": i, "short": short(i), "own": i == own, "view_only": i != own, "earlier": i in earlier}
             if not a:
                 row["status"] = "not read yet"
             elif a.get("nothing"):

@@ -14,7 +14,8 @@
   the first time the unlocked Wallet reads LEZ 0.4, from the node's `LeaderFunding` secret (HKDF-SHA256, label
   `names-wallet/lez04/v1`, one way) to a 24-word phrase and the ordinary restore. An app backup restores both. A LEZ
   wallet made separately is never replaced; Remove stops it being remade by itself; "Make it from this wallet's keys"
-  on the card. RFC 5869 and pinned vectors (checked against OpenSSL) in `sign04_test`. **Needs the independent key
+  on the card. A backup that replaces the node's keys sets the account made from the old keys aside (kept, shown as
+  "Earlier LEZ account (made before your backup was restored)", never deleted). RFC 5869 and pinned vectors (checked against OpenSSL) in `sign04_test`. **Needs the independent key
   review before it ships.**
 - **LEZ is a row under Tokens** next to the Logos coins, with its balance and "LEZ 0.4, a separate test network";
   picking it shows the LEZ 0.4 part in place of Logos' Send / Receive / Activity.

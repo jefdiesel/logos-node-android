@@ -3110,6 +3110,13 @@ def restore_backup(doc, password):
     except Exception:
         current = []
     more, why_more = {}, ""
+    # the backup replaces the node's keys: a LEZ 0.4 account this phone made from the keys being replaced (signer04
+    # derive, KEY-DERIVATION.md) is set aside, kept and still shown ("Earlier LEZ account"), so the backup's LEZ 0.4
+    # wallet, or one made from the restored keys, becomes this phone's. One made separately is never moved.
+    if current and reported != current:
+        s4a = signer04()
+        if s4a and s4a.set_aside("backup"):
+            more, why_more = dict(more, lez04_earlier=True), why_more + ", lez04 earlier set aside"
     # the phone's LEZ 0.4 wallet, if the backup has one: only where there is none (never over other accounts)
     s4 = signer04() if lz is not None else None
     if lz is not None:
@@ -3673,6 +3680,15 @@ def signer04_extra():
     return signer04_mine()[m4.RESTORED:]
 
 
+def net04_earlier():
+    """This phone's earlier LEZ 0.4 accounts, set aside when a backup replaced the keys they were made from."""
+    try:
+        s = signer04()
+        return [e["account"] for e in s.earlier()] if s else []
+    except Exception:
+        return []
+
+
 def net04_own():
     """The phone's own LEZ account id (base58) on LEZ 0.4: the first account of its LEZ 0.4 wallet once restored from
     the recovery phrase (the desktop's first account) or made on the phone; None before that."""
@@ -3890,9 +3906,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "not found"})
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
-            own = net04_own()
-            n.look(own)                                # reads again in the background, 30 s at most
-            return self.reply(200, n.view(own))
+            own, earlier = net04_own(), net04_earlier()
+            n.look(own, earlier)                       # reads again in the background, 30 s at most
+            return self.reply(200, n.view(own, earlier))
         if path in ("/api/wallet/net04/nft", "/api/wallet/net04/network"):   # Collectibles; the LEZ 0.4 network in use
             n = net04()
             if not n:

@@ -13,7 +13,10 @@ from one seed, so the backup file is what takes a seed phrase's place.
 automatically from this wallet's own keys (one way: the LEZ keys can't give back the Logos key; see
 `android/KEY-DERIVATION.md`), so restoring the backup's key file restores the Logos coins and that LEZ
 account together. A LEZ account you made separately (its own recovery phrase) is in the backup too, and is
-kept apart: the app never replaces it.
+kept apart: the app never replaces it. On a new phone, the app may already have made a LEZ account from
+that phone's own keys before you restore; restoring then keeps it, moved aside and still shown with its
+balance as "Earlier LEZ account (made before your backup was restored)", and the backup's becomes the
+phone's.
 
 **Back up wallet** in the web app saves an encrypted copy of that file, named
 `logos-node-wallet-backup-YYYYMMDD.json`. It goes to the phone's Downloads folder.

@@ -382,6 +382,9 @@ class Signer04:
         self.job = {"kind": None, "state": "idle"}
         # the account made from this wallet's keys (derive): made by itself once, unless the person removed one
         self.noauto_file = os.path.join(data_dir, "wallet-lez04-noauto")
+        # earlier LEZ 0.4 wallets set aside (never deleted) when a backup replaced the keys they were made from
+        self.earlier_dir = os.path.join(data_dir, ".lez04-earlier")
+        self.earlier_file = os.path.join(data_dir, "wallet-lez04-earlier.json")
         self.auto = {"running": False, "at": 0.0, "error": ""}
         self.faucet_info_cache = {"at": 0.0, "value": None}
         self.job_after_restart()
@@ -673,6 +676,56 @@ class Signer04:
         threading.Thread(target=go, name="lez04-derive", daemon=True).start()
         return True
 
+    def earlier(self):
+        """The LEZ 0.4 wallets set aside on this phone: [{"account", "at", "dir"}], oldest first (public facts only)."""
+        try:
+            with open(self.earlier_file) as f:
+                d = json.load(f)
+        except Exception:
+            return []
+        return [e for e in d if isinstance(e, dict) and isinstance(e.get("account"), str) and ID_RE.fullmatch(e["account"])
+                and isinstance(e.get("dir"), str) and re.fullmatch(r"[0-9TZ-]{15,40}", e["dir"])] if isinstance(d, list) else []
+
+    def set_aside(self, why="backup"):
+        """When a backup replaces the node's keys: this phone's LEZ 0.4 wallet, if it was made from those keys
+        (`derived`), is moved aside whole into .lez04-earlier/<time>/ (kept, never deleted; its keys stay as `names`
+        wrote them, 0600 in 0700 folders) and listed in wallet-lez04-earlier.json, so the backup's wallet (or one made
+        from the restored keys) becomes this phone's. A wallet made separately is never moved (False). Returns True
+        if one was set aside."""
+        if not self.change.acquire(blocking=False):
+            return False
+        try:
+            st = self.state()
+            if not (st["derived"] and st["main"] and os.path.isfile(self.storage())):
+                return False
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
+            dest = os.path.join(self.earlier_dir, stamp)
+            n = 1
+            while os.path.exists(dest):
+                n += 1
+                dest = os.path.join(self.earlier_dir, "%s-%d" % (stamp, n))
+            os.makedirs(self.earlier_dir, mode=0o700, exist_ok=True)
+            os.chmod(self.earlier_dir, 0o700)
+            os.makedirs(os.path.join(dest, "wallet"), mode=0o700)
+            for f in os.listdir(self.home):
+                if f != "cache":                            # (the public locked-name list stays where it is)
+                    os.replace(os.path.join(self.home, f), os.path.join(dest, "wallet", f))
+            os.replace(self.state_file, os.path.join(dest, "wallet-lez04.json"))
+            lst = self.earlier() + [{"account": st["main"], "at": int(self.clock()), "dir": os.path.basename(dest), "why": why}]
+            tmp = self.earlier_file + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(lst, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.earlier_file)
+            with self.lock:
+                self.auto.update(at=0.0, error="")          # (made again from the restored keys if the backup has none)
+            self.event("lez04 earlier account set aside", account=st["main"], why=why)
+            return True
+        finally:
+            self.change.release()
+
     # ---- the app's encrypted backup ----
     BACKUP_MAX = 1048576
 
@@ -824,7 +877,8 @@ class Signer04:
                 "account": st["main"], "public_key": st["public_key"], "accounts": st["accounts"], "job": job,
                 "faucet": {"used": bool(f.get("ok")), "amount": f.get("amount"), "at": f.get("at")},
                 "shortlist": os.path.isfile(self.shortlist), "name": st["name"], "registering": st["registering"],
-                "derived": st["derived"], "deriving": bool(self.auto["running"]), "auto_off": os.path.exists(self.noauto_file)}
+                "derived": st["derived"], "deriving": bool(self.auto["running"]), "auto_off": os.path.exists(self.noauto_file),
+                "earlier": [{"account": e["account"], "at": e.get("at")} for e in self.earlier()]}
 
     # ---- jobs ----
     def start(self, kind, args, extra_env=None, before=None, **shown):

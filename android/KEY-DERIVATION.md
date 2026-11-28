@@ -84,14 +84,17 @@ same file as before.
 
 ## For the reviewer: open questions
 
-1. **Moving to a new phone with a backup.** A backup can only be restored once the node has made its own keys, so the
-   new phone's Wallet may already have derived a LEZ account from the new phone's keys. The backup then replaces
-   `keystore.yaml`, but `restore_part` keeps the LEZ wallet that's there ("kept"). The phone ends up with Logos keys
-   from the backup and a LEZ account derived from the replaced keys. That LEZ account is still recoverable from
-   `keystore.yaml.replaced-<date>`, but it's not what the user expects. Proposed (not built; needs Jef, since it's a
-   migration): during a backup restore that replaces the node keys, a wallet marked `derived` and made from the
-   replaced keys is moved aside to `.lez04-wallet.replaced-<date>`, never deleted. The backup's LEZ part, or a fresh
-   derivation from the restored keys, then takes its place.
+1. **Moving to a new phone with a backup (built, Jef 2026-11-28).** A backup can only be restored once the node has
+   made its own keys, so the new phone's Wallet may already have made a LEZ account from those new keys. When a backup
+   then replaces the node's keys (`server.restore_backup`, only when the key list really changes), a LEZ wallet marked
+   `derived` is moved aside whole: `<data>/.lez04-earlier/<time>/` (the wallet folder and `wallet-lez04.json`, 0700),
+   listed in `wallet-lez04-earlier.json` (public account ids only). It is never deleted. It is still read and shown on
+   the Wallet, with its balance, as "Earlier LEZ account (made before your backup was restored)", view-only. The
+   backup's LEZ wallet then becomes this phone's; if the backup has none, a new one is made from the restored keys. A
+   wallet made separately is never moved. `Signer04.set_aside`; tests in `tests/sign04_test.py` (new phone + backup,
+   backup without a LEZ wallet, separately-made wallet untouched). Two points for the reviewer: it runs just before
+   the key file is swapped, so if the swap then failed, the old keys would remake the same account (deterministic). And
+   there's no way yet to send from an earlier account (it would need its keys made active again).
 2. **Which secret.** `LeaderFunding` was chosen because it is the key that holds the coins ("Main") and never changes
    for the life of a node. If a later node release rotates or renames it, the LEZ account would change. Should the
    choice be pinned to `public_keys.LeaderFunding`, so a mismatch can be detected?

@@ -711,7 +711,81 @@ check("…made: the account of the derived phrase, marked derived", v.get("ready
       and v["account"] == lez04.b58encode(hashlib.sha256(b"fake-account/" + seed3 + b"/0").digest()), v)
 check("…and neither the secret nor the phrase is anywhere in the app's data (events log included)",
       SECRET3.hex().encode() not in everything_under(adata) and signer04.derived_phrase(SECRET3).encode() not in everything_under(adata))
+# moving to a new phone (Jef 2026-11-28): this phone made its LEZ account from its own new keys before the backup went
+# in; the backup's keys replace them, so that account is set aside (kept, shown as "Earlier LEZ account"), and the
+# backup's LEZ wallet becomes this phone's
+DERIVED3 = v["account"]
+ks3 = "public_keys:\n  LeaderFunding: %s\n  SdpFunding: %s\nsecret_keys:\n  LeaderFunding: !Zk %s\n  SdpFunding: !Zk %s\n" % ("a2" * 32, "a3" * 32, SECRET3.hex(), "b2" * 32)
+with open(os.path.join(nhome, "keystore.yaml"), "w") as f:
+    f.write(ks3)
+with open(server.NODE_CFG, "w") as f:
+    f.write("kms:\n  keystore: keystore.yaml\n")
+fake_node = os.path.join(mkdtemp(), "fake_node_bin.py")
+shutil.copy(os.path.join(HERE, "fake_node_bin.py"), fake_node); os.chmod(fake_node, 0o755)
+real_node_bin, server.NODE_BIN = server.NODE_BIN, fake_node
+dB = mkdtemp()
+sB = signer04.Signer04(dB, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+sB.restore(OTHER)                                                     # the old phone's LEZ wallet, made separately
+SECRET4 = hashlib.sha256(b"sign04_test old phone secret").digest()
+ks4 = "public_keys:\n  LeaderFunding: %s\n  SdpFunding: %s\nsecret_keys:\n  LeaderFunding: !Zk %s\n" % ("a4" * 32, "a5" * 32, SECRET4.hex())
+import base64, secrets as _sec  # noqa: E402
+def mkbackup(content, pw="a long backup password"):
+    salt, nonce, kdf = _sec.token_bytes(16), _sec.token_bytes(12), {"n": 2 ** 10, "r": 8, "p": 1, "dklen": 32}
+    sealed = server.aead_encrypt(server.backup_key(pw, salt, kdf), nonce, json.dumps(content).encode(), server.BACKUP_AADS[server.BACKUP_APP_VERSION])
+    return {"format": server.BACKUP_FORMAT, "version": server.BACKUP_APP_VERSION, "addresses": [],
+            "kdf": dict(kdf, name="scrypt", salt=base64.b64encode(salt).decode()),
+            "cipher": {"name": "chacha20-poly1305", "nonce": base64.b64encode(nonce).decode()}, "ciphertext": base64.b64encode(sealed).decode()}
+code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks4, "lez04_wallet": sB.backup_part()}), "a long backup password")
+v = W.call("/api/wallet/lez04", session=sess)[1]
+check("new phone + backup: the keys are replaced, the backup's LEZ wallet is this phone's now", code == 200 and d.get("lez04") == "added"
+      and d.get("lez04_earlier") is True and v["account"] == sB.state()["main"] and v["derived"] is False, (code, d, why, v))
+check("…the account made from the replaced keys is kept, listed as earlier", [e["account"] for e in v["earlier"]] == [DERIVED3])
+earl = os.path.join(adata, ".lez04-earlier")
+kept = [os.path.join(earl, x) for x in os.listdir(earl)]
+check("…its keys are on the phone still, moved whole, owner-only", len(kept) == 1 and os.path.isfile(os.path.join(kept[0], "wallet", "storage.json"))
+      and json.load(open(os.path.join(kept[0], "wallet-lez04.json")))["main"] == DERIVED3
+      and (os.stat(earl).st_mode & 0o777) == 0o700 and (os.stat(os.path.join(kept[0], "wallet")).st_mode & 0o777) == 0o700)
+nv = W.call("/api/wallet/net04", session=sess)[1]
+rows = {a["id"]: a for a in nv["accounts"]}
+check("…and the Wallet reads it with the others (its balance shows), marked earlier, view-only",
+      DERIVED3 in rows and rows[DERIVED3]["earlier"] is True and rows[DERIVED3]["view_only"] and rows[sB.state()["main"]]["own"], nv)
+# the same, but the backup has no LEZ wallet: the earlier one is set aside and a new one is made from the restored keys
+os.environ["LEZ04_AUTO"] = "1"
+code, r = W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
+os.remove(os.path.join(adata, "wallet-lez04-noauto"))
+s4app = server.signer04(); s4app.auto["at"] = 0.0
+v = W.call("/api/wallet/lez04", session=sess)[1]
+for _ in range(100):
+    if v.get("ready"):
+        break
+    time.sleep(0.1)
+    v = W.call("/api/wallet/lez04", session=sess)[1]
+DERIVED4 = v.get("account")
+check("(set up: made from the current keys)", v.get("ready") and v.get("derived") is True and DERIVED4 != DERIVED3, v)
+time.sleep(1.1)                     # (the replaced key file is kept under a name with the second in it)
+code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks3}), "a long backup password")
+v = W.call("/api/wallet/lez04", session=sess)[1]
+for _ in range(100):
+    if v.get("ready"):
+        break
+    time.sleep(0.1)
+    v = W.call("/api/wallet/lez04", session=sess)[1]
+check("a backup with no LEZ wallet: the earlier one set aside, the account of the restored keys made by itself",
+      code == 200 and d.get("lez04_earlier") is True and v.get("ready") and v["account"] == DERIVED3 and v["derived"] is True
+      and [e["account"] for e in v["earlier"]] == [DERIVED3, DERIVED4], (code, d, v))
+# a separately-made wallet is never set aside
+time.sleep(1.1)
+code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks4}), "a long backup password")
 os.environ["LEZ04_AUTO"] = "0"
+code, r = W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
+W.call("/api/wallet/lez04/restore", {"phrase": PHRASE}, session=sess)
+before = W.call("/api/wallet/lez04", session=sess)[1]
+time.sleep(1.1)                     # (the replaced key file is kept under a name with the second in it)
+code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks3}), "a long backup password")
+after = W.call("/api/wallet/lez04", session=sess)[1]
+check("a backup over a separately-made LEZ wallet: not set aside, still this phone's", code == 200 and not d.get("lez04_earlier")
+      and after["account"] == before["account"] == AMAIN and len(after["earlier"]) == len(before["earlier"]), (code, d))
+server.NODE_BIN = real_node_bin
 seen = set(c for c in chain2.calls if not c.startswith("("))
 check("the app asked the network only for reads, sendTransaction and the faucet", seen <= signer04.RPC_METHODS | {"bridge_faucet", "bridge_faucetInfo"}, seen)
 # ---- the LEZ 0.4 account made from this wallet's own keys (KEY-DERIVATION.md; Jef 2026-11-28) ----
