@@ -1,0 +1,133 @@
+name: storage-android
+# Feasibility spike: can the Logos Storage node (logos-storage-nim) run on Android as a
+# read-only client child process, the way the blockchain node and the Waku node do?
+# 1. cross-compiles the `storage` binary with the NDK for arm64-v8a and x86_64
+# 2. runs the x86_64 build on an Android emulator: a holder node and a client node
+#    (advertising off) on the same device; the client downloads a file by CID from the holder,
+#    the sha256 of the bytes is checked, and size, RAM, idle traffic and time to first byte
+#    are recorded. See storage/README.md.
+# Nothing is published: the binaries are workflow artifacts only.
+on:
+  push:
+    branches: [storage-android-spike]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # Our fork of logos-storage-nim, branch private-connected-first (upstream master + PRs #1597/#1602)
+  STORAGE_REPO: https://github.com/jefdiesel/logos-storage-nim.git
+  STORAGE_SHA: d7f3b0247c0c13389a7e111034980a7c660d16a8
+  NIM_VERSION: "2.2.14"
+  ANDROID_API: "28"
+  NDK_VERSION: "27.2.12479018"
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            cpu: arm64
+            triple: aarch64-linux-android
+          - abi: x86_64
+            cpu: amd64
+            triple: x86_64-linux-android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Storage source
+        run: |
+          git clone -q --filter=blob:none "$STORAGE_REPO" src
+          cd src
+          git -c advice.detachedHead=false checkout -q "$STORAGE_SHA"
+          git fetch -q --tags https://github.com/logos-storage/logos-storage-nim.git || true
+          git log -1 --format='%H %cs %s'
+          git describe --tags --always || true
+      - name: Install Nim
+        uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: ${{ env.NIM_VERSION }}
+          repo-token: ${{ github.token }}
+      - name: Restore Nimble dependencies
+        id: deps
+        uses: actions/cache/restore@v4
+        with:
+          path: src/nimbledeps
+          key: storage-nimbledeps-${{ env.STORAGE_SHA }}-${{ matrix.abi }}
+      - name: Nimble dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        working-directory: src
+        run: make update
+      - uses: actions/cache/save@v4
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          path: src/nimbledeps
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: NDK
+        run: |
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -f "$NDK/source.properties" ]; then
+            for i in 1 2 3; do
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null || true
+              [ -f "$NDK/source.properties" ] && break
+              echo "NDK install attempt $i failed"; sleep 20
+            done
+          fi
+          printf 'ANDROID_NDK_HOME=%s\n' "$NDK" >> "$GITHUB_ENV"
+          grep Pkg.Revision "$NDK/source.properties"
+      - name: Cross-compile storage for Android ${{ matrix.abi }}
+        working-directory: src
+        run: bash ../storage/build-android.sh ${{ matrix.cpu }} ${{ matrix.abi }} ${{ matrix.triple }}
+      - name: Describe and package
+        run: |
+          TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          mkdir pkg
+          "$TC/bin/llvm-strip" -o pkg/storage src/build/storage
+          file src/build/storage pkg/storage
+          "$TC/bin/llvm-readelf" -d pkg/storage | grep -E 'NEEDED|RUNPATH|RPATH' || true
+          echo "unstripped $(stat -c %s src/build/storage) bytes, stripped $(stat -c %s pkg/storage) bytes"
+          gzip -9 -k -c pkg/storage > pkg.gz; echo "stripped+gzip -9: $(stat -c %s pkg.gz) bytes"
+          echo "$STORAGE_SHA" > pkg/SOURCE
+          (cd pkg && sha256sum storage > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo "### storage for Android ${{ matrix.abi }}"
+            echo "- source: jefdiesel/logos-storage-nim $STORAGE_SHA"
+            echo "- unstripped: $(stat -c %s src/build/storage) bytes; stripped: $(stat -c %s pkg/storage) bytes; stripped+gzip: $(stat -c %s pkg.gz) bytes"
+            echo "- NEEDED: $("$TC/bin/llvm-readelf" -d pkg/storage | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: storage-android-${{ matrix.abi }}
+          path: pkg/
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: storage-android-x86_64
+          path: dl
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Client test on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          script: bash storage/emulator-test.sh dl/storage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-logs
+          path: out/
+          if-no-files-found: ignore
