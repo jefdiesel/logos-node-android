@@ -22,6 +22,8 @@ const P = {      // icon paths (constants)
   chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17.0A2.5 2.5 0 0 1 4 14.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>',
   // the Wallet tab: a wallet in the same line style as the chat bubble
   wallet: '<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M20 10h-3.5a2 2 0 0 0 0 4H20"/></g>',
+  // the Browser tab (Android app): a compass/globe in the same line style
+  browser: '<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.8 12h16.4M12 3.5c2.6 2.3 3.9 5.1 3.9 8.5s-1.3 6.2-3.9 8.5M12 3.5C9.4 5.8 8.1 8.6 8.1 12s1.3 6.2 3.9 8.5"/></g>',
   plus: '<path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>',
   mute: '<path d="M6 9h3l4-4v14l-4-4H6zM16.5 9.5l4 4M20.5 9.5l-4 4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>',
   lock: '<rect x="5" y="10.5" width="14" height="9.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="1.9"/>',
@@ -185,11 +187,14 @@ const kbSync = () => document.body.classList.toggle("kb", typing(document.active
 document.addEventListener("focusin", kbSync);
 document.addEventListener("focusout", () => setTimeout(kbSync, 0));
 
-// ---- the bar: Wallet / Messages ----------------------------------------------------------------------
+// ---- the bar: Wallet / Messages (/ Browser in the Android app) -----------------------------------------
+const hasBrowser = typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.openBrowser === "function";
 const badge = el("span", { className: "badge", hidden: true });
 const navWallet = el("button", { type: "button", id: "nav-wallet" }, svg(P.wallet), "Wallet");
 const navMsg = el("button", { type: "button", id: "nav-msg" }, svg(P.chat), "Messages", badge);
-const nav = el("nav", { id: "nav", ariaLabel: "Screens" }, el("div", { className: "in" }, navWallet, navMsg));
+const navBrowser = hasBrowser ? el("button", { type: "button", id: "nav-browser", ariaLabel: "LNS Browser" }, svg(P.browser), "Browser") : null;
+const nav = el("nav", { id: "nav", ariaLabel: "Screens" }, el("div", { className: "in" }, navWallet, navMsg, navBrowser));
+if (navBrowser) navBrowser.addEventListener("click", () => { try { window.LogosAndroid.openBrowser(""); } catch (e) {} });
 document.body.append(nav); document.body.classList.add("has-nav");
 const page = el("div", { id: "page-msg", hidden: true });
 $("page-main").after(page);

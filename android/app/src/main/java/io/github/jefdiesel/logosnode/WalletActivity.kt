@@ -231,6 +231,12 @@ class WalletActivity : Activity() {
 
     private fun openNodeScreen() = startActivity(Intent(this, NodeActivity::class.java))
 
+    private fun openBrowserScreen(initialUrl: String? = null) {
+        val intent = Intent(this, BrowserActivity::class.java)
+        if (!initialUrl.isNullOrBlank()) intent.putExtra(BrowserActivity.EXTRA_INITIAL_URL, initialUrl)
+        startActivity(intent)
+    }
+
     /**
      * While the recovery phrase box is in use (the page says so through LogosAndroid.secureScreen): no screenshots,
      * screen recording or recents picture of this screen (FLAG_SECURE), and no autofill service reading the page
@@ -549,6 +555,12 @@ class WalletActivity : Activity() {
         @JavascriptInterface
         fun openNode() {
             main.post { if (FingerprintUnlock.isOwnPage(web.url)) openNodeScreen() }
+        }
+
+        /** The Browser tab in the app's main navigation: opens the locked-down LNS Browser screen. */
+        @JavascriptInterface
+        fun openBrowser(initialUrl: String) {
+            main.post { if (FingerprintUnlock.isOwnPage(web.url)) openBrowserScreen(initialUrl) }
         }
 
         /** The page's fingerprint button (web app 0.7.6). The answer comes back as logosNativeUnlocked/Failed. */

@@ -113,6 +113,8 @@ Amounts are shown with "Logos" after them; they are the node's own whole numbers
 
 An LNS name is a short name like `alice`, registered with Logos Names on the Logos testnet. Its holder can attach a Logos Blockchain address to it, so you can pay the name instead of typing a 64-character address. The app looks the name up on the phone with the names project's reference resolver. The name itself never leaves the phone: only an identifier derived from it is sent to the name service. The wallet trusts the answer, so the review screen shows the address it found; for a large amount, check it with the person you're paying.
 
+On Android, the app also includes a locked-down **LNS Browser** reachable from the bottom navigation bar. It resolves names on LEZ 0.4, checks every site file against its on-chain SHA-256 hash/manifest before rendering, and displays verified pages with JavaScript and external network access off. See [`android/BROWSER.md`](android/BROWSER.md).
+
 ### Backup, restore and updates
 
 - **Backup.** There is no seed phrase: the wallet holds several independent keys, so an encrypted backup file takes its place. **Back up wallet** saves the node's key file, locked with a backup password you choose (not your PIN; at least 8 characters, and the app advises 12 or more, or four random words; **Show** lets you see it while typing), to Downloads. Until you make one, the wallet shows "No backup yet". The file can be opened without the app, with [`tools/decrypt-backup.py`](tools/decrypt-backup.py). **Restore from a backup file** replaces the node's keys with the ones in a file. Details, risks and the file format: [docs/backup.md](docs/backup.md).

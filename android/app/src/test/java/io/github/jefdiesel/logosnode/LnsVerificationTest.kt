@@ -1,0 +1,520 @@
+package io.github.jefdiesel.logosnode
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+
+class LnsVerificationTest {
+
+    private val registry = LnsNameResolver.DEFAULT_LNS_REGISTRY
+    private val nowMs = 1_800_000_000_000L
+
+    private fun fastDerive(name: String): LnsCrypto.DerivedName = LnsCrypto.DerivedName(
+        id = LnsCrypto.sha256("test-id:$name".toByteArray(StandardCharsets.UTF_8)),
+        key = LnsCrypto.sha256("test-key:$name".toByteArray(StandardCharsets.UTF_8)),
+    )
+
+    private class FakeChain : LnsNameResolver.AccountStateFetcher {
+        val states = HashMap<Pair<String, String>, ByteArray>()
+        var calls = 0
+
+        fun put(account: String, program: String, bytes: ByteArray) {
+            states[account to program] = bytes
+        }
+
+        override fun fetchAccountState(accountId: String, programId: String): ByteArray? {
+            calls++
+            return states[accountId to programId]
+        }
+    }
+
+    private class FakeByteSource(
+        override val label: String,
+        val byCid: MutableMap<String, ByteArray> = HashMap(),
+        val byPath: MutableMap<Pair<String, String>, ByteArray> = HashMap(),
+    ) : LnsVerifier.ByteSource {
+        var fetchCalls = 0
+
+        override fun fetchByCid(cid: String, maxBytes: Int): ByteArray? {
+            fetchCalls++
+            return byCid[cid]
+        }
+
+        override fun fetchBySitePath(name: String, sitePath: String, maxBytes: Int): ByteArray? {
+            fetchCalls++
+            return byPath[name to sitePath]
+        }
+    }
+
+    // ---- Real LNS v5 Argon2id test vectors from tests/nft04_test.py (`names address`) ----
+
+    @Test fun lnsV5Argon2idMatchesNamesCliVectors() {
+        assertEquals(
+            "a90744c8d529e90e4d78b378ad79025e0a607a156148e880b4d93c258074c145",
+            LnsCrypto.deriveName("lns-deed-check").idHex,
+        )
+        assertEquals(
+            "a4fd9fc6123be9baa68f75647f940a17aa99f2d68770c0b20350e6fa836a0a5f",
+            LnsCrypto.deriveName("lns-smoke-ourzerofour").idHex,
+        )
+    }
+
+    // ---- Good lns-links/1 multi-folder site & subresource verification ----
+
+    @Test fun verifiesGoodLinksSiteAndSubresources() {
+        val chain = FakeChain()
+        val storage = FakeByteSource("Logos Storage")
+        val indexHtml = "<!doctype html><html><head><title>Alice</title></head><body><h1>Hello</h1></body></html>"
+            .toByteArray(StandardCharsets.UTF_8)
+        val cssBytes = "body { color: #1B1A17; }".toByteArray(StandardCharsets.UTF_8)
+        val guideHtml = "<h1>Guide</h1>".toByteArray(StandardCharsets.UTF_8)
+
+        val cidIndex = "zDvZRwzmIndexHtml00001"
+        val cidCss = "zDvZRwzmStyleCss00002"
+        val cidGuide = "zDvZRwzmGuideHtml0003"
+        val cidDocs = "zDvZRwzmDocsDir000004"
+        val cidRoot = "zDvZRwzmRootList00005"
+
+        val docsList = (
+            "# lns-links/1\n" +
+                "# title Docs\n" +
+                "guide.html $cidGuide ${LnsCrypto.sha256Hex(guideHtml)}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        val rootList = (
+            "# lns-links/1\n" +
+                "# title Alice Site\n" +
+                "index.html $cidIndex ${LnsCrypto.sha256Hex(indexHtml)}\n" +
+                "style.css $cidCss ${LnsCrypto.sha256Hex(cssBytes)}\n" +
+                "docs/ $cidDocs ${LnsCrypto.sha256Hex(docsList)}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+
+        storage.byCid[cidRoot] = rootList
+        storage.byCid[cidIndex] = indexHtml
+        storage.byCid[cidCss] = cssBytes
+        storage.byCid[cidDocs] = docsList
+        storage.byCid[cidGuide] = guideHtml
+
+        putRecord(
+            chain,
+            name = "alice",
+            texts = mapOf(
+                "cid" to "cid://$cidRoot",
+                "cid.sha256" to LnsCrypto.sha256Hex(rootList),
+                "cid.type" to "links",
+            ),
+        )
+
+        val loader = makeLoader(chain, storage = storage)
+        val loaded = loader.open("lns://alice") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.VerificationStatus.VERIFIED, loaded.file.status)
+        assertEquals("/index.html", loaded.file.canonicalPath)
+        assertEquals("text/html", loaded.file.mime)
+        assertArrayEquals(indexHtml, loaded.file.bytes)
+
+        // Same-site subresource CSS is verified
+        val cssRes = loaded.session.loadSubresource("/style.css") as LnsVerifier.FileOutcome.Ready
+        assertEquals("text/css", cssRes.file.mime)
+        assertArrayEquals(cssBytes, cssRes.file.bytes)
+
+        // Nested folder walk
+        val guideLoaded = loader.open("lns://alice/docs/guide.html") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals("/docs/guide.html", guideLoaded.file.canonicalPath)
+        assertArrayEquals(guideHtml, guideLoaded.file.bytes)
+
+        // Missing file -> NotFound
+        val missing = loader.open("lns://alice/nope.html")
+        assertTrue(missing is LnsVerifier.SiteLoadOutcome.NotFound)
+    }
+
+    // ---- Tampered file / root / gateway rewrite MUST be refused ----
+
+    @Test fun refusesTamperedLeafFile() {
+        val chain = FakeChain()
+        val storage = FakeByteSource("Logos Storage")
+        val realHtml = "<h1>Original</h1>".toByteArray(StandardCharsets.UTF_8)
+        val tamperedHtml = "<h1>Tampered!</h1>".toByteArray(StandardCharsets.UTF_8)
+        val cidIndex = "zDvZRwzmIndexTamper01"
+        val cidRoot = "zDvZRwzmRootTamper002"
+
+        val rootList = (
+            "# lns-links/1\n" +
+                "index.html $cidIndex ${LnsCrypto.sha256Hex(realHtml)}\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+
+        storage.byCid[cidRoot] = rootList
+        storage.byCid[cidIndex] = tamperedHtml // tampered!
+
+        putRecord(
+            chain,
+            name = "alice",
+            texts = mapOf("cid" to cidRoot, "cid.sha256" to LnsCrypto.sha256Hex(rootList)),
+        )
+
+        val outcome = makeLoader(chain, storage = storage).open("alice")
+        assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Unverified)
+        assertTrue((outcome as LnsVerifier.SiteLoadOutcome.Unverified).message.contains("SHA-256"))
+    }
+
+    @Test fun refusesTamperedRootFromGatewayByteSource() {
+        val chain = FakeChain()
+        val originalHtml = "<h1>Clean page</h1>".toByteArray(StandardCharsets.UTF_8)
+        val gatewayModifiedHtml = "<div>Banner</div><h1>Clean page</h1>".toByteArray(StandardCharsets.UTF_8)
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        gateway.byPath["alice" to "/"] = gatewayModifiedHtml
+
+        putRecord(
+            chain,
+            name = "alice",
+            texts = mapOf(
+                "cid" to "zDvZRwzmSinglePage001",
+                "cid.sha256" to LnsCrypto.sha256Hex(originalHtml),
+                "cid.type" to "single",
+            ),
+        )
+
+        val outcome = makeLoader(chain, storage = null, gateway = gateway).open("lns://alice")
+        assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Unverified)
+    }
+
+    @Test fun acceptsUnmodifiedSingleFileFromGatewayByteSource() {
+        val chain = FakeChain()
+        val originalHtml = "<!doctype html><h1>Verified via gateway</h1>".toByteArray(StandardCharsets.UTF_8)
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        gateway.byPath["alice" to "/"] = originalHtml
+
+        putRecord(
+            chain,
+            name = "alice",
+            texts = mapOf(
+                "cid" to "zDvZRwzmSinglePage002",
+                "cid.sha256" to LnsCrypto.sha256Hex(originalHtml),
+                "cid.type" to "single",
+            ),
+        )
+
+        val outcome = makeLoader(chain, storage = null, gateway = gateway).open("alice")
+        assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Loaded)
+        assertArrayEquals(originalHtml, (outcome as LnsVerifier.SiteLoadOutcome.Loaded).file.bytes)
+    }
+
+    // ---- Missing cid.sha256, bare cid://, and missing entry SHA-256 MUST refuse without fetching ----
+
+    @Test fun refusesMissingCidSha256WithoutFetching() {
+        val chain = FakeChain()
+        val storage = FakeByteSource("Logos Storage")
+        val gateway = FakeByteSource("Public gateway (byte source)")
+
+        putRecord(chain, name = "alice", texts = mapOf("cid" to "zDvZRwzmNoHashSite001"))
+
+        val outcome = makeLoader(chain, storage = storage, gateway = gateway).open("lns://alice")
+        assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Unverified)
+        assertEquals(0, storage.fetchCalls)
+        assertEquals(0, gateway.fetchCalls)
+    }
+
+    @Test fun refusesBareCidWithoutFetching() {
+        val chain = FakeChain()
+        val storage = FakeByteSource("Logos Storage")
+        val gateway = FakeByteSource("Public gateway (byte source)")
+
+        val outcome = makeLoader(chain, storage = storage, gateway = gateway)
+            .open("cid://zDvZRwzmBareCid000001")
+        assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Unverified)
+        assertEquals(0, chain.calls)
+        assertEquals(0, storage.fetchCalls)
+        assertEquals(0, gateway.fetchCalls)
+    }
+
+    @Test fun refusesLinksEntryMissingSha256WithoutFetchingTarget() {
+        val chain = FakeChain()
+        val storage = FakeByteSource("Logos Storage")
+        val cidIndex = "zDvZRwzmUnpinnedIdx01"
+        val cidRoot = "zDvZRwzmRootNoEntrySha"
+        val rootList = "# lns-links/1\nindex.html $cidIndex\n".toByteArray(StandardCharsets.UTF_8)
+        storage.byCid[cidRoot] = rootList
+        storage.byCid[cidIndex] = "<h1>Should never be fetched</h1>".toByteArray(StandardCharsets.UTF_8)
+
+        putRecord(
+            chain,
+            name = "alice",
+            texts = mapOf("cid" to cidRoot, "cid.sha256" to LnsCrypto.sha256Hex(rootList)),
+        )
+
+        val outcome = makeLoader(chain, storage = storage).open("lns://alice")
+        assertTrue(outcome is LnsVerifier.SiteLoadOutcome.Unverified)
+        assertEquals(1, storage.fetchCalls) // root only; leaf was NEVER fetched
+    }
+
+    // ---- Legacy v1 JSON manifest verification & size enforcement ----
+
+    @Test fun verifiesGoodManifestAndRejectsSizeMismatch() {
+        val chain = FakeChain()
+        val storage = FakeByteSource("Logos Storage")
+        val html = "<h1>Manifest site</h1>".toByteArray(StandardCharsets.UTF_8)
+        val cidHtml = "zDvZRwzmManifestFile1"
+        val cidRoot = "zDvZRwzmManifestRoot1"
+
+        val goodManifest = """
+            {
+              "kind": "lns-site-manifest",
+              "version": 1,
+              "index": "/index.html",
+              "files": {
+                "/index.html": {
+                  "cid": "$cidHtml",
+                  "sha256": "${LnsCrypto.sha256Hex(html)}",
+                  "mime": "text/html",
+                  "size": ${html.size}
+                }
+              }
+            }
+        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+
+        storage.byCid[cidRoot] = goodManifest
+        storage.byCid[cidHtml] = html
+        putRecord(
+            chain,
+            name = "bob",
+            texts = mapOf(
+                "cid" to cidRoot,
+                "cid.sha256" to LnsCrypto.sha256Hex(goodManifest),
+                "cid.type" to "manifest",
+            ),
+        )
+
+        val ok = makeLoader(chain, storage = storage).open("bob") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertArrayEquals(html, ok.file.bytes)
+
+        // Wrong declared size must be refused
+        val badSizeManifest = """
+            {
+              "kind": "lns-site-manifest",
+              "version": 1,
+              "files": {
+                "/index.html": {
+                  "cid": "$cidHtml",
+                  "sha256": "${LnsCrypto.sha256Hex(html)}",
+                  "size": ${html.size + 1}
+                }
+              }
+            }
+        """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+        val cidBadRoot = "zDvZRwzmManifestRoot2"
+        storage.byCid[cidBadRoot] = badSizeManifest
+        putRecord(
+            chain,
+            name = "carol",
+            texts = mapOf("cid" to cidBadRoot, "cid.sha256" to LnsCrypto.sha256Hex(badSizeManifest)),
+        )
+        assertTrue(makeLoader(chain, storage = storage).open("carol") is LnsVerifier.SiteLoadOutcome.Unverified)
+    }
+
+    // ---- Malformed lns-links/1 folder lists ----
+
+    @Test fun rejectsMalformedLinksLists() {
+        fun bad(text: String) {
+            var threw = false
+            try {
+                LnsLinks.parseLinksList(text.toByteArray(StandardCharsets.UTF_8))
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected parseLinksList to reject: $text", threw)
+        }
+
+        val sha = "a".repeat(64)
+        bad("index.html zDvZRwzm12345678 $sha\n") // missing header
+        bad("# lns-links/1\nindex.html zDvZRwzm12345678 $sha\nindex.html/ zDvZRwzm87654321 $sha\n") // duplicate file/dir
+        bad("# lns-links/1\n../evil.html zDvZRwzm12345678 $sha\n") // traversal
+        bad("# lns-links/1\n# index a.html\n# index b.html\n") // two # index directives
+        bad("# lns-links/1\nindex.html short $sha\n") // CID too short
+        bad("# lns-links/1\nindex.html zDvZRwzm12345678 nothex\n") // bad sha256
+        bad("# lns-links/1\nfoo\u202ebar.html zDvZRwzm12345678 $sha\n") // BiDi override
+    }
+
+    // ---- On-chain page and on-chain lns-links/1 ----
+
+    @Test fun loadsOnChainHtmlPageWithOnChainStatus() {
+        val chain = FakeChain()
+        val pageHtml = "<h1>Stored on LEZ</h1>".toByteArray(StandardCharsets.UTF_8)
+        putRecord(chain, name = "onchain", texts = emptyMap())
+        putPage(chain, name = "onchain", contentType = "text/html; charset=utf-8", body = pageHtml)
+
+        val loaded = makeLoader(chain).open("lns://onchain") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.VerificationStatus.ON_CHAIN, loaded.file.status)
+        assertArrayEquals(pageHtml, loaded.file.bytes)
+        assertTrue(makeLoader(chain).open("lns://onchain/other") is LnsVerifier.SiteLoadOutcome.NotFound)
+    }
+
+    // ---- Identical no-site reply for unregistered, no-site, expired, and gateway=off ----
+
+    @Test fun identicalNoSiteMessageForUnregisteredNoSiteExpiredAndGatewayOff() {
+        val chain = FakeChain()
+        val expected = "There's no site at lns://nobody"
+
+        // 1. Unregistered name
+        val rUnreg = makeLoader(chain).open("nobody") as LnsVerifier.SiteLoadOutcome.NoSite
+        assertEquals(expected, rUnreg.message)
+
+        // 2. Registered name with no site and no on-chain page
+        putRecord(chain, name = "nobody", texts = mapOf("display" to "Nobody"))
+        val rNoSite = makeLoader(chain).open("nobody") as LnsVerifier.SiteLoadOutcome.NoSite
+        assertEquals(expected, rNoSite.message)
+
+        // 3. Expired past 30-day grace
+        putRecord(
+            chain,
+            name = "nobody",
+            texts = mapOf("cid" to "zDvZRwzmExpired00001", "cid.sha256" to "a".repeat(64)),
+            expiresMs = nowMs - LnsNameResolver.GRACE_MS - 1_000L,
+        )
+        val rExpired = makeLoader(chain).open("nobody") as LnsVerifier.SiteLoadOutcome.NoSite
+        assertEquals(expected, rExpired.message)
+
+        // 4. gateway=off with no Storage node
+        val html = "<h1>Private</h1>".toByteArray(StandardCharsets.UTF_8)
+        putRecord(
+            chain,
+            name = "nobody",
+            texts = mapOf(
+                "cid" to "zDvZRwzmGwOff0000001",
+                "cid.sha256" to LnsCrypto.sha256Hex(html),
+                "gateway" to "off",
+            ),
+            expiresMs = -1L, // u64::MAX deposit mode
+        )
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        gateway.byPath["nobody" to "/"] = html
+        val rGwOff = makeLoader(chain, storage = null, gateway = gateway).open("nobody") as LnsVerifier.SiteLoadOutcome.NoSite
+        assertEquals(expected, rGwOff.message)
+        assertEquals(0, gateway.fetchCalls)
+    }
+
+    // ---- Verified cache detects and deletes disk corruption ----
+
+    @Test fun verifiedCacheDetectsAndDeletesCorruptedDiskEntry() {
+        val dir = Files.createTempDirectory("lns-cache-test").toFile()
+        try {
+            val cache = LnsVerifier.VerifiedCache(dir)
+            val data = "verified content".toByteArray(StandardCharsets.UTF_8)
+            val sha = LnsCrypto.sha256Hex(data)
+            cache.putVerified(sha, data)
+
+            // Fresh cache instance reading from disk succeeds
+            val reader1 = LnsVerifier.VerifiedCache(dir)
+            assertArrayEquals(data, reader1.getVerified(sha))
+
+            // Corrupt the file on disk
+            val diskFile = java.io.File(dir, "$sha.bin")
+            assertTrue(diskFile.isFile)
+            diskFile.writeBytes("corrupted bytes".toByteArray(StandardCharsets.UTF_8))
+
+            val reader2 = LnsVerifier.VerifiedCache(dir)
+            assertNull(reader2.getVerified(sha))
+            assertFalse(diskFile.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---- Test fixture builders (exact LEZ 0.4 Borsh + AES-GCM wire format) ----
+
+    private fun makeLoader(
+        chain: FakeChain,
+        storage: LnsVerifier.ByteSource? = null,
+        gateway: LnsVerifier.ByteSource? = null,
+    ): LnsVerifier.SiteLoader {
+        val resolver = LnsNameResolver(
+            registry = registry,
+            rpcHost = "lez.example",
+            fetcher = chain,
+            deriveFn = ::fastDerive,
+            clockMs = { nowMs },
+        )
+        return LnsVerifier.SiteLoader(
+            resolver = resolver,
+            storageSourceProvider = { storage },
+            gatewaySourceProvider = { gateway },
+        )
+    }
+
+    private fun putRecord(
+        chain: FakeChain,
+        name: String,
+        texts: Map<String, String>,
+        expiresMs: Long = -1L,
+    ) {
+        val d = fastDerive(name)
+        val profile = encodeProfile(name, texts)
+        val nonce = ByteArray(12) { (it + 1).toByte() }
+        val sealed = LnsCrypto.seal(d.key, profile, "record", nonce)
+        val rec = encodeRecordV7(ByteArray(32) { 7 }, expiresMs, sealed)
+        chain.put(LnsCrypto.recordAddress(registry, d.id), registry, rec)
+    }
+
+    private fun putPage(chain: FakeChain, name: String, contentType: String, body: ByteArray) {
+        val d = fastDerive(name)
+        val out = ByteArrayOutputStream()
+        writeStr(out, contentType)
+        writeVec(out, body)
+        val nonce = ByteArray(12) { (it + 9).toByte() }
+        val sealed = LnsCrypto.seal(d.key, out.toByteArray(), "page", nonce)
+        val outer = ByteArrayOutputStream()
+        outer.write(1)
+        writeVec(outer, sealed)
+        chain.put(LnsCrypto.pageAddress(registry, d.id), registry, outer.toByteArray())
+    }
+
+    private fun encodeProfile(name: String, texts: Map<String, String>): ByteArray {
+        val out = ByteArrayOutputStream()
+        writeStr(out, name)
+        out.write(0) // account = None
+        out.write(0) // npk = None
+        writeU32(out, 0) // vpk = empty
+        writeU32(out, texts.size)
+        for ((k, v) in texts) {
+            writeStr(out, k)
+            writeStr(out, v)
+        }
+        val raw = out.toByteArray()
+        val paddedLen = ((raw.size + 255) / 256) * 256
+        return raw.copyOf(paddedLen)
+    }
+
+    private fun encodeRecordV7(owner: ByteArray, expiresMs: Long, sealed: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(7) // version 7
+        out.write(owner)
+        writeU64(out, expiresMs)
+        writeVec(out, sealed)
+        out.write(0) // claimed = false
+        out.write(0) // deed = None
+        return out.toByteArray()
+    }
+
+    private fun writeU32(out: ByteArrayOutputStream, v: Int) {
+        out.write(v and 0xFF)
+        out.write((v ushr 8) and 0xFF)
+        out.write((v ushr 16) and 0xFF)
+        out.write((v ushr 24) and 0xFF)
+    }
+
+    private fun writeU64(out: ByteArrayOutputStream, v: Long) {
+        for (i in 0 until 8) out.write(((v ushr (i * 8)) and 0xFFL).toInt())
+    }
+
+    private fun writeVec(out: ByteArrayOutputStream, bytes: ByteArray) {
+        writeU32(out, bytes.size)
+        out.write(bytes)
+    }
+
+    private fun writeStr(out: ByteArrayOutputStream, s: String) =
+        writeVec(out, s.toByteArray(StandardCharsets.UTF_8))
+}
