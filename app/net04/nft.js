@@ -371,6 +371,10 @@
       if (g !== gen || r.stale || !(quiet || open() || namesShown()) || $("v-open").hidden) return;
       if (r.status === 401) return lockedNow();
       if (r.ok && window.SIGN04 && window.SIGN04.running()) last = r.data;      // (a press is followed: drawn when it ends)
+      else if (r.ok && quiet && !(open() || namesShown())) {      // (the Wallet's card asked: the list only, nothing drawn)
+        namesKnown = Array.isArray(r.data.names) ? r.data.names.map(n => n.name) : null;
+        if (typeof nameNudge === "function" && window.SIGN04) nameNudge(window.SIGN04.view());
+      }
       else if (r.ok) render(r.data);
       else { $("n4-col-state").hidden = false; $("n4-col-state").textContent = r.data.error || "Can't read LEZ 0.4 now."; }
     } finally { busy = false; }
