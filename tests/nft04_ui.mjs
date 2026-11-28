@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { noGreenOrBlue } from "./hue_check.mjs";
+import { aaContrast } from "./contrast_check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -88,13 +89,18 @@ await waitFor("the bar has NFTs, a 44 px target", `!!document.getElementById("na
 check("the Wallet has no Collectibles row any more", !(await js(`!!document.getElementById("n4-open-col")`)));
 await click("#nav-nft");
 await waitFor("NFTs open, the Wallet goes", `document.getElementById("page-nft").offsetParent !== null && document.getElementById("page-main").hidden`);
-check("its title and network line", (await text("#h-col")) === "NFTs" && (await text("#n4-col-runs")) === "On LEZ 0.4");
+// (Jef 2026-11-28: tiles by collection on the screen; the words, receiving and the programs under "More")
+check("the screen: the title, the tiles, 'More' closed", (await text("#h-col")) === "NFTs" && !!(await js(`document.getElementById("n4-grid")`)) && !(await js(`document.getElementById("n4-more").open`)));
+await js(`document.getElementById("n4-more").open = true; true`);
+check("its network line, under More", (await text("#n4-col-runs")) === "On LEZ 0.4");
 const colWords = await text("#n4-col");
 check("the desktop's words: one NFT per account per program", colWords.includes("NFTs of the NFT programs listed below. Under each program an account holds one NFT, and takes NFTs of one collection only; a second NFT needs another account."));
 check("it says what it does here (public) and that it loads no image", /Receiving and sending NFTs here are public/.test(colWords) && /Images are never loaded\./.test(colWords));
 await waitFor("no program yet: the desktop's line", `document.getElementById("n4-progs").innerText.includes("None yet. Every deployment of the NFT program is a different program: add the one your collections live under, by its program ID.")`);
 await waitFor("no NFT under no program", `document.getElementById("n4-colls").innerText.includes("Your accounts hold no NFT under the listed programs.")`);
-await waitFor("no LNS name on this phone yet: says how to get one", `/No LNS name to look for yet\\./.test(document.getElementById("n4-names").innerText)`);
+await waitFor("no LNS name on this phone yet: says how to get one (Settings > Names)", `/No LNS name to look for yet\\./.test(document.getElementById("n4-names").textContent)
+  && document.getElementById("n4-names").closest("#s-lns") !== null`);
+await waitFor("no NFT yet: the tiles say so plainly", `/^No NFTs/.test(document.getElementById("n4-grid").innerText.trim())`);
 check("Add, Show and the fields are 44 px", await tall("#n4-col button, #n4-col input"));
 check("nothing goes past the 360 px screen", await fits());
 await shot("collectibles-empty");
@@ -109,23 +115,46 @@ check("the press shows at once: 'Checking…', and the button can't be pressed t
 await waitFor("then: added, said plainly", `/^Added ErycMY…DNmu\\./.test(document.getElementById("n4-prog-m").textContent) && document.getElementById("n4-prog-add").textContent === "Add"`);
 await waitFor("the program is listed with its name, Copy and Remove", `(() => { const t = document.getElementById("n4-progs").innerText; return t.includes("Test chain NFTs · ErycMY…DNmu") && /Its source isn't checked on this phone\\./.test(t) && /Remove/.test(t); })()`);
 await waitFor("Collections: Harbour at dawn, held by 2 of your accounts", `document.getElementById("n4-colls").innerText.includes("Harbour at dawn · held by 2 of your accounts")`, 20000);
-await waitFor("by account: this phone's master, then the watched account's copy", `(() => { const t = document.getElementById("n4-groups").innerText;
-  return /Public 9xQeWv…VFin · this phone/.test(t) && /Master · can print 1 more copy/.test(t) && /Public CCVd76…pKnk · watched, view-only/.test(t) && /\\bCopy\\b/.test(t)
-    && t.includes("https://img.example.com/harbour.png") && /Creators\\s*ada/.test(t) && /Supply\\s*3/.test(t) && /Program\\s*Test chain NFTs/.test(t); })()`, 20000);
-check("Send under this phone's NFT only (not the watched account's); no Burn or Print", (await js(`(() => { const g = [...document.querySelectorAll("#n4-groups .n4-nft")]; return g.length === 2 && g.filter(c => [...c.querySelectorAll("button")].some(b => b.textContent === "Send")).length === 1; })()`))
-  && !(await js(`[...document.querySelectorAll("#n4-col button")].some(b => b.offsetParent !== null && /^(Burn|Print)/.test(b.textContent))`)));
-check("every button 44 px, nothing past the screen", (await tall("#n4-col button, #n4-col input")) && (await fits()));
-await js(`document.getElementById("n4-groups").scrollIntoView(); true`);
+await waitFor("tiles by collection: 'Harbour at dawn', 2 NFTs, this phone's master and the watched copy", `(() => { const g = document.getElementById("n4-grid");
+  const h = [...g.querySelectorAll(".n4-ch")].map(x => x.innerText.replace(/\\s+/g, " ").trim()), t = [...g.querySelectorAll(".n4-tile")].map(x => x.innerText.replace(/\\s+/g, " ").trim());
+  return h.includes("Harbour at dawn 2 NFTs") && t.includes("HA Harbour at dawn Master · this phone") && t.includes("HA Harbour at dawn Copy · watched"); })()`, 20000);
+check("no IDs, no metadata on the tiles", !/(9xQeWv|CCVd76|img\\.example|Creators|Supply|Program)/.test(await text("#n4-grid")));
+check("each tile is labelled for TalkBack", await js(`[...document.querySelectorAll("#n4-grid .n4-tile")].every(b => /\\. Show details$/.test(b.getAttribute("aria-label")))`));
+check("tiles 44 px or more, nothing past the screen", (await tall("#n4-grid .n4-tile")) && (await fits()));
 await shot("collectibles-nfts");
+for (const sch of ["light", "dark"]) {          // the tiles, AA in both themes (Jef 2026-11-28)
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: sch }] });
+  await aaContrast(js, check, "NFT tiles, " + sch);
+}
+await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: process.env.DARK ? "dark" : "light" }] });
+const tileOf = (sub) => js(`(() => { const b = [...document.querySelectorAll("#n4-grid .n4-tile")].find(x => x.innerText.includes(${JSON.stringify(sub)})); b.click(); return true; })()`);
+await tileOf("Master · this phone");
+await waitFor("a tap opens its details: the account, the master, the collection's fields, Send", `(() => { const d = document.getElementById("n4-detail"); if (d.hidden || !document.getElementById("n4-grid").hidden) return false; const t = d.innerText;
+  return /Public 9xQeWv…VFin · this phone/.test(t) && /Master · can print 1 more copy/.test(t) && t.includes("https://img.example.com/harbour.png") && /Creators\\s*ada/.test(t) && /Supply\\s*3/.test(t)
+    && /Program\\s*Test chain NFTs/.test(t) && [...d.querySelectorAll("button")].some(b => b.textContent === "Send"); })()`);
+check("the details: no Burn or Print; 44 px; fits", !(await js(`[...document.querySelectorAll("#n4-detail button")].some(b => /^(Burn|Print)/.test(b.textContent))`)) && (await tall("#n4-detail button")) && (await fits()));
+await shot("collectibles-detail");
+await click("#n4-back");
+await waitFor("'‹ All NFTs' goes back to the tiles", `!document.getElementById("n4-grid").hidden && document.getElementById("n4-detail").hidden`);
+await tileOf("Copy · watched");
+await waitFor("the watched account's copy: view-only, no Send", `(() => { const d = document.getElementById("n4-detail"); return !d.hidden && /watched, view-only/.test(d.innerText) && /\\bCopy\\b/.test(d.innerText) && ![...d.querySelectorAll("button")].some(b => b.textContent === "Send"); })()`);
+await click("#n4-back");
 
-// ---- an LNS name's card, drawn on the phone ----
+// ---- an LNS name's card, drawn on the phone (the name added in Settings > Names; its card a tile on NFTs) ----
+await js(`openSettings("s-lns"); true`);
+await waitFor("Settings > Names: names you hold", `!document.getElementById("page-settings").hidden && document.getElementById("n4-names-box").offsetParent !== null && document.getElementById("h-settings").textContent === "Names"`);
 await val("#n4-name", "Alice");
 const pressed2 = await js(`(() => { document.getElementById("n4-name-add").click(); return document.getElementById("n4-name-add").textContent; })()`);
 check("Show: 'Checking…' at once", pressed2 === "Checking…");
 await waitFor("then: looking for it, said plainly", `document.getElementById("n4-name-m").textContent === "Looking for alice's NFT. It shows in a moment."`);
 await waitFor("the card is drawn once the bundled fonts are in", `(() => { const c = document.querySelector("#n4-names canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
+await js(`closeSettings(); true`); await click("#nav-nft");
+await waitFor("on NFTs: an 'LNS names' collection with alice's card as its tile", `(() => { const b = document.querySelector('#n4-grid [data-key="name:alice"]'); return !!b && b.getAttribute("aria-label") === "alice, LNS name card. Show details"
+  && !!b.querySelector("canvas[data-drawn]") && [...document.querySelectorAll("#n4-grid .n4-ch")].some(h => /LNS names\\s*1 NFT/.test(h.innerText)); })()`, 20000);
+await js(`document.querySelector('#n4-grid [data-key="name:alice"]').click(); true`);
+await waitFor("its details: the card, big", `(() => { const c = document.querySelector("#n4-groups canvas"); return !document.getElementById("n4-detail").hidden && !!c && !!c.dataset.drawn; })()`, 20000);
 check("the bundled fonts loaded from the app (Gloock, Fira Code), none from the web", await js(`document.fonts.check('60px "Gloock"') && document.fonts.check('14px "NW Fira Code"') && performance.getEntriesByType("resource").every(r => r.name.startsWith(location.origin))`));
-const geo = await js(`(() => { const c = document.querySelector("#n4-names canvas"), r = c.getBoundingClientRect(), g = c.getContext("2d"), dpr = c.width / r.width;
+const geo = await js(`(() => { const c = document.querySelector("#n4-groups canvas"), r = c.getBoundingClientRect(), g = c.getContext("2d"), dpr = c.width / r.width;
   const px = (x, y) => Array.from(g.getImageData(Math.round(x * dpr), Math.round(y * dpr), 1, 1).data.slice(0, 3));
   const s = r.width / 480; return { w: r.width, h: r.height, cw: c.width, dpr, label: c.getAttribute("aria-label"), right: r.right,
     green: px(r.width * 0.5, r.width * 0.62), rule: px(r.width * 0.5, r.width - 97 * s), box: c.parentElement.clientWidth,
@@ -138,9 +167,9 @@ check("a yellow λ top right", geo.lam, geo);
 check("it is labelled for a screen reader with the name", geo.label === "LNS name card: alice");
 const size = await js(`(() => { const C = NFT04CORE; return [C.cardSize(3, 294).px, C.cardSize(12, 294).px, C.cardSize(13, 294).px, C.cardSize(32, 294).px]; })()`);
 check("the size rule on this card: 36.75 px up to 12 characters, 22.05 px from 13 (60 and 36 at 480 px, scaled)", Math.abs(size[0] - 36.75) < 1e-9 && Math.abs(size[1] - 36.75) < 1e-9 && Math.abs(size[2] - 22.05) < 1e-9 && Math.abs(size[3] - 22.05) < 1e-9, size);
-check("its holder and NFT under the card, with Copy", /Holder\s*Public 9xQeWv…VFin/.test(await text("#n4-names")) && /NFT ID/.test(await text("#n4-names")) && /held for it by the LNS registry/.test(await text("#n4-names")));
+check("its holder and NFT under the card, with Copy", /Holder\s*Public 9xQeWv…VFin/.test(await text("#n4-groups")) && /NFT ID/.test(await text("#n4-groups")) && /held for it by the LNS registry/.test(await text("#n4-groups")));
 check("every button 44 px, nothing past the screen", (await tall("#n4-col button, #n4-col input")) && (await fits()));
-await js(`document.querySelector("#n4-names canvas").scrollIntoView({ block: "center" }); true`);
+await js(`document.querySelector("#n4-groups canvas").scrollIntoView({ block: "center" }); true`);
 await shot("collectibles-card");
 // the same card at the design's own size (480 px, 2x), to set beside the approved render
 await js(`(() => { const c = document.createElement("canvas"); c.id = "ref-card"; c.width = 960; c.height = 960; c.style.cssText = "position:fixed;left:0;top:0;width:480px;height:480px;z-index:99";
@@ -158,11 +187,15 @@ check("a 32-character name: 36 px, on two lines, nothing dropped", long.px === 3
 await refShot("nft04-card-long-480.png");
 await js(`document.getElementById("ref-card").remove(); true`);
 
-// ---- a name that isn't registered: its line, no card ----
+// ---- a name that isn't registered: its line, no card (Settings > Names) ----
+await click("#n4-back");
+await js(`openSettings("s-lns"); true`);
+await waitFor("Settings > Names again", `document.getElementById("n4-names-box").offsetParent !== null`);
 await val("#n4-name", "nobody"); await click("#n4-name-add");
 await waitFor("a name not registered on this network: said, no card", `(() => { const b = document.querySelector('#n4-names [data-name="nobody"]'); return !!b && /Not registered on this network\\./.test(b.innerText) && !b.querySelector("canvas"); })()`, 45000);   // (the page reads every 30 s)
 await js(`[...document.querySelectorAll('#n4-names [data-name="nobody"] button')].find(b => b.textContent === "Stop showing").click(); true`);
 await waitFor("Stop showing takes it off", `!document.querySelector('#n4-names [data-name="nobody"]')`);
+await js(`closeSettings(); true`);
 
 // ---- the Wallet again, and the network: entered by RPC URL and chain id ----
 await click("#nav-wallet");
@@ -187,7 +220,7 @@ await js(`closeSettings(); true`);
 
 // ---- a lock: no card, name, NFT or typed text stays; after the unlock LEZ 0.4 and nothing drawn until asked ----
 await click("#nav-nft");
-await waitFor("the card again", `(() => { const c = document.querySelector("#n4-names canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
+await waitFor("the card again", `(() => { const c = document.querySelector("#n4-grid canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
 await val("#n4-prog", "typed, not sent");
 await js(`lockedNow(); true`);
 await waitFor("locked: the page loaded again, into the lock screen", `!document.getElementById("v-locked").hidden && !document.documentElement.classList.contains("relock")`);
@@ -198,7 +231,7 @@ await js(`sessionStorage.setItem("session", ${JSON.stringify(session)}); true`);
 await waitFor("a new page with the session: the Wallet first, NFTs not drawn until asked", `!document.getElementById("v-open").hidden && !document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden && !document.querySelector("#page-nft canvas")`);
 // ---- the lock's own wipe, before its reload (held back here so the page that is locking can be looked at) ----
 await click("#nav-nft");
-await waitFor("the card again", `(() => { const c = document.querySelector("#n4-names canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
+await waitFor("the card again", `(() => { const c = document.querySelector("#n4-grid canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
 const wiped = await js(`(async () => { relockPage = () => {}; lockedNow(); await new Promise(ok => setTimeout(ok, 300));
   const cs = [...document.querySelectorAll("canvas")];
   const clear = c => !c.width || !c.height || c.getContext("2d").getImageData(0, 0, c.width, c.height).data.every((v, i) => i % 4 !== 3 || v === 0);

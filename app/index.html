@@ -158,6 +158,10 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0 6px}
 .hdr{display:flex;align-items:center;gap:2px;margin-right:-6px}
 .gear{min-height:44px;width:44px;padding:0;display:inline-flex;align-items:center;justify-content:center;color:var(--ink);border:0}
 button.notice{display:block;width:100%;text-align:left;margin-top:12px;min-height:44px;padding:8px 12px;font-size:14px;font-weight:500;color:var(--warn);border-color:var(--warn)}
+/* the "add a name" nudge (Jef 2026-11-28): a quiet one-line card, dismissible; a dot on the gear while it stands */
+.nudge{display:flex;gap:8px;align-items:stretch;margin-top:12px}.nudge[hidden]{display:none}.nudge button.notice{margin-top:0;flex:1 1 auto;color:var(--ink);border-color:var(--line)}
+.nudge .x{flex:none;min-width:44px;min-height:44px;padding:0 10px}
+#b-gear{position:relative}#b-gear.dot::after{content:"";position:absolute;top:7px;right:7px;width:9px;height:9px;border-radius:50%;background:var(--accent);border:2px solid var(--bg)}
 button.notice::after{content:" \203A";font-weight:700}
 .panel{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
 .pop{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
@@ -250,6 +254,7 @@ html.relock body{visibility:hidden}
     <div id="v-open" hidden>
       <button type="button" class="notice" id="n-bk" hidden>No backup yet. If this device is wiped, the coins are lost.</button>
       <button type="button" class="notice" id="n-upd" hidden></button>
+      <div class="nudge" id="n-name" hidden><button type="button" class="notice" id="n-name-go">Add a name so people can pay you by name ›</button><button type="button" class="x" id="n-name-x" aria-label="Dismiss the reminder to add a name" title="Dismiss">✕</button></div>
       <div class="tok-head"><span id="bal-label">Tokens</span><button type="button" id="b-eye" class="eye" aria-pressed="false"></button></div>
       <div class="toks" id="tokens" role="radiogroup" aria-label="Tokens">
         <button type="button" class="tok" id="tok-logos" role="radio" aria-checked="true">
@@ -823,8 +828,9 @@ const GI = d => '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="tr
 const ST_GROUPS = [
   { id: "msg", label: "Messages", sections: ["s-msg"], state: () => typeof window.msgSettingsState === "function" ? window.msgSettingsState() : "",
     icon: GI('<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17A2.5 2.5 0 0 1 4 14.5z"/>') },
-  // Your name: Android app only, filled by /net04/name04.js (the row shows only once that file has put s-lns in the page)
-  { id: "name", label: "Your name", sections: ["s-lns"], state: () => window.LNS ? window.LNS.state() : "",
+  // Names: Android app only, filled by /net04/name04.js (the row shows only once that file has put s-lns in the page):
+  // registering this phone's name, and the names you hold (moved from the NFTs screen, Jef 2026-11-28)
+  { id: "name", label: "Names", sections: ["s-lns"], state: () => window.LNS ? window.LNS.state() : "",
     icon: GI('<circle cx="12" cy="12" r="3.6"/><path d="M15.6 12v1.4a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.4 7"/>') },
   { id: "node", label: "Node", sections: ["s-nodec"], state: nodeState1,
     icon: GI('<path d="M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z"/><path d="M4.5 7.7L12 12l7.5-4.3M12 12v8.5"/>') },
@@ -921,6 +927,7 @@ function stShow(level) {
   $("s-home").hidden = !!g;
   $("h-settings").textContent = g ? g.label : "Settings";
   for (const x of ST_GROUPS) stBox(x).hidden = x !== g;
+  if (stLevel === "name" && window.NFT04 && window.NFT04.names) window.NFT04.names();   // Names you hold: read now
   stRows();
 }
 // the state lines follow the app while the home list shows
@@ -966,6 +973,22 @@ function closeSettings() { $("page-settings").hidden = true; $("page-main").hidd
 $("b-gear").addEventListener("click", () => $("page-settings").hidden ? openSettings() : closeSettings());
 $("b-settings-back").addEventListener("click", () => settingsBack());   // (closeSettings is late-bound: Messages wraps it)
 $("n-bk").addEventListener("click", () => openSettings("s-bk", "bk-pw1"));
+// "Add a name so people can pay you by name": while this phone's LEZ 0.4 account has no LNS name (sign04.js calls this
+// with each read of it), a one-line card on the Wallet and a dot on the gear; the card opens Settings > Names; ✕ puts
+// both away on this device (Jef 2026-11-28)
+let nameNudgeOff = false;
+try { nameNudgeOff = localStorage.getItem("name-nudge-off") === "1"; } catch (e) {}
+function nameNudge(v) {
+  const on = !nameNudgeOff && !!(v && v.ready && !v.name && !v.registering && !(v.job && v.job.state === "running" && v.job.kind === "register"));
+  $("n-name").hidden = !on;
+  $("b-gear").classList.toggle("dot", on);
+  $("b-gear").setAttribute("aria-label", on ? "Settings: a name to add" : "Settings");
+}
+$("n-name-go").addEventListener("click", () => openSettings("s-lns", "lns-in"));
+$("n-name-x").addEventListener("click", () => {
+  nameNudgeOff = true; try { localStorage.setItem("name-nudge-off", "1"); } catch (e) {}
+  nameNudge(null); $("n-name-x").blur();
+});
 $("n-upd").addEventListener("click", () => openSettings("s-upd", $("b-upd-fp").hidden ? "upd-pin" : "b-upd-fp"));
 // PIN-confirmed buttons stay off until the field holds something that can be a PIN
 const pinOk = v => /^\d{6,12}$/.test(v);

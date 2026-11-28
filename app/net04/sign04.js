@@ -164,6 +164,7 @@
 
   function render(v) {
     last = v;
+    if (typeof nameNudge === "function") nameNudge(v);         // (index.html: "Add a name…" on the Wallet)
     box.hidden = !v || !v.available || window.NET04.net() !== "04";
     const about = $("n4-about");
     if (about) about.textContent = !v || !v.available ? "Read-only here. Balances are read from the network, which is reset now and then."

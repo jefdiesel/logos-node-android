@@ -409,7 +409,7 @@ check("Messages has its own top: no node header, no status pill", await js(`docu
 check("no name linked yet: no name card on Messages home", !(await text("#mg-home")).includes("People reach you"));
 
 // ---- Settings: a home list of groups in a fixed order, each opening its own page; Back goes up one level ----
-const GROUPS = [["msg", "Messages"], ["name", "Your name"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["upd", "Updates"], ["bk", "Backup & restore"], ["look", "Appearance"], ["about", "About"]];
+const GROUPS = [["msg", "Messages"], ["name", "Names"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["upd", "Updates"], ["bk", "Backup & restore"], ["look", "Appearance"], ["about", "About"]];
 const ANDROID_ONLY = new Set(["name", "net"]); // only inside the Android app (Your name with the LNS signer; checked with erin's app below)
 const LINUX_GROUPS = GROUPS.filter(g => !ANDROID_ONLY.has(g[0]));
 // Everything Settings had in 0.9.7, by id, and the group page it now lives on. `show`: on screen whenever that page is
@@ -1088,7 +1088,7 @@ for (let i = 0; i < 50 && JSON.stringify(await rowsNow()) !== wantRows; i++) awa
 check("in the Android app with the signer, the list has Your name first after Messages: " + GROUPS.map(g => g[1]).join(", "),
   JSON.stringify(await rowsNow()) === wantRows && await js(`(() => { const r = [...document.querySelectorAll("#s-groups .grow")]; return r.indexOf(document.getElementById("go-name")) === r.indexOf(document.getElementById("go-msg")) + 1; })()`), await rowsNow());
 await waitFor("the Your name row says where it stands", `document.querySelector("#go-name small").textContent === "No name yet"`);
-await groupPage("name", "Your name");
+await groupPage("name", "Names");
 check("Your name's ids are all on its page", [...seenIds].filter(x => INVENTORY.name.all.includes(x)).length === INVENTORY.name.all.length);
 await click("#b-settings-back"); await stWait("out of Settings", "closed");
 // the bar in the Android app: Wallet | NFTs | Messages, three line-style icons of one size and stroke

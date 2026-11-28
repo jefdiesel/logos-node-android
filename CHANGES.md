@@ -1,5 +1,20 @@
 # Changes
 
+## Android 0.5.36 (versionCode 47), web app 0.9.36
+
+- **Token rows** (Jef): the icon on the left, the name above, the balance big and wide under it, with no unit after
+  the number and no network line. TalkBack reads each row as, say, "LEZ, balance 1,000,000".
+- **NFTs by collection:**
+  - Each collection has a header with its name and count, then a grid of tiles. An LNS name's tile is its card, drawn
+    on the phone; any other NFT is a plain tile with its name.
+  - Tapping a tile opens its details (the text, Send, Claim); "‹ All NFTs" goes back.
+  - Receiving, the collections list and the NFT programs are under "More".
+  - Nothing is fetched from outside.
+- **Names in Settings:** Settings > Names holds this phone's name and the names you hold. While there is no name, a
+  dismissible card on the Wallet says "Add a name so people can pay you by name" and the gear shows a dot.
+- **Backup password:** the rule shows up front, with a live count. The repeat says at once if it doesn't match. Save
+  stays off until everything is right.
+
 ## Android 0.5.35 (versionCode 46), web app 0.9.35
 
 - **The node starts by itself again** (`AutoStart.kt`, `android/README.md` "Starting by itself"): after an app update,

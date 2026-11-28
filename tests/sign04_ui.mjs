@@ -245,12 +245,25 @@ check("one Copy for both", (await js(`[...document.querySelectorAll("#s4-recv bu
 check("Copy, 44 px, fits", (await tall("#s4-recv button")) && (await fits()));
 await shot("receive", "#s4-recv");
 
+// ---- no name yet: a one-line card on the Wallet and a dot on the gear, to Settings > Names; ✕ puts both away ----
+await waitFor("no LNS name yet: 'Add a name so people can pay you by name' on the Wallet, a dot on the gear", `document.getElementById("n-name").offsetParent !== null
+  && document.getElementById("n-name-go").textContent === "Add a name so people can pay you by name ›" && document.getElementById("b-gear").classList.contains("dot")
+  && document.getElementById("b-gear").getAttribute("aria-label") === "Settings: a name to add"`);
+check("the card and its ✕: 44 px, ✕ labelled for TalkBack", (await tall("#n-name button")) && (await js(`document.getElementById("n-name-x").getAttribute("aria-label")`)) === "Dismiss the reminder to add a name");
+await click("#n-name-go");
+await waitFor("it opens Settings > Names", `!document.getElementById("page-settings").hidden && document.getElementById("h-settings").textContent === "Names" && document.getElementById("s-lns").offsetParent !== null`);
+await js(`closeSettings(); true`);
+await click("#n-name-x");
+check("✕: the card and the dot go", (await js(`document.getElementById("n-name").hidden && !document.getElementById("b-gear").classList.contains("dot") && document.getElementById("b-gear").getAttribute("aria-label") === "Settings"`)));
+check("…and stay away on this device", (await js(`localStorage.getItem("name-nudge-off")`)) === "1");
+await js(`localStorage.removeItem("name-nudge-off"); nameNudgeOff = false; true`);
+
 // ---- Your name: a name for this phone's own account, the name only ----
 await js(`openSettings("s-lns"); true`);
 await waitFor("Settings > Your name: the phone's account, the name box, what it takes", `document.getElementById("n4n-none").offsetParent !== null
   && document.getElementById("n4n-acct").textContent === "Public/" + ${JSON.stringify(MAIN)} && /About 20 minutes/.test(document.getElementById("n4n-what").innerText)
   && /deposit of 1,000,000 test LEZ/.test(document.getElementById("n4n-what").innerText)`, 15000);
-check("no public key asked: one box, the name", (await js(`[...document.querySelectorAll("#s-lns input")].map(i => i.id).join()`)) === "lns-in");
+check("no public key asked: one box, the name", (await js(`[...document.querySelectorAll("#n4n-none input")].map(i => i.id).join()`)) === "lns-in");
 check("the 61 MB list's line is left out once the list is on the phone (the stand-in's is)", await js(`document.getElementById("n4n-list").hidden`));
 check("Your name: 44 px, fits", (await tall("#s-lns button:not([hidden]), #s-lns input")) && (await js(`document.documentElement.scrollWidth <= innerWidth`)));
 await shot("your-name", "#s-lns");
@@ -277,6 +290,9 @@ await post("/api/wallet/net04/nft", { add_name: "abcd" }, session);
 await post("/api/wallet/net04/nft", { add_program: PROGRAM, label: "Test chain NFTs" }, session);
 await click("#nav-nft");
 await waitFor("NFTs say what they can do here now", `/Receiving and sending NFTs here are public/.test(document.getElementById("n4-col-mode").textContent)`, 45000);
+// the names the wallet holds are in Settings > Names now (Jef 2026-11-28); their cards are tiles on NFTs
+await js(`openSettings("s-lns"); true`);
+await waitFor("Settings > Names: the names you hold", `document.getElementById("n4-names-box").offsetParent !== null`);
 await waitFor("a name the wallet holds with no NFT: Claim NFT (free), and who pays the fee", `(() => { const b = document.querySelector('#n4-names [data-name="slowclaim"]');
   return !!b && /No NFT claimed for this name yet\\./.test(b.innerText) && /Held by your account Public .{6}….{4}, which pays the network fee\\. The NFT itself is free\\./.test(b.innerText)
     && [...b.querySelectorAll("button")].some(x => x.textContent === "Claim NFT (free)"); })()`, 45000);   // (the page reads Collectibles every 30 s)
@@ -290,9 +306,13 @@ await shot("claiming", '#n4-names [data-name="slowclaim"]');
 await waitFor("then: claimed, and the card is drawn", `(() => { const b = document.querySelector('#n4-names [data-name="slowclaim"]'); return !!b && !!b.querySelector("canvas[data-drawn]") && /Its NFT, held for it by the LNS registry/.test(b.innerText); })()`, 45000);
 check("the card is labelled with the name", (await js(`document.querySelector('#n4-names [data-name="slowclaim"] canvas').getAttribute("aria-label")`)) === "LNS name card: slowclaim");
 await shot("claimed-card", '#n4-names [data-name="slowclaim"] canvas');
+await js(`closeSettings(); true`); await click("#nav-nft");
+await waitFor("on NFTs: slowclaim's card is a tile", `!!document.querySelector('#n4-grid [data-key="name:slowclaim"] canvas[data-drawn]')`, 20000);
 
 // ---- an NFT the phone holds: Send; Receive ----
-await waitFor("the phone's NFT, with Send", `(() => { const t = document.getElementById("n4-groups"); return /this phone/.test(t.innerText) && [...t.querySelectorAll("button")].some(b => b.textContent === "Send"); })()`, 45000);
+await waitFor("the phone's NFT: a tile", `[...document.querySelectorAll("#n4-grid .n4-tile")].some(b => /this phone/.test(b.innerText))`, 45000);
+await js(`[...document.querySelectorAll("#n4-grid .n4-tile")].find(b => /this phone/.test(b.innerText)).click(); true`);
+await waitFor("the phone's NFT, with Send", `(() => { const t = document.getElementById("n4-groups"); return !document.getElementById("n4-detail").hidden && /this phone/.test(t.innerText) && [...t.querySelectorAll("button")].some(b => b.textContent === "Send"); })()`, 15000);
 await js(`[...document.querySelectorAll("#n4-groups button")].find(b => b.textContent === "Send").click(); true`);
 await waitFor("the send sheet: To and Send NFT", `[...document.querySelectorAll("#n4-groups button")].some(b => b.textContent === "Send NFT" && b.offsetParent !== null)`);
 await js(`(() => { const i = [...document.querySelectorAll("#n4-groups input")].find(x => x.offsetParent !== null); i.value = "Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB"; return true; })()`);
@@ -303,6 +323,7 @@ check("Send NFT: 'Sending…' at once", p5 === "Sending…|true", p5);
 await waitFor("then: sent, in a block, said above the list", `document.getElementById("n4-send-m").textContent === "Sent to Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB. It is in a block."`, 20000);
 await waitFor("the NFT has left this phone's account", `!/this phone/.test(document.getElementById("n4-groups").innerText)`, 40000);
 await shot("nft-sent", "#n4-send-m");
+await js(`document.getElementById("n4-more").open = true; true`);                    // (Receive is under More)
 await waitFor("Receive an NFT: offered for the listed program", `document.getElementById("n4-recv-open").offsetParent !== null`);
 await click("#n4-recv-open");
 await val("#n4-recv-def", ART);

@@ -42,6 +42,8 @@
     return [{ label: "Supply", value: field(collection.printable_supply) }, { label: "Standard", value: field(collection.standard) },
       { label: "URI", value: field(collection.uri) }, { label: "Creators", value: field(collection.creators) }];
   };
+  /// A tile's stand-in picture: the first two letters or digits of the name, in capitals.
+  CORE.initials = name => (String(name || "").match(/[\p{L}\p{N}]/gu) || ["?"]).slice(0, 2).join("").toUpperCase();
   CORE.linkOf = (program, definition) => "nft:" + program + "/" + definition;
   CORE.programOk = text => ID.test(String(text || "").trim().replace(/^Public\//, ""));
   /// "X · held by 2 of your accounts"
@@ -121,22 +123,42 @@
 .n4-grp{margin:14px 0 4px;font-size:14px;font-weight:620;color:var(--dim)}.n4-card{display:block;width:100%;max-width:480px;aspect-ratio:1;margin:8px 0 6px;border-radius:5.8%}
 .n4-prog{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;padding:8px 0;border-top:1px solid var(--line)}.n4-prog .t{flex:1 1 12em;min-width:0;overflow-wrap:anywhere}
 .n4-prog small{display:block;color:var(--dim);font-size:13px}.n4-prog button{min-height:44px;padding:4px 12px;font-size:14px;font-weight:550}
-.n4-add{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.n4-add input{flex:1 1 12em;min-width:0}.n4-add button{flex:none;min-width:72px}`;
+.n4-add{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.n4-add input{flex:1 1 12em;min-width:0}.n4-add button{flex:none;min-width:72px}
+.n4-ch{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:18px 0 8px}.n4-ch h3{margin:0;font-size:17px}.n4-ch span{color:var(--dim);font-size:14px}
+.n4-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.n4-tile{display:flex;flex-direction:column;align-items:stretch;gap:6px;min-height:44px;margin:0;padding:8px;border:1px solid var(--line);border-radius:14px;background:var(--field);color:var(--ink);text-align:left;font-weight:400}
+.n4-tile .img{display:block;width:100%;aspect-ratio:1;border-radius:9px;overflow:hidden;background:var(--card);border:1px solid var(--line);display:flex;align-items:center;justify-content:center}
+.n4-tile .img canvas{width:100%;height:100%;margin:0;border-radius:9px}
+.n4-tile .ph{font-size:30px;font-weight:700;letter-spacing:.02em;color:var(--dim)}
+.n4-tile .nm{font-size:15px;font-weight:620;line-height:1.25;overflow-wrap:anywhere}.n4-tile .sub{font-size:13px;color:var(--dim);line-height:1.25}
+#n4-back{margin:4px 0 6px}#n4-more{margin-top:22px}#n4-more summary{min-height:44px;display:flex;align-items:center;font-weight:600}`;
   document.head.append(fonts);
+  // The screen (Jef 2026-11-28, "a display by collection, not this wall of text"): the NFTs as tiles, by collection
+  // (its name and how many), each tile the NFT's picture when it has one drawn here (an LNS name's card), else a plain
+  // tile with its name; a tap opens its details (#n4-detail, the text and the actions). Receiving, the accounts ready
+  // for a collection and the NFT programs are under "More" below. Your LNS names (show one, claim its NFT) moved to
+  // Settings > Names (when the signer is here; else they stay under More). No picture is ever fetched from outside.
   view.insertAdjacentHTML("beforeend", `<section class="card" id="n4-col" aria-labelledby="h-col">
     <h2 id="h-col" style="margin:0">NFTs</h2>
+    <p class="msg warn" id="n4-col-state" role="status" hidden></p>
+    <p class="msg" id="n4-send-m" role="status"></p>
+    <div id="n4-grid"></div>
+    <div id="n4-detail" hidden>
+      <button type="button" class="small" id="n4-back">‹ All NFTs</button>
+      <div id="n4-groups"></div>
+    </div>
+    <details id="n4-more"><summary>More: receiving, collections, NFT programs</summary>
     <p class="runs" id="n4-col-runs">On <b>LEZ 0.4</b></p>
     <p class="note">NFTs of the NFT programs listed below. Under each program an account holds one NFT, and takes NFTs of one collection only; a second NFT needs another account.</p>
     <p class="note" id="n4-col-mode">View-only on this phone: receiving, sending, printing and burning NFTs aren't here yet. Images are never loaded.</p>
-    <p class="msg warn" id="n4-col-state" role="status" hidden></p>
-    <h3>Your LNS names</h3>
+    <div id="n4-names-box">
+    <h3 id="h-n4-names">Your LNS names</h3>
     <div id="n4-names"></div>
     <div class="n4-add"><input id="n4-name" type="text" placeholder="an LNS name you hold, like alice" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="40" aria-label="An LNS name you hold"><button type="button" id="n4-name-add">Show</button></div>
     <p class="msg" id="n4-name-m" role="status"></p>
+    </div>
     <h3>Collections</h3>
     <div id="n4-colls"></div>
-    <p class="msg" id="n4-send-m" role="status"></p>
-    <div id="n4-groups"></div>
     <div id="n4-ready"></div>
     <div id="n4-recv-box" hidden>
       <button type="button" class="small" id="n4-recv-open" style="margin-top:12px">Receive an NFT</button>
@@ -154,13 +176,20 @@
     <div id="n4-progs"></div>
     <div class="n4-add"><input id="n4-prog" class="mono" type="text" placeholder="NFT program ID" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="80" aria-label="NFT program ID"><input id="n4-prog-label" type="text" placeholder="Your name for it" maxlength="40" aria-label="Your name for it" style="flex:1 1 8em"><button type="button" id="n4-prog-add">Add</button></div>
     <p class="msg" id="n4-prog-m" role="status"></p>
+    </details>
   </section>`);
+  // Your LNS names live in Settings > Names when that section is here (the signer; /net04/name04.js, loaded first)
+  const namesHome = document.getElementById("s-lns");
+  if (namesHome) { namesHome.append($("n4-names-box")); $("h-n4-names").textContent = "Names you hold"; }
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const fact = (label, value, full) => { const r = el("div", "n4-f"); r.append(el("span", null, label), el("span", "v", value)); if (full) r.append(copyBtn(full, "Copy")); return r; };
   let gen = 0, busy = false, timer = null, last = null;
   const open = () => !view.hidden;
   const onScreen = () => open() && !$("v-open").hidden;
+  // Settings > Names shows "Names you hold" (moved there when the signer is here): read for it too
+  const namesShown = () => !!document.getElementById("s-lns") && $("n4-names-box").parentElement === $("s-lns")
+    && !$("page-settings").hidden && !$("s-lns").hidden && !$("s-lns").closest("[hidden]");
 
   // a card, drawn once the bundled fonts are in (never with a stand-in font)
   async function card(name) {
@@ -203,58 +232,110 @@
     return wrap;
   }
 
+  // one LNS name: its card (when `withCard` and it has its NFT) or what stands in its way, Claim, Stop showing
+  function nameBox(n, withCard) {
+    const box = el("div", "n4-nft"); box.dataset.name = n.name;
+    box.append(el("p", "t", n.name));
+    if (n.status === "ok") {
+      card(n.name).then(c => { if (box.isConnected) box.insertBefore(c, box.children[1] || null); });
+      box.append(el("p", "k", "Its NFT, held for it by the LNS registry. It moves with the name."));
+      box.append(fact("Holder", CORE.accountShown(n.holder), n.holder), fact("NFT ID", CORE.idShown(n.definition), n.definition),
+        fact("Program", CORE.idShown(n.program), n.program));
+    } else {
+      box.append(el("p", n.status === "unreadable" ? "k bad" : "k", n.text || "Not read yet."));
+      if (n.claim && signs()) {
+        box.append(el("p", "k", "Held by your account " + CORE.accountShown(n.holder) + ", which pays the network fee. The NFT itself is free."));
+        const b = el("button", null, "Claim NFT (free)"); b.type = "button"; b.dataset.claim = n.name;
+        const m = el("p", "msg"); m.setAttribute("role", "status");
+        b.addEventListener("click", () => window.SIGN04.run("/api/wallet/lez04/claim", { name: n.name }, b, m, "Claiming…",
+          () => "Claimed. " + n.name + "'s card shows here in a moment.", () => { load(true); setTimeout(() => load(true), 4000); setTimeout(() => load(true), 31000); }));
+        box.append(b, m);
+      }
+    }
+    if (withCard && !n.own) { const rm = el("button", "small", "Stop showing"); rm.type = "button"; rm.addEventListener("click", () => change({ remove_name: n.name }, rm, $("n4-name-m"))); box.append(rm); }
+    return box;
+  }
+  // one NFT an account holds: what it is, its collection's fields, its IDs, Send (from one of the wallet's accounts)
+  function nftBox(g, t) {
+    const c = el("div", "card n4-nft");
+    c.append(el("p", "n4-grp", CORE.accountShown(g.account) + (g.own ? " · this phone" : g.mine ? " · your account" : " · watched, view-only")));
+    c.append(el("p", "t", CORE.collectionTitle(t.collection, t.definition)));
+    c.append(el("p", t.state === "unreadable" ? "k bad" : "k", t.state === "unreadable" ? "Its state can't be read (" + (t.unreadable || "unknown") + ")" : CORE.tokenLine(t)));
+    if (t.definition) c.append(fact("Collection ID", CORE.idShown(t.definition), t.definition));
+    if (t.state !== "unreadable") for (const r of CORE.metadataRows(t.collection)) c.append(fact(r.label, r.value));
+    c.append(fact("Program", t.programLabel || CORE.idShown(t.program), t.program));
+    if (t.definition) c.append(copyBtn(CORE.linkOf(t.program, t.definition), "Copy the collection's link"));
+    if (g.mine && signs() && (t.state === "master" || t.state === "copy")) c.append(sendSheet(g.account, t));
+    return c;
+  }
+  // a tile's details in place of the tiles; "‹ All NFTs" goes back
+  let detailKey = null, detailItems = new Map();
+  function openDetail(key, again) {
+    const make = detailItems.get(key); if (!make) return;
+    detailKey = key;
+    $("n4-grid").hidden = true; $("n4-detail").hidden = false;
+    $("n4-groups").replaceChildren(make());
+    if (!again) { window.scrollTo(0, 0); $("n4-back").focus(); }
+  }
+  function closeDetail() {
+    detailKey = null; $("n4-groups").replaceChildren(); $("n4-detail").hidden = true; $("n4-grid").hidden = false;
+  }
+  $("n4-back").addEventListener("click", () => { const k = detailKey; closeDetail(); const t = k && $("n4-grid").querySelector('[data-key="' + CSS.escape(k) + '"]'); if (t) t.focus(); });
+
   function render(d) {
     last = d;
     const st = $("n4-col-state");
     const says = [d.unreachable, d.note].filter(Boolean);
     st.hidden = !says.length; st.textContent = says.join(" ");
-    // the names, each with its card or what stands in its way
+    // the names, each with its card or what stands in its way (Settings > Names, "Names you hold")
     const nb = $("n4-names"); nb.replaceChildren();
-    if (!d.names.length) nb.append(el("p", "note", "No LNS name to look for yet. Add one you hold, or get a name in Settings → Your name."));
-    for (const n of d.names) {
-      const box = el("div", "n4-nft"); box.dataset.name = n.name;
-      box.append(el("p", "t", n.name));
-      if (n.status === "ok") {
-        card(n.name).then(c => { if (box.isConnected) box.insertBefore(c, box.children[1] || null); });
-        box.append(el("p", "k", "Its NFT, held for it by the LNS registry. It moves with the name."));
-        box.append(fact("Holder", CORE.accountShown(n.holder), n.holder), fact("NFT ID", CORE.idShown(n.definition), n.definition),
-          fact("Program", CORE.idShown(n.program), n.program));
-      } else {
-        box.append(el("p", n.status === "unreadable" ? "k bad" : "k", n.text || "Not read yet."));
-        if (n.claim && signs()) {
-          box.append(el("p", "k", "Held by your account " + CORE.accountShown(n.holder) + ", which pays the network fee. The NFT itself is free."));
-          const b = el("button", null, "Claim NFT (free)"); b.type = "button"; b.dataset.claim = n.name;
-          const m = el("p", "msg"); m.setAttribute("role", "status");
-          b.addEventListener("click", () => window.SIGN04.run("/api/wallet/lez04/claim", { name: n.name }, b, m, "Claiming…",
-            () => "Claimed. " + n.name + "'s card shows here in a moment.", () => { load(true); setTimeout(() => load(true), 4000); setTimeout(() => load(true), 31000); }));
-          box.append(b, m);
-        }
-      }
-      if (!n.own) { const rm = el("button", "small", "Stop showing"); rm.type = "button"; rm.addEventListener("click", () => change({ remove_name: n.name }, rm, $("n4-name-m"))); box.append(rm); }
-      nb.append(box);
-    }
-    // the collections
+    if (!d.names.length) nb.append(el("p", "note", "No LNS name to look for yet. Add one you hold, or get a name above."));
+    for (const n of d.names) nb.append(nameBox(n, true));
+    // the collections (under More)
     const cb = $("n4-colls"); cb.replaceChildren();
     if (!d.programs.length) cb.append(el("p", "note", "Your accounts hold no NFT under the listed programs."));
     else if (d.read_at && !d.collections.length) cb.append(el("p", "note", "Your accounts hold no NFT under the listed programs."));
     for (const c of d.collections) cb.append(el("p", null, CORE.collectionLine(c)));
-    // by account
-    const gb = $("n4-groups"); gb.replaceChildren();
-    if (d.groups.length) gb.append(el("h3", null, "By account"));
-    for (const g of d.groups) {
-      gb.append(el("p", "n4-grp", CORE.accountShown(g.account) + (g.own ? " · this phone" : g.mine ? " · your account" : " · watched, view-only")));
-      for (const t of g.nfts) {
-        const c = el("div", "card n4-nft");
-        c.append(el("p", "t", CORE.collectionTitle(t.collection, t.definition)));
-        c.append(el("p", t.state === "unreadable" ? "k bad" : "k", t.state === "unreadable" ? "Its state can't be read (" + (t.unreadable || "unknown") + ")" : CORE.tokenLine(t)));
-        if (t.definition) c.append(fact("Collection ID", CORE.idShown(t.definition), t.definition));
-        if (t.state !== "unreadable") for (const r of CORE.metadataRows(t.collection)) c.append(fact(r.label, r.value));
-        c.append(fact("Program", t.programLabel || CORE.idShown(t.program), t.program));
-        if (t.definition) c.append(copyBtn(CORE.linkOf(t.program, t.definition), "Copy the collection's link"));
-        if (g.mine && signs() && (t.state === "master" || t.state === "copy")) c.append(sendSheet(g.account, t));
-        gb.append(c);
+    // the tiles: LNS names (their cards), then each collection's NFTs; a tap opens one's details
+    const grid = $("n4-grid"); grid.replaceChildren();
+    const items = new Map();
+    const section = (title, n) => {
+      const h = el("div", "n4-ch"); h.append(el("h3", null, title), el("span", null, n === 1 ? "1 NFT" : n + " NFTs")); grid.append(h);
+      const t = el("div", "n4-tiles"); grid.append(t); return t;
+    };
+    const tile = (key, name, sub, label) => {
+      const b = el("button", "n4-tile"); b.type = "button"; b.dataset.key = key;
+      const pic = el("span", "img"); pic.append(el("span", "ph", CORE.initials(name)));
+      b.append(pic, el("span", "nm", name)); if (sub) b.append(el("span", "sub", sub));
+      b.setAttribute("aria-label", label + ". Show details");
+      b.addEventListener("click", () => openDetail(key));
+      return b;
+    };
+    const named = d.names.filter(n => n.status === "ok");
+    if (named.length) {
+      const t = section("LNS names", named.length);
+      for (const n of named) {
+        const key = "name:" + n.name; items.set(key, () => nameBox(n, false));
+        const b = tile(key, n.name, "LNS name", n.name + ", LNS name card");
+        card(n.name).then(c => { const pic = b.querySelector(".img"); if (pic && b.isConnected) pic.replaceChildren(c); });
+        t.append(b);
       }
     }
+    const byCol = new Map();
+    for (const g of d.groups) for (const t of g.nfts) { const k = t.definition || "?" + t.program; if (!byCol.has(k)) byCol.set(k, []); byCol.get(k).push({ g, t }); }
+    for (const list of byCol.values()) {
+      const title = CORE.collectionTitle(list[0].t.collection, list[0].t.definition), tl = section(title, list.length);
+      for (const { g, t } of list) {
+        const key = "nft:" + g.account + ":" + t.program + ":" + (t.definition || "");
+        items.set(key, () => nftBox(g, t));
+        const kind = t.state === "unreadable" ? "Can't be read" : t.state === "master" ? "Master" : t.state === "copy" ? "Copy" : "";
+        const whose = g.own ? "this phone" : g.mine ? "your account" : "watched";
+        tl.append(tile(key, title, [kind, whose].filter(Boolean).join(" · "), title + ", " + [kind, whose].filter(Boolean).join(", ")));
+      }
+    }
+    if (!named.length && !byCol.size) grid.append(el("p", "note", d.programs.length || d.names.length ? "No NFTs to show yet." : "No NFTs yet. Add the NFT program your collections live under (More, below)."));
+    detailItems = items;
+    if (detailKey) { if (items.has(detailKey)) openDetail(detailKey, true); else closeDetail(); }
     const rb = $("n4-ready"); rb.replaceChildren();
     if (d.ready.length) rb.append(el("h3", null, "Ready to receive"));
     for (const r of d.ready) { const p = el("div", "n4-f"); p.append(el("span", "v", CORE.accountShown(r.account) + " takes " + CORE.collectionTitle(r.collection, r.definition)), copyBtn(r.account, "Copy the account")); rb.append(p); }
@@ -278,13 +359,13 @@
   }
 
   async function load(once = false) {
-    if (busy || (!once && !onScreen())) return;
+    if (busy || (!once && !(onScreen() || namesShown()))) return;
     busy = true;
     const g = gen;
     try {
       if (window.SIGN04 && !window.SIGN04.view()) await window.SIGN04.load();     // (whether this phone can sign here)
       const r = await api("/api/wallet/net04/nft");
-      if (g !== gen || r.stale || !open() || $("v-open").hidden) return;
+      if (g !== gen || r.stale || !(open() || namesShown()) || $("v-open").hidden) return;
       if (r.status === 401) return lockedNow();
       if (r.ok && window.SIGN04 && window.SIGN04.running()) last = r.data;      // (a press is followed: drawn when it ends)
       else if (r.ok) render(r.data);
@@ -310,7 +391,7 @@
   function show(on) {
     view.hidden = !on;
     clearInterval(timer); timer = null;
-    if (on) { load(true); setTimeout(() => { if (onScreen()) load(true); }, 3000); timer = setInterval(() => { if (onScreen() && document.visibilityState === "visible") load(); }, 30000); }
+    if (on) { load(true); setTimeout(() => { if (onScreen()) load(true); }, 3000); every(); }
     window.scrollTo(0, 0);
   }
 
@@ -318,7 +399,9 @@
   function lock() {
     gen++; last = null;
     for (const c of view.querySelectorAll("canvas")) { try { c.width = 0; c.height = 0; } catch (e) {} c.remove(); }
-    for (const id of ["n4-names", "n4-colls", "n4-groups", "n4-ready", "n4-progs", "n4-name-m", "n4-prog-m", "n4-col-state", "n4-send-m"]) $(id).replaceChildren();
+    for (const c of document.querySelectorAll("#n4-names canvas")) { try { c.width = 0; c.height = 0; } catch (e) {} c.remove(); }
+    for (const id of ["n4-names", "n4-colls", "n4-groups", "n4-grid", "n4-ready", "n4-progs", "n4-name-m", "n4-prog-m", "n4-col-state", "n4-send-m"]) $(id).replaceChildren();
+    closeDetail(); detailItems = new Map();
     $("n4-send-m").className = "msg";
     for (const id of ["n4-name", "n4-prog", "n4-prog-label", "n4-recv-def"]) $(id).value = "";
     $("n4-recv-prog").replaceChildren(); $("n4-recv-m").replaceChildren(); $("n4-recv").hidden = true; $("n4-recv-box").hidden = true;
@@ -346,5 +429,8 @@
     change({ add_name: v }, $("n4-name-add"), m).then(() => { if (m.className === "msg ok") $("n4-name").value = ""; });
   });
   document.addEventListener("visibilitychange", () => { if (onScreen() && document.visibilityState === "visible") load(); });
-  window.NFT04 = { lock, show, open, net: () => window.NET04.net(), last: () => last };
+  // read again every 30 s while the NFTs screen or Settings > Names shows
+  function every() { clearInterval(timer); timer = setInterval(() => { if ((onScreen() || namesShown()) && document.visibilityState === "visible") load(); }, 30000); }
+  window.NFT04 = { lock, show, open, net: () => window.NET04.net(), last: () => last,
+    names: () => { if (!namesShown()) return; load(true); setTimeout(() => { if (namesShown()) load(true); }, 3000); if (!timer) every(); } };
 })();
