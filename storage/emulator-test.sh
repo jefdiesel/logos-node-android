@@ -25,7 +25,7 @@ now() { date +%s.%N; }
 api() { curl -sS --max-time "${3:-30}" "http://127.0.0.1:$1/api/storage/v1/$2"; }
 waitapi() { # port, label (readiness = /peerid answers)
   local t0; t0=$(now)
-  for i in $(seq 1 240); do
+  for i in $(seq 1 90); do
     # (re)create the host->device forward each try; log why it fails
     adb forward "tcp:$1" "tcp:${1#1}" >>"$OUT/forward-$2.log" 2>&1 || true
     if api "$1" peerid 5 >/dev/null 2>"$OUT/waitapi-$2.err"; then
@@ -35,7 +35,19 @@ waitapi() { # port, label (readiness = /peerid answers)
   done
   say "- $2 API: last error: $(cat "$OUT/waitapi-$2.err")"
   adb forward --list > "$OUT/forwards.txt" 2>&1; adb devices -l >> "$OUT/forwards.txt" 2>&1
-  adb shell "ss -ltn 2>/dev/null || netstat -ltn" >> "$OUT/forwards.txt" 2>&1
+  {
+    echo "== netstat"; adb shell "netstat -ltn" 2>&1
+    echo "== pids"; adb shell "pidof storage; cat $D/*.pid" 2>&1
+    for p in $(adb shell "pidof storage" | tr -d '\r'); do
+      echo "== $p status"; adb shell "grep -E 'State|Threads|VmRSS' /proc/$p/status" 2>&1
+      echo "== $p net/tcp"; adb shell "cat /proc/$p/net/tcp /proc/$p/net/tcp6" 2>&1
+      echo "== $p fds"; adb shell "ls -l /proc/$p/fd" 2>&1 | grep -c socket
+      echo "== $p wchan"; adb shell "cat /proc/$p/wchan; echo; for t in /proc/$p/task/*; do echo \$t \$(cat \$t/comm) \$(cat \$t/wchan) \$(cut -d' ' -f3 \$t/stat); done" 2>&1
+    done
+    echo "== nc probe"; adb shell "printf 'GET /api/storage/v1/peerid HTTP/1.0\r\n\r\n' | nc -w 5 127.0.0.1 ${1#1}" 2>&1 | head -c 400
+    echo; echo "== getenforce"; adb shell getenforce 2>&1
+    echo "== dmesg"; adb shell "dmesg 2>/dev/null | grep -i -E 'avc|storage' | tail -20" 2>&1
+  } >> "$OUT/forwards.txt" 2>&1
   adb shell "cat /proc/net/tcp /proc/net/tcp6" > "$OUT/device-tcp.txt" 2>&1
   for ep in peerid spr debug/info space; do
     echo "== $ep: $(api "$1" $ep 10 2>&1 | head -c 300)" >> "$OUT/probe-$2.txt"
