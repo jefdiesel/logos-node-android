@@ -93,7 +93,7 @@ probe h $HP $HL
 waitapi 1$HP holder || fail "holder API never came up"
 HPID=$(adb shell cat $D/h.pid | tr -d '\r')
 api 1$HP debug/info 20 > "$OUT/holder-info.json" 2>&1 || say "- holder debug/info failed: $(head -c 200 "$OUT/holder-info.json")"
-HID=$(api 1$HP peerid | tr -d '"\r\n ') ; [ -n "$HID" ] || fail "holder id"
+HID=$(api 1$HP peerid | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])') ; [ -n "$HID" ] || fail "holder id"
 say "- holder peer $HID"
 
 # test files
