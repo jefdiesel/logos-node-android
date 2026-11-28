@@ -578,7 +578,7 @@ class Net04:
         end = time.monotonic() + REFRESH_DEADLINE
         rpc = lambda method, params: self.rpc(url, method, params, end)
         ids = []
-        for i in ([own] if own else []) + list(earlier)[:4] + self.watched():
+        for i in ([own] if own else []) + list(earlier)[:8] + self.watched():
             if i and i not in ids:
                 ids.append(i)
         try:
@@ -682,7 +682,7 @@ class Net04:
                "read_at": s.get("read_at"), "accounts": []}
         # `earlier`: this phone's earlier LEZ accounts, set aside when a backup replaced the keys they were made from
         # (signer04.set_aside): shown with their balance, view-only here
-        earlier = [e for e in list(earlier)[:4] if e != own]
+        earlier = [e for e in list(earlier)[:8] if e != own]
         ids = ([own] if own else []) + earlier + [w for w in self.watched() if w != own and w not in earlier]
         for i in ids:
             a = (s.get("accounts") or {}).get(i)

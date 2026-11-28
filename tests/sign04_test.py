@@ -743,7 +743,7 @@ check("…the account made from the replaced keys is kept, listed as earlier", [
 earl = os.path.join(adata, ".lez04-earlier")
 kept = [os.path.join(earl, x) for x in os.listdir(earl)]
 check("…its keys are on the phone still, moved whole, owner-only", len(kept) == 1 and os.path.isfile(os.path.join(kept[0], "wallet", "storage.json"))
-      and json.load(open(os.path.join(kept[0], "wallet-lez04.json")))["main"] == DERIVED3
+      and json.load(open(os.path.join(kept[0], "wallet", "wallet-lez04.json")))["main"] == DERIVED3
       and (os.stat(earl).st_mode & 0o777) == 0o700 and (os.stat(os.path.join(kept[0], "wallet")).st_mode & 0o777) == 0o700)
 nv = W.call("/api/wallet/net04", session=sess)[1]
 rows = {a["id"]: a for a in nv["accounts"]}
@@ -772,7 +772,7 @@ for _ in range(100):
     v = W.call("/api/wallet/lez04", session=sess)[1]
 check("a backup with no LEZ wallet: the earlier one set aside, the account of the restored keys made by itself",
       code == 200 and d.get("lez04_earlier") is True and v.get("ready") and v["account"] == DERIVED3 and v["derived"] is True
-      and [e["account"] for e in v["earlier"]] == [DERIVED3, DERIVED4], (code, d, v))
+      and [e["account"] for e in v["earlier"]] == [DERIVED4, DERIVED3], (code, d, v))       # (newest first)
 # a separately-made wallet is never set aside
 time.sleep(1.1)
 code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks4}), "a long backup password")
@@ -785,8 +785,9 @@ code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks3}), "a long b
 after = W.call("/api/wallet/lez04", session=sess)[1]
 check("a backup over a separately-made LEZ wallet: not set aside, still this phone's", code == 200 and not d.get("lez04_earlier")
       and after["account"] == before["account"] == AMAIN and len(after["earlier"]) == len(before["earlier"]), (code, d))
-check("an account set aside twice (made again from the same keys) is listed once, both copies kept",
-      [e["account"] for e in after["earlier"]] == [DERIVED3, DERIVED4] and len(os.listdir(os.path.join(adata, ".lez04-earlier"))) == 3, after["earlier"])
+check("an account set aside twice (made again from the same keys): shown once, both copies kept and listed (so both are backed up)",
+      [e["account"] for e in after["earlier"]] == [DERIVED3, DERIVED4] and len(os.listdir(os.path.join(adata, ".lez04-earlier"))) == 3
+      and [e["account"] for e in server.signer04().earlier()] == [DERIVED3, DERIVED4, DERIVED3], after["earlier"])
 # ---- the review's fixes (KEY-DERIVATION.md, review 1) ----
 PW = "a long backup password"
 ksfile = os.path.join(nhome, "keystore.yaml")
@@ -860,7 +861,8 @@ plain = json.loads(server.aead_decrypt(server.backup_key(PW, base64.b64decode(do
                                        base64.b64decode(doc["cipher"]["nonce"]), base64.b64decode(doc["ciphertext"]),
                                        server.BACKUP_AADS[doc["version"]]))
 check("the app's backup holds the earlier LEZ accounts too (their keys)", code == 200
-      and [p["main"] for p in plain.get("lez04_earlier", [])] == earlier_before and signer04.earlier_part_ok(plain["lez04_earlier"]))
+      and sorted(set(p["main"] for p in plain.get("lez04_earlier", []))) == sorted(earlier_before)
+      and len(plain["lez04_earlier"]) == len(s4app.earlier()) and signer04.earlier_part_ok(plain["lez04_earlier"]))
 dE = mkdtemp()
 sE = signer04.Signer04(dE, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
 sE.change.acquire()
@@ -868,7 +870,7 @@ n = sE.restore_earlier(plain["lez04_earlier"])
 again = sE.restore_earlier(plain["lez04_earlier"])
 sE.change.release()
 check("…and come back under .lez04-earlier on another phone, once (never twice, never over anything)",
-      n == len(earlier_before) and again == 0 and [e["account"] for e in sE.earlier()] == earlier_before
+      n == len(earlier_before) and again == 0 and sorted(e["account"] for e in sE.earlier()) == sorted(earlier_before)
       and all(os.path.isfile(os.path.join(sE.earlier_dir, e["dir"], "wallet", "storage.json")) for e in sE.earlier()))
 # after a Remove (no account made by itself), a backup with no LEZ wallet: says plainly how to make one
 W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
@@ -876,6 +878,94 @@ time.sleep(1.1)
 code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks4}), PW)
 check("Remove, then a backup without a LEZ wallet: says how to make one from the restored keys", code == 200
       and "Make it from this wallet's keys" in d.get("lez04_message", "") and not W.call("/api/wallet/lez04", session=sess)[1]["ready"], d)
+# ---- review 2 ----
+# (5) the wallet keys an account was made from are recorded (public LeaderFunding), and checked
+code, v = W.call("/api/wallet/lez04/derive", {}, session=sess)                   # (from ks4, the keys in place now)
+D4K = v.get("account")
+check("(5) made: it records which wallet keys it came from, and they are the ones in place", code == 200
+      and s4app.state()["derived_from"] == "a4" * 32 and v.get("derived") is True
+      and W.call("/api/wallet/lez04", session=sess)[1]["derived_current"] is True, v)
+# M1: show_config() fails during a restore (current = []): the swap still sets aside the account of the replaced keys,
+# and a backup of the SAME keys keeps the account (it was made from them)
+real_show = server.show_config
+def broken_show():
+    raise TimeoutError("show-config timed out")
+server.show_config = broken_show
+try:
+    time.sleep(1.1)
+    code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks4}), PW)
+    v = W.call("/api/wallet/lez04", session=sess)[1]
+    check("M1: keys unknown before (show_config failed), same keys restored: the account made from them stays", code == 200
+          and not d.get("lez04_earlier") and v["account"] == D4K, (code, d, why))
+    time.sleep(1.1)
+    code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks3}), PW)
+    v = W.call("/api/wallet/lez04", session=sess)[1]
+    check("M1: keys unknown before, other keys restored: the old keys' account is set aside all the same", code == 200
+          and d.get("lez04_earlier") is True and not (v.get("ready") and v.get("account") == D4K)
+          and D4K in [e["account"] for e in v["earlier"]], (code, d, why, v))
+finally:
+    server.show_config = real_show
+# (5) Remove of an account made from keys that are no longer this phone's: set aside, never deleted
+os.environ["LEZ04_AUTO"] = "0"
+for _ in range(50):                                   # (an account made by itself from ks3 may be under way: let it end)
+    if not s4app.view()["deriving"]:
+        break
+    time.sleep(0.1)
+if not s4app.ready():
+    W.call("/api/wallet/lez04/derive", {}, session=sess)                        # (from ks3, in place now)
+D3K = s4app.state()["main"]
+with open(ksfile, "w") as f:                                                     # (the keys change under it, by hand)
+    f.write(ks4)
+v = W.call("/api/wallet/lez04", session=sess)[1]
+check("(5) the keys in place changed: the page is told it's no longer this wallet's (derived_current false)", v["derived"] is True and v["derived_current"] is False, v)
+code, r = W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
+check("(5) Remove of it: kept aside, not deleted (it can't be made again here)", code == 200 and r.get("kept_aside") is True
+      and not r["ready"] and D3K in [e["account"] for e in r["earlier"]], (code, r))
+with open(ksfile, "w") as f:
+    f.write(ks3)
+# M2: a stop part way through a set-aside never loses the keys; a crash after the move leaves only facts, which a new
+# wallet doesn't inherit
+dQ = mkdtemp()
+sQ = signer04.Signer04(dQ, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+sQ.derive(ks5); sQ.save(name="old-name", registering={"name": "old-reg", "at": 1})
+mainQ = sQ.state()["main"]
+real_replace = signer04.os.replace
+def fail_home(src, dst, *a, **k):
+    if os.path.abspath(src) == os.path.abspath(sQ.home):
+        raise OSError(28, "No space left on device")
+    return real_replace(src, dst, *a, **k)
+signer04.os.replace = fail_home
+try:
+    try:
+        sQ.set_aside("backup")
+        raised = False
+    except OSError:
+        raised = True
+finally:
+    signer04.os.replace = real_replace
+check("M2: the move fails after the entry is listed: the keys are still this phone's, nothing earlier is shown",
+      raised and sQ.ready() and sQ.state()["main"] == mainQ and sQ.earlier() == [] and len(sQ.earlier_raw()) == 1)
+check("…and a later set-aside works, listing it once (the dangling entry dropped)", sQ.set_aside("backup") == "moved"
+      and [e["account"] for e in sQ.earlier()] == [mainQ] and len(sQ.earlier_raw()) == 1)
+sQ.save(accounts=[mainQ], main=mainQ, name="old-name", registering={"name": "old-reg", "at": 1})   # (facts left behind, no keys)
+code, rQ = sQ.derive(ks5)
+check("M2: a wallet made where an old one's facts were left: none of its name or registration carries over",
+      code == 200 and sQ.state()["name"] is None and sQ.state()["registering"] is None, rQ)
+# M2 in the app: a set-aside that fails after the swap is said in the reply, the keys stay swapped
+real_sa = signer04.Signer04.set_aside
+signer04.Signer04.set_aside = lambda self, *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device"))
+try:
+    time.sleep(1.1)
+    code, d, why = server.restore_backup(mkbackup({"keystore.yaml": ks4}), PW)
+finally:
+    signer04.Signer04.set_aside = real_sa
+check("M2: a LEZ 0.4 step failing after the swap: the restore says so plainly, the backup's keys are in place",
+      code == 200 and d.get("lez04") == "unchecked" and "Restore the same backup again" in d.get("lez04_message", "")
+      and open(ksfile).read() == ks4 and "set aside failed" in why, (code, d, why))
+# (4) a backup's earlier entry with an absurd time is refused, not a crash
+bad_at = dict(sB.backup_part(), at=10 ** 30)
+check("(4) earlier parts: a time out of range is refused (no OverflowError)", signer04.earlier_part_ok([bad_at]) is False
+      and signer04.earlier_part_ok([dict(sB.backup_part(), at=-1)]) is False and signer04.earlier_part_ok([dict(sB.backup_part(), at=1795870000)]))
 server.NODE_BIN = real_node_bin
 seen = set(c for c in chain2.calls if not c.startswith("("))
 check("the app asked the network only for reads, sendTransaction and the faucet", seen <= signer04.RPC_METHODS | {"bridge_faucet", "bridge_faucetInfo"}, seen)

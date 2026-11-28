@@ -105,6 +105,29 @@ review's fixes") or `tests/sign04_ui.mjs`:
   - After a Remove, a backup without a LEZ wallet says how to make one from the restored keys.
   - An account set aside twice (made again from the same keys) is listed once, with both copies kept.
 
+## Review 2 (2026-11-28): what changed
+
+Each fix has a test in `tests/sign04_test.py` ("review 2") or `tests/embedded_test.py`:
+
+- **M1:** the set-aside after a key swap no longer depends on the key list read before. When `show_config()` failed
+  (`current = []`), the swap used to skip it. Now it always runs. It keeps a wallet made from the keys now in place
+  (its `derived_from` equals the new file's public `LeaderFunding`) and never deletes.
+- **M2:** `set_aside` no longer moves files one by one and lists them last. It writes the wallet's facts into its own
+  folder, then lists the entry, then moves the whole folder in **one** rename. A stop before the rename leaves the keys
+  as this phone's, and the listed entry is ignored because `earlier()` only shows entries whose keys are in place. A
+  stop after it leaves only the facts file. A new wallet starts from fresh facts (`fresh_facts`), so no old name or
+  registration carries over. The steps after the swap are wrapped: a failure is said in the reply, and the swap
+  stands.
+- **S3:** the browser counts as use only on the person's touches (`onUserInteraction`, at most every 3 s). Its timer
+  only says "visible", so the idle auto-lock still runs while the browser just sits in front.
+- **S4:** backup entries' times are bounded (no `OverflowError`).
+- **S5:** a derived wallet records `derived_from` (the key file's public `LeaderFunding`). The Wallet is told whether
+  that matches the keys in place (`derived_current`). Remove of an account made from keys that are no longer this
+  phone's sets it aside rather than deleting it (it couldn't be made again here).
+- **Notes:**
+  - Earlier accounts are shown newest first, each once, up to 8 (the backup carries the newest 8 entries).
+  - A second set-aside copy of the same account is listed, so both copies are backed up.
+
 **Known limit, linkability:** the Wallet reads this phone's LEZ account, its earlier accounts and the watched
 addresses in the same refresh. That is one `getAccount` request each, but from the same IP in the same few seconds,
 so the RPC operator (today ours, `lez.nameswallet.app`) can link them as one person's. This is no worse than the

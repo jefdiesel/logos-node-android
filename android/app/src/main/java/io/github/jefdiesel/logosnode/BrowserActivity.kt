@@ -138,14 +138,26 @@ class BrowserActivity : Activity() {
         applyTextScaling()
     }
 
-    // ---- in the app: while this screen shows, the wallet counts as in use, so X goes back to it open (Jef 2026-11-28:
-    // "closing the Browser with X must return to the app's wallet, not the lock screen"). Through WalletLock's provider
-    // in the wallet's process (server.native_visibility("browsing")): it never unlocks a locked wallet. Leaving the
-    // app from here (Home, the screen off) reports "hidden", so the wallet's minute starts as from its own screen.
+    // ---- in the app: while this screen shows, the wallet isn't "left" (its one-minute leave grace doesn't run), so X
+    // goes back to it open (Jef 2026-11-28: "closing the Browser with X must return to the app's wallet, not the lock
+    // screen"): "visible" every few seconds, through WalletLock's provider in the wallet's process
+    // (server.native_visibility); it never unlocks a locked wallet. Only the person's own touches count as use
+    // ("browsing", onUserInteraction, at most every few seconds), so the idle auto-lock still runs while the browser
+    // just sits in front (review 2). Leaving the app from here (Home, the screen off) reports "hidden".
     private val inApp = object : Runnable {
         override fun run() {
-            io.execute { WalletLock.report(this@BrowserActivity, "browsing") }
+            io.execute { WalletLock.report(this@BrowserActivity, "visible") }
             main.postDelayed(this, IN_APP_EVERY_MS)
+        }
+    }
+    @Volatile private var lastUse = 0L
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastUse >= IN_APP_EVERY_MS) {
+            lastUse = now
+            io.execute { WalletLock.report(this, "browsing") }
         }
     }
 

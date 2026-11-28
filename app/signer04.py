@@ -306,6 +306,26 @@ def keystore_leader_secret(text):
     return bytes.fromhex(found[0]) if len(found) == 1 else None
 
 
+KEYSTORE_PUBLIC_RE = re.compile(r"^  LeaderFunding:\s*([0-9a-fA-F]{64})\s*$", re.M)
+
+
+def keystore_leader_public(text):
+    """The LeaderFunding PUBLIC key (lowercase hex) from the key file's `public_keys:` block, or None: what a derived
+    LEZ 0.4 wallet records as `derived_from`, so the app can tell whether it was made from the keys in place now."""
+    if not isinstance(text, str) or len(text) > KEYSTORE_MAX:
+        return None
+    inside, found = False, []
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            inside = line.rstrip() == "public_keys:"
+            continue
+        if inside:
+            m = KEYSTORE_PUBLIC_RE.match(line)
+            if m:
+                found.append(m.group(1).lower())
+    return found[0] if len(found) == 1 else None
+
+
 def derived_phrase(secret):
     """The 24 words of the LEZ 0.4 account made from the wallet's LeaderFunding secret. Never logged or kept."""
     if not isinstance(secret, (bytes, bytearray)) or len(secret) != 32:
@@ -317,7 +337,9 @@ def earlier_part_ok(parts):
     """Whether a backup's earlier LEZ 0.4 accounts have the expected form: at most 8, each a wallet part as
     backup_part_ok checks, with its time."""
     return (isinstance(parts, list) and 0 < len(parts) <= 8
-            and all(isinstance(p, dict) and backup_part_ok(p) and isinstance(p.get("at"), int) for p in parts))
+            and all(isinstance(p, dict) and backup_part_ok(p) and type(p.get("at")) is int and 0 <= p["at"] < 2 ** 37
+                    and (p.get("derived_from") is None or (isinstance(p["derived_from"], str) and HEX64_RE.fullmatch(p["derived_from"])))
+                    for p in parts))
 
 
 def backup_part_ok(part):
@@ -416,7 +438,8 @@ class Signer04:
         reg = {"name": reg["name"], "at": int(reg.get("at", 0)) if str(reg.get("at", "")).isdigit() else 0} \
             if isinstance(reg, dict) and isinstance(reg.get("name"), str) and NAME_RE.fullmatch(reg["name"]) else None
         return {"accounts": accts, "main": main, "public_key": pk, "faucet": faucet, "name": name, "registering": reg,
-                "derived": d.get("derived") is True}
+                "derived": d.get("derived") is True,
+                "derived_from": d["derived_from"] if isinstance(d.get("derived_from"), str) and HEX64_RE.fullmatch(d["derived_from"]) else None}
 
     def save(self, **changes):
         d = self.state()
@@ -435,6 +458,15 @@ class Signer04:
     def ready(self):
         st = self.state()
         return bool(st["main"]) and os.path.isfile(self.storage())
+
+    def fresh_facts(self):
+        """Before a new wallet's facts are written: whatever an earlier wallet left in wallet-lez04.json (its name, a
+        registration in progress) goes, so nothing of it carries over (review 2). Only called where there are no keys."""
+        for f in (self.state_file, self.state_file + ".tmp"):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
 
     def lockdown(self):
         os.makedirs(self.home, mode=0o700, exist_ok=True)
@@ -563,7 +595,7 @@ class Signer04:
                            stdin=None if stdin is not None else subprocess.DEVNULL, capture_output=True, timeout=timeout, umask=0o077)
         return p.returncode, p.stdout, p.stderr
 
-    def restore(self, phrase, derived=False, held=False):
+    def restore(self, phrase, derived=False, held=False, derived_from=None):
         """(http status, reply). The accounts the desktop's phrase derives (`names module restore`: 16 public, as the
         desktop restores), on a phone with no LEZ 0.4 wallet yet. The phrase is in memory only, for this call.
         `held`: the caller holds self.change already (derive), so it isn't taken or let go here."""
@@ -603,7 +635,9 @@ class Signer04:
             if not public:
                 self.discard()
                 return 502, {"error": TEXT["restore_failed"]}
-            self.save(accounts=public, main=public[0], public_key=None, faucet=None, derived=bool(derived))   # (one write)
+            self.fresh_facts()                              # (nothing of an earlier wallet's facts carries over)
+            self.save(accounts=public, main=public[0], public_key=None, faucet=None, derived=bool(derived),
+                      derived_from=derived_from if derived else None)   # (one write)
             pk = self.public_key_of(public[0])
             if pk:
                 self.save(public_key=pk)
@@ -653,7 +687,7 @@ class Signer04:
             if os.path.exists(self.storage()):
                 return 409, {"error": TEXT["stuck"], "stuck": True}
             text = read_keystore() if callable(read_keystore) else read_keystore
-            secret = keystore_leader_secret(text)
+            secret, source = keystore_leader_secret(text), keystore_leader_public(text)
             text = None
             if secret is None:
                 return 409, {"error": TEXT["no_node_keys"]}
@@ -661,7 +695,7 @@ class Signer04:
                 phrase = derived_phrase(secret)
             finally:
                 secret = None
-            code, obj = self.restore(phrase, derived=True, held=True)
+            code, obj = self.restore(phrase, derived=True, held=True, derived_from=source)
             phrase = None
         finally:
             self.change.release()
@@ -697,8 +731,9 @@ class Signer04:
         threading.Thread(target=go, name="lez04-derive", daemon=True).start()
         return True
 
-    def earlier(self):
-        """The LEZ 0.4 wallets set aside on this phone: [{"account", "at", "dir"}], oldest first (public facts only)."""
+    def earlier_raw(self):
+        """wallet-lez04-earlier.json as written (well-formed entries), oldest first, including an entry whose move
+        hasn't happened (yet): set_aside lists first, then moves."""
         try:
             with open(self.earlier_file) as f:
                 d = json.load(f)
@@ -706,6 +741,34 @@ class Signer04:
             return []
         return [e for e in d if isinstance(e, dict) and isinstance(e.get("account"), str) and ID_RE.fullmatch(e["account"])
                 and isinstance(e.get("dir"), str) and re.fullmatch(r"[0-9TZb-]{15,40}", e["dir"])] if isinstance(d, list) else []
+
+    def earlier_wallet(self, e):
+        """The folder that holds an earlier entry's keys (storage.json), or None."""
+        w = os.path.join(self.earlier_dir, e["dir"], "wallet")
+        return w if os.path.isfile(os.path.join(w, "storage.json")) else None
+
+    def earlier(self):
+        """The LEZ 0.4 wallets set aside on this phone whose keys are in place: [{"account", "at", "dir", ...}],
+        oldest first (public facts only). An account set aside twice (made again from the same keys) has two."""
+        return [e for e in self.earlier_raw() if self.earlier_wallet(e)]
+
+    def earlier_accounts(self, n=8):
+        """The newest `n` earlier accounts, each once, newest first: what the Wallet reads and shows (as the backup
+        carries the newest 8 entries)."""
+        out = []
+        for e in reversed(self.earlier()):
+            if e["account"] not in out:
+                out.append(e["account"])
+        return out[:n]
+
+    def write_earlier(self, lst):
+        tmp = self.earlier_file + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(lst, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.earlier_file)
 
     def hold(self, timeout=30):
         """Takes the change lock for a caller that changes what a LEZ 0.4 wallet is made from (a backup restore
@@ -720,13 +783,15 @@ class Signer04:
         for e in self.earlier()[-8:]:
             d = os.path.join(self.earlier_dir, e["dir"])
             try:
-                st = json.load(open(os.path.join(d, "wallet-lez04.json")))
+                facts = os.path.join(d, "wallet", "wallet-lez04.json")          # (beside the keys; earlier layout: one up)
+                st = json.load(open(facts if os.path.isfile(facts) else os.path.join(d, "wallet-lez04.json")))
                 with open(os.path.join(d, "wallet", "storage.json"), "rb") as f:
                     storage = f.read().decode("utf-8")
                 nf = os.path.join(d, "wallet", "names.json")
                 names = open(nf, "rb").read().decode("utf-8") if os.path.isfile(nf) else None
                 part = {"storage": storage, "names": names, "accounts": st.get("accounts"), "main": st.get("main"),
-                        "public_key": st.get("public_key"), "derived": st.get("derived") is True, "at": int(e.get("at") or 0)}
+                        "public_key": st.get("public_key"), "derived": st.get("derived") is True, "at": int(e.get("at") or 0),
+                        "derived_from": st.get("derived_from") if isinstance(st.get("derived_from"), str) and HEX64_RE.fullmatch(st["derived_from"]) else None}
                 if backup_part_ok(part):
                     out.append(part)
             except Exception:
@@ -757,17 +822,17 @@ class Signer04:
                     fd = os.open(os.path.join(dest, "wallet", name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(fd, "wb") as f:
                         f.write(text.encode("utf-8"))
-                fd = os.open(os.path.join(dest, "wallet-lez04.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                fd = os.open(os.path.join(dest, "wallet", "wallet-lez04.json"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, "w") as f:
                     json.dump({"accounts": p["accounts"], "main": p["main"], "public_key": p.get("public_key"),
-                               "derived": p.get("derived") is True}, f)
+                               "derived": p.get("derived") is True, "derived_from": p.get("derived_from")}, f)
             except OSError:
                 shutil.rmtree(dest, ignore_errors=True)
                 continue
             added.append({"account": p["main"], "at": p["at"], "dir": os.path.basename(dest), "why": "from a backup"})
             have.add(p["main"])
         if added:
-            lst = self.earlier() + added
+            lst = [e for e in self.earlier_raw() if self.earlier_wallet(e)] + added
             tmp = self.earlier_file + ".tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
@@ -778,19 +843,24 @@ class Signer04:
             self.event("lez04 earlier accounts restored from a backup", accounts=len(added))
         return len(added)
 
-    def set_aside(self, why="backup", held=False):
-        """When a backup replaces the node's keys: this phone's LEZ 0.4 wallet, if it was made from those keys
-        (`derived`), is moved aside whole into .lez04-earlier/<time>/ (kept, never deleted; its keys stay as `names`
-        wrote them, 0600 in 0700 folders) and listed in wallet-lez04-earlier.json, so the backup's wallet (or one made
-        from the restored keys) becomes this phone's. A wallet made separately is never moved. Returns "moved",
-        "none" (nothing to move: no wallet, or one made separately) or "busy" (a change runs; nothing was moved).
-        `held`: the caller holds the change lock (hold())."""
+    def set_aside(self, why="backup", held=False, current_pk=None):
+        """When a backup replaces the node's keys: this phone's LEZ 0.4 wallet, if it was made from the wallet's keys
+        (`derived`) and not from the keys now in place (`current_pk`, the key file's public LeaderFunding; a wallet
+        made from those stays), is moved aside whole into .lez04-earlier/<time>/wallet/ (kept, never deleted; its keys
+        as `names` wrote them, 0600 in 0700 folders) so the backup's wallet (or one made from the restored keys)
+        becomes this phone's. A wallet made separately is never moved. Returns "moved", "none" (nothing to move) or
+        "busy" (a change runs; nothing was moved). `held`: the caller holds the change lock (hold()).
+        Order, so a stop part way (the app killed, a full phone) never loses track of the keys (review 2): the wallet's
+        facts are copied into its own folder, the entry is listed, then the whole folder moves in ONE rename. Until
+        that rename, the listed entry has no keys at its place and isn't shown (earlier()); after it, it is."""
         if not held and not self.change.acquire(blocking=False):
             return "busy"
         try:
             st = self.state()
             if not (st["derived"] and st["main"] and os.path.isfile(self.storage())):
                 return "none"
+            if current_pk and st.get("derived_from") == current_pk:
+                return "none"                               # made from the keys in place now: it stays this phone's
             stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
             dest = os.path.join(self.earlier_dir, stamp)
             n = 1
@@ -799,22 +869,30 @@ class Signer04:
                 dest = os.path.join(self.earlier_dir, "%s-%d" % (stamp, n))
             os.makedirs(self.earlier_dir, mode=0o700, exist_ok=True)
             os.chmod(self.earlier_dir, 0o700)
-            os.makedirs(os.path.join(dest, "wallet"), mode=0o700)
-            for f in os.listdir(self.home):
-                if f != "cache":                            # (the public locked-name list stays where it is)
-                    os.replace(os.path.join(self.home, f), os.path.join(dest, "wallet", f))
-            os.replace(self.state_file, os.path.join(dest, "wallet-lez04.json"))
-            # (the same account set aside again, made again from the same keys: its files are kept too, listed once)
-            lst = self.earlier()
-            if st["main"] not in {e["account"] for e in lst}:
-                lst = lst + [{"account": st["main"], "at": int(self.clock()), "dir": os.path.basename(dest), "why": why}]
-            tmp = self.earlier_file + ".tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            os.makedirs(dest, mode=0o700)
+            # 1. the facts travel with the keys
+            fd = os.open(os.path.join(self.home, "wallet-lez04.json"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
-                json.dump(lst, f)
+                json.dump({k: st.get(k) for k in ("accounts", "main", "public_key", "derived", "derived_from", "name")}, f)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, self.earlier_file)
+            # 2. listed (every copy, so each is in the backup; the Wallet shows an account once)
+            self.write_earlier([e for e in self.earlier_raw() if self.earlier_wallet(e)]
+                               + [{"account": st["main"], "at": int(self.clock()), "dir": os.path.basename(dest), "why": why}])
+            # 3. one rename: the keys are either still this phone's, or set aside and listed
+            os.replace(self.home, os.path.join(dest, "wallet"))
+            # then the leftovers: the public locked-name list back, this phone's facts gone (a stop here leaves only
+            # them; restore() starts from fresh facts anyway)
+            os.makedirs(self.home, mode=0o700, exist_ok=True)
+            try:
+                os.replace(os.path.join(dest, "wallet", "cache"), os.path.join(self.home, "cache"))
+            except OSError:
+                pass
+            for f in (self.state_file, self.unsure_file):
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
             with self.lock:
                 self.auto.update(at=0.0, error="")          # (made again from the restored keys if the backup has none)
             self.event("lez04 earlier account set aside", account=st["main"], why=why)
@@ -844,7 +922,7 @@ class Signer04:
                 with open(names_file, "rb") as f:
                     names = f.read().decode("utf-8")
             part = {"storage": storage, "names": names, "accounts": st["accounts"], "main": st["main"],
-                    "public_key": st["public_key"], "name": st["name"], "derived": st["derived"]}
+                    "public_key": st["public_key"], "name": st["name"], "derived": st["derived"], "derived_from": st["derived_from"]}
             return part if backup_part_ok(part) else None
         except Exception:
             return None
@@ -881,8 +959,10 @@ class Signer04:
             name = part.get("name") if isinstance(part.get("name"), str) and NAME_RE.fullmatch(part["name"]) else None
             # ("derived": it was made from the wallet keys in this same backup, so it is set aside like one made here
             # if a later backup replaces those keys, and says what brings it back; review S3)
+            df = part.get("derived_from") if isinstance(part.get("derived_from"), str) and HEX64_RE.fullmatch(part["derived_from"]) else None
+            self.fresh_facts()
             self.save(accounts=part["accounts"], main=part["main"], public_key=part.get("public_key"), faucet=None, name=name,
-                      derived=part.get("derived") is True)
+                      derived=part.get("derived") is True, derived_from=df)
             self.lockdown()
             self.event("lez04 wallet restored from a backup", account=part["main"], accounts=len(part["accounts"]))
             return "added", "The LEZ 0.4 wallet is back: this phone sends from Public/" + part["main"] + "."
@@ -906,14 +986,24 @@ class Signer04:
             except OSError:
                 pass
 
-    def remove(self):
+    def remove(self, current_pk=None):
         """(http status, reply). Deletes this phone's LEZ 0.4 accounts: the keys made from the recovery phrase (the
         wallet folder, all but its cache of the public locked-name list) and what this app kept about them. The
         accounts themselves stay on the network and on the desktop; the phrase brings them back. Also the way out of
-        a restore that stopped after the keys were written. The server asks for the PIN first. Never while a job runs."""
+        a restore that stopped after the keys were written. The server asks for the PIN first. Never while a job runs.
+        A wallet made from wallet keys that are no longer this phone's (`derived_from` isn't `current_pk`, the key
+        file's public LeaderFunding now) can't be made again here, so Remove sets it aside instead of deleting it
+        (kept, shown as an earlier account; review 2)."""
         if not self.change.acquire(blocking=False):
             return 409, {"error": TEXT["busy"]}
         try:
+            st = self.state()
+            if st["derived"] and os.path.isfile(self.storage()) and current_pk and st["derived_from"] != current_pk:
+                if self.set_aside("removed", held=True) == "moved":
+                    with open(self.noauto_file, "w") as f:
+                        f.write("removed\n")
+                    self.event("lez04 accounts removed from this phone (kept aside: made from earlier wallet keys)")
+                    return 200, dict(self.view(), kept_aside=True)
             if not os.path.exists(self.storage()) and not os.path.exists(self.state_file):
                 return 409, {"error": TEXT["none_here"]}
             try:
@@ -979,7 +1069,7 @@ class Signer04:
                 "faucet": {"used": bool(f.get("ok")), "amount": f.get("amount"), "at": f.get("at")},
                 "shortlist": os.path.isfile(self.shortlist), "name": st["name"], "registering": st["registering"],
                 "derived": st["derived"], "deriving": bool(self.auto["running"]), "auto_off": os.path.exists(self.noauto_file),
-                "earlier": [{"account": e["account"], "at": e.get("at")} for e in self.earlier()]}
+                "earlier": [{"account": a} for a in self.earlier_accounts(8)]}    # (each once, newest first)
 
     # ---- jobs ----
     def start(self, kind, args, extra_env=None, before=None, **shown):

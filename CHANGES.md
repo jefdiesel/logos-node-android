@@ -25,6 +25,14 @@
   - Making the account reads the keys only under the lock.
   - Backups carry the "derived" mark and the earlier accounts.
   - Remove texts fit a derived account.
+- **Key review 2 fixes** (`android/KEY-DERIVATION.md`, "Review 2"):
+  - The set-aside always runs after a key swap, and keeps a wallet made from the keys now in place.
+  - It lists first, then moves in one rename.
+  - The LEZ steps after a swap report their failures.
+  - New wallets start from fresh facts.
+  - The browser counts only touches as use.
+  - `derived_from` is recorded: Remove of an account from replaced keys sets it aside.
+  - Earlier accounts show newest first.
 - **"History starts here" is gone** from Logos' Activity. With nothing else to show, it says "No activity yet".
 - **Browser: X goes back to the open wallet**, not the lock screen (the browser counts as being in the app).
 - **WCAG AA contrast, light and dark:**

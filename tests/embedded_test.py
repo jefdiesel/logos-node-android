@@ -170,6 +170,22 @@ server.native_visibility("hidden")
 time.sleep(1.4)
 check("leaving the app from the browser (hidden): locked after the grace as from the wallet", call("/api/wallet", session=s)[1].get("unlocked") is False)
 check("browsing never opens a locked wallet", server.native_visibility("browsing") is False and call("/api/wallet", session=s)[1].get("unlocked") is False)
+# the browser just sitting in front: its timer says "visible" (not left), but without touches the idle auto-lock still
+# runs (review 2: a timer that counted as use kept the 5-minute auto-lock from ever firing)
+real_minute, real_auto = server.MINUTE, server.wallet_settings["autolock_minutes"]
+server.MINUTE, server.wallet_settings["autolock_minutes"] = 1.0, 1
+s = W.unlock(PIN)
+server.native_visibility("hidden")
+for _ in range(4):
+    time.sleep(0.4)
+    server.native_visibility("visible")                       # (the browser's timer)
+check("the browser in front with no touches: the idle auto-lock still locks", call("/api/wallet", session=s)[1].get("unlocked") is False)
+s = W.unlock(PIN)
+for _ in range(4):
+    time.sleep(0.4)
+    server.native_visibility("browsing")                      # (a touch now and then)
+check("…with touches (browsing), it stays open", call("/api/wallet", session=s)[1].get("unlocked") is True)
+server.MINUTE, server.wallet_settings["autolock_minutes"] = real_minute, real_auto
 s = W.unlock(PIN)
 s = W.unlock(PIN)
 server.LEAVE_GRACE = 60.0

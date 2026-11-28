@@ -1827,6 +1827,16 @@ def keystore_text():
         return None
 
 
+def keystore_public():
+    """The key file's public LeaderFunding key (hex), or None: which wallet keys a derived LEZ 0.4 account must match
+    to be "this wallet's" (signer04 derived_from)."""
+    try:
+        import signer04 as m4
+        return m4.keystore_leader_public(keystore_text())
+    except Exception:
+        return None
+
+
 def keystore_location():
     """(path, where it came from): `kms.keystore` from the node's effective config, resolved against the config
     file's folder the way the node does it, or keystore.yaml beside the config when the config doesn't say."""
@@ -1884,9 +1894,9 @@ def native_visibility(state):
         else:
             session["hidden_since"], session["hidden_by"] = None, None
             if state == "browsing":
-                # the app's LNS browser is in front (BrowserActivity, every few seconds while it shows): the app is in
-                # use, so its X goes back to the open wallet, not the lock screen (Jef 2026-11-28). Only keeps an
-                # open session going; never opens one. Leaving the app from the browser still starts the minute.
+                # the person touched the app's LNS browser (BrowserActivity.onUserInteraction, at most every few
+                # seconds): the app is in use, so its X goes back to the open wallet (Jef 2026-11-28); with no
+                # touches the idle auto-lock runs as usual (review 2). Never opens a session.
                 session["active"] = time.time()
     return True
 
@@ -3035,6 +3045,8 @@ def node_never_ran():
     return not os.path.isfile(NODE_CFG) or EMBEDDED
 
 
+LEZ04_AFTER_SWAP_FAILED = ("The wallet keys from the backup are in place, but this phone's LEZ 0.4 wallet couldn't be "
+                           "settled (is the phone full?). Nothing of it was deleted. Restore the same backup again.")
 LEZ04_HOLD_SECONDS = 30      # how long a backup restore waits for a running LEZ 0.4 change before it refuses
 
 
@@ -3183,14 +3195,27 @@ def restore_backup_held(s4, live, new_bytes, reported, current, lz, lz_earlier, 
     # replaced (signer04.derive, KEY-DERIVATION.md) is set aside, kept and still shown ("Earlier LEZ account"), so the
     # backup's LEZ 0.4 wallet, or one made from the restored keys, becomes this phone's. One made separately is never
     # moved. (The lock is held, so "busy" can't happen here.)
-    if s4 and current:
-        if s4.set_aside("backup", held=True) == "moved":
-            more, why_more = dict(more, lez04_earlier=True), why_more + ", lez04 earlier set aside"
-    more, why_more = restore_backup_lez04(s4, lz, lz_earlier, more, why_more)
-    if s4 and lz is None and not s4.ready() and os.path.exists(s4.noauto_file):
-        # LEZ 0.4 accounts were removed on purpose before, so none is made by itself from the restored keys: say how
-        more = dict(more, lez04_message="This phone has no LEZ 0.4 account now. To make one from the restored wallet keys: "
-                                        "Wallet → LEZ → Make it from this wallet's keys.")
+    # (whatever show_config() said about the keys before: set_aside never deletes, and keeps a wallet made from the
+    # keys now in place, so it needn't know them; review 2 M1). Every step here is after the swap, so one that fails
+    # is said in the reply, not left as an error page over keys already swapped (review 2 M2).
+    if s4:
+        try:
+            import signer04 as m4
+            if s4.set_aside("backup", held=True, current_pk=m4.keystore_leader_public(new_bytes.decode("utf-8", "replace"))) == "moved":
+                more, why_more = dict(more, lez04_earlier=True), why_more + ", lez04 earlier set aside"
+        except Exception as e:
+            more, why_more = dict(more, lez04="unchecked", lez04_message=LEZ04_AFTER_SWAP_FAILED), why_more + ", lez04 set aside failed " + type(e).__name__
+        else:
+            try:
+                more, why_more = restore_backup_lez04(s4, lz, lz_earlier, more, why_more)
+            except Exception as e:
+                more, why_more = dict(more, lez04="unchecked", lez04_message=LEZ04_AFTER_SWAP_FAILED), why_more + ", lez04 import failed " + type(e).__name__
+            if lz is None and not s4.ready() and os.path.exists(s4.noauto_file):
+                # LEZ 0.4 accounts were removed on purpose before, so none is made by itself from the restored keys
+                more = dict(more, lez04_message="This phone has no LEZ 0.4 account now. To make one from the restored wallet keys: "
+                                                "Wallet → LEZ → Make it from this wallet's keys.")
+    elif lz is not None:
+        more, why_more = restore_backup_lez04(s4, lz, lz_earlier, more, why_more)
     restarted = False
     if NODE_RESTART_CMD:
         try:
@@ -3213,7 +3238,7 @@ def restore_backup_held(s4, live, new_bytes, reported, current, lz, lz_earlier, 
         reply["messages_restored"] = chat_restore(chat, before != msg_key["secret"] if msg_key else False)
     if not restarted:
         reply["manual"] = restart_hint()
-    return 200, reply, "restored"
+    return 200, reply, "restored" + why_more
 
 
 def store_aside_for_new_key(before, msg_key, chat, out=None):
@@ -3728,7 +3753,7 @@ def net04_earlier():
     """This phone's earlier LEZ 0.4 accounts, set aside when a backup replaced the keys they were made from."""
     try:
         s = signer04()
-        return [e["account"] for e in s.earlier()] if s else []
+        return s.earlier_accounts(8) if s else []
     except Exception:
         return []
 
@@ -3977,6 +4002,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             v = s4.view(n.state.get("channel") if n else None)
             v["faucet_info"] = s4.faucet_info() if v["ready"] and not v["faucet"]["used"] else None
             v["backup_needed"] = bool(v["ready"]) and lez04_backed_up() != s4.state()["main"]
+            # made from the wallet keys in place now (so "Make it from this wallet's keys" brings it back after a Remove)
+            df = s4.state()["derived_from"]
+            v["derived_current"] = bool(v["derived"]) and (df is None or df == keystore_public())
             return self.reply(200, v)
         if path == "/api/wallet/accounts":
             if not self.authed():
@@ -4258,7 +4286,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if refused:
                     code, obj = refused
                     return self.reply(403 if code == 401 else code, obj)      # 401 means "locked" to the page
-                code, obj = s4.remove()
+                code, obj = s4.remove(current_pk=keystore_public())
             elif what == "nft/init":
                 code, obj = s4.nft_init(body)
             elif what == "nft/send":

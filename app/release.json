@@ -4,7 +4,7 @@
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
   "index.html": "75f7a2786b01a930f89ae07e88886c3a08211eadb7a5e704ac5d4739866dbe5d",
   "lez04.json": "cb4567db83ce8ea534d18da93731b292435b0c760afe79adee27dcc61b080a89",
-  "lez04.py": "103dce02d271269146d9ca477431af59e67d21c900bb108ab32959878ccc5dd6",
+  "lez04.py": "3c91696dd5da22230aa750dce5de0e0bebc78e82183c94e162294e89ad953ef7",
   "messages/VENDORED.txt": "6fbf95fc9f8f846e65996ac4c9e2179002b631af229d8c222ab19a4a756d98e0",
   "messages/chat-core.js": "b0c42d5a21d1f3a07812cc97204cab28319bf24660e9c058abf2a17e3673e62e",
   "messages/icon.js": "22fcd81680dffc58b3a3c21346c2498cc6864679fe6c40af31457320a6c13592",
@@ -42,7 +42,7 @@
   "net04/name04.js": "72f5b212cb49706baa349f2ec22b82aff7f887bf6246d47390dd2a5b06568183",
   "net04/net04.js": "d6ed8f4cd784dc61aa6cf5a456c5731a68d1ab10ef2d2173447b32c4e1281c6e",
   "net04/nft.js": "9344a2be4cdf6e3c4900fc5b3249ddd023f2f21a96a0281ad52442554b1ce7ba",
-  "net04/sign04.js": "27f033fb53475b3b3c3d478ef49a626e4a455f59db1bdfffb4c73c4145daaf86",
+  "net04/sign04.js": "08bf2b241463658eebccd26a01144a9fac1e566802604ab4e6e9fcc5ae4b51cb",
   "noble-curves/LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
   "noble-curves/abstract/curve.js": "dbaeee3b41ff47efb76b78e14170fe4dda7c7ecdc387c402f16c5118e0bac356",
   "noble-curves/abstract/edwards.js": "f24a9c221a549a8fff259eb8f245ab0dc17679b13c532c3970d91acc4df9fffd",
@@ -56,8 +56,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "e51071112948b728b6cf82045ed6626adf7feebb3786fc2a34d8c22438ffb0f1",
-  "signer04.py": "13b730a9ef4acd858b800aa39807a31d5b1b699ca31190d06913dca9c72b9d87"
+  "server.py": "04b9ec8ae0300c7b7ae9d9250e6f4b3e36427ea950e01d16a61b98aaec6bc3d3",
+  "signer04.py": "7fa016186626708bfd2342e1a5b40f969d2fbabf01b9aa9f44046709f9557caf"
  },
  "version": "0.9.35"
 }
