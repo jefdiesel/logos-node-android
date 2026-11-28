@@ -2,9 +2,9 @@
  "files": {
   "bip39/LICENSE": "3e5a99dd01eaf19bdbbc4146245dab4a7791569467adc03a1790d91a7163d04f",
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
-  "index.html": "b86bbbd4b08ee35a6ee69ff321c3c2e4e45dd7901a8b2f153f53d5d13f8f6ac9",
+  "index.html": "03ac67f4c4c5ce8cbc273941e0588e50528d5d26ebb5e42b744b4accee629a07",
   "lez04.json": "cb4567db83ce8ea534d18da93731b292435b0c760afe79adee27dcc61b080a89",
-  "lez04.py": "22965563e78d41449929529e03b696d2631c486947776c7569655686e01f62f6",
+  "lez04.py": "103dce02d271269146d9ca477431af59e67d21c900bb108ab32959878ccc5dd6",
   "messages/VENDORED.txt": "6fbf95fc9f8f846e65996ac4c9e2179002b631af229d8c222ab19a4a756d98e0",
   "messages/chat-core.js": "b0c42d5a21d1f3a07812cc97204cab28319bf24660e9c058abf2a17e3673e62e",
   "messages/icon.js": "22fcd81680dffc58b3a3c21346c2498cc6864679fe6c40af31457320a6c13592",
@@ -39,10 +39,10 @@
   "net04/fonts/OFL-FiraCode.txt": "926041dac670e6922505e35ac1661a4e8d20f1ffeabbbcb5edb5544370702369",
   "net04/fonts/OFL-Gloock.txt": "321e28d45a430e017d9d1d6a47ef1fd261aad354723b014cf1933a765036c311",
   "net04/fonts/VENDORED.txt": "fa96ba64ea739becfb01f3edd79acf20cf0eb77f18c067512d9fc2340e9221a6",
-  "net04/name04.js": "35d66ac69e8df169a21fff568ff30c9940017e87a6bdf2274b9739cbf46f8dc0",
-  "net04/net04.js": "338edc67ba5383720b29229b145a72a610d1aa409ca1ea2201777b29767c6aca",
+  "net04/name04.js": "72f5b212cb49706baa349f2ec22b82aff7f887bf6246d47390dd2a5b06568183",
+  "net04/net04.js": "d6ed8f4cd784dc61aa6cf5a456c5731a68d1ab10ef2d2173447b32c4e1281c6e",
   "net04/nft.js": "9344a2be4cdf6e3c4900fc5b3249ddd023f2f21a96a0281ad52442554b1ce7ba",
-  "net04/sign04.js": "7840b5a3ea8dd1c9331027d148f2cd87c2803085723ffcb38fe9a905ef16f6b8",
+  "net04/sign04.js": "461c7f367278448e8b935b04b2a0913f92d1030c33f89ce52a17b54dffeb711b",
   "noble-curves/LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
   "noble-curves/abstract/curve.js": "dbaeee3b41ff47efb76b78e14170fe4dda7c7ecdc387c402f16c5118e0bac356",
   "noble-curves/abstract/edwards.js": "f24a9c221a549a8fff259eb8f245ab0dc17679b13c532c3970d91acc4df9fffd",
@@ -56,8 +56,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "b1891dbb56ce06630147f92e488b344d3d9ef85cc9775d29430db9bc68a9cd7c",
-  "signer04.py": "ce93e8b5eb27f8dbdf76e7411ef07e5b38f3e82b345640e6067bd73394b93202"
+  "server.py": "22cdb0ef8c33c7acf7d72e8d5d7cf3416cb445e129006226d664ce13522a44cf",
+  "signer04.py": "df0e0b79ef17eb3097c7383271566cdb95a795fcb6d1621ddb2dd9a85d3a0cf6"
  },
- "version": "0.9.34"
+ "version": "0.9.35"
 }

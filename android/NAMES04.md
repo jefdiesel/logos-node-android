@@ -31,7 +31,7 @@ actions stay off on the phone: they need a RISC Zero proof, and a phone has no p
 
 ## The accounts: made from the wallet's own keys, or a recovery phrase
 
-**Since 2026-11-28 (branch wallet-04-fix, not shipped; Jef: one wallet):** the phone's LEZ 0.4 account is made by
+**Since app 0.5.35 (web app 0.9.35; Jef 2026-11-28, one wallet; held for the independent key review):** the phone's LEZ 0.4 account is made by
 itself from the node wallet's own `LeaderFunding` secret (HKDF-SHA256, label `names-wallet/lez04/v1`, to a 24-word
 phrase, then the restore below), the first time the unlocked Wallet asks for it, so the card below normally never shows.
 An app backup brings both back. A wallet made separately (the two choices below, or a backup's) is never replaced.

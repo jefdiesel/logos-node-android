@@ -1,6 +1,6 @@
 # Changes
 
-## Next (branch wallet-04-fix, not released; version numbers left to the release)
+## Android 0.5.35 (versionCode 46), web app 0.9.35
 
 - **The node starts by itself again** (`AutoStart.kt`, `android/README.md` "Starting by itself"): after an app update,
   after the phone restarts, and when the wallet is opened, if the person had it running (Start/Stop are remembered
