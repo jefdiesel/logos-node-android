@@ -96,6 +96,7 @@ python3 tests/sign04_test.py             # the LEZ 0.4 signer: restore from the 
 CHROME=/path/to/chrome node tests/sign04_ui.mjs  # sending on LEZ 0.4 at 360 px (SHOTS=<folder> for screenshots)
 node tests/nft04_test.mjs                 # the LNS name card: size rule, line breaks, what it draws
 CHROME=/path/to/chrome node tests/nft04_ui.mjs   # the NFTs screen at 360 px in headless Chrome
+CHROME=/path/to/chrome node tests/contrast_ui.mjs  # WCAG AA text contrast, every screen, light and dark (tests/contrast_check.mjs)
 node tests/chat_test.mjs                  # chats: 1:1, history, key changes, backup and restore
 node tests/msg_v2_test.mjs                # Requests, padding, safety codes, store and inbox safety
 node tests/msg_hostile_test.mjs           # hostile sender names never stop the chats

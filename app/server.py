@@ -1872,7 +1872,7 @@ def native_visibility(state):
     WebView may not send it). An absence longer than LEAVE_GRACE locks first; "visible" only ends the absence (it
     doesn't count as use). There is no HTTP route to this: only code in the app's own process calls it. Returns True
     if a session was open."""
-    if not EMBEDDED or state not in ("hidden", "visible"):
+    if not EMBEDDED or state not in ("hidden", "visible", "browsing"):
         return False
     session_expire()
     with lock:
@@ -1883,6 +1883,11 @@ def native_visibility(state):
                 session["hidden_since"], session["hidden_by"] = time.time(), "app"
         else:
             session["hidden_since"], session["hidden_by"] = None, None
+            if state == "browsing":
+                # the app's LNS browser is in front (BrowserActivity, every few seconds while it shows): the app is in
+                # use, so its X goes back to the open wallet, not the lock screen (Jef 2026-11-28). Only keeps an
+                # open session going; never opens one. Leaving the app from the browser still starts the minute.
+                session["active"] = time.time()
     return True
 
 

@@ -19,6 +19,18 @@
   review before it ships.**
 - **LEZ is a row under Tokens** next to the Logos coins, with its balance and "LEZ 0.4, a separate test network";
   picking it shows the LEZ 0.4 part in place of Logos' Send / Receive / Activity.
+- **Key review 1 fixes** (`android/KEY-DERIVATION.md`, "Review 1"):
+  - A backup restore waits for a running LEZ 0.4 change, else refuses with nothing changed.
+  - The restore swaps the key file first, then sets the old account aside.
+  - Making the account reads the keys only under the lock.
+  - Backups carry the "derived" mark and the earlier accounts.
+  - Remove texts fit a derived account.
+- **"History starts here" is gone** from Logos' Activity. With nothing else to show, it says "No activity yet".
+- **Browser: X goes back to the open wallet**, not the lock screen (the browser counts as being in the app).
+- **WCAG AA contrast, light and dark:**
+  - The browser's dialogs (verification details, external link) draw in its own palette.
+  - `BrowserPaletteTest` checks every pair. `tests/contrast_ui.mjs` measures every wallet screen in both themes (all
+    pass).
 - **LEZ 0.4 wording**: "Add a LEZ 0.4 account" (was "Set up your LEZ 0.4 wallet"), and one line saying LEZ 0.4 is a
   separate test network from the Logos coins, with its own account. `sign04_ui` fails if "set up your wallet"
   shows on the Wallet.

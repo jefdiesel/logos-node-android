@@ -53,7 +53,7 @@ object WalletLock {
      * it starts the minute. "visible" never reopens a locked wallet. Blocks; off the main thread. Failures are ignored.
      */
     fun report(context: Context, state: String) {
-        if (state != "visible" && state != "hidden") return
+        if (state != "visible" && state != "hidden" && state != "browsing") return
         try {
             context.contentResolver.call(Uri.parse("content://${authority(context)}"), VISIBILITY, state, null)
         } catch (e: Exception) {
@@ -78,7 +78,7 @@ object WalletLock {
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
             // not exported, so only this app's uid gets here; checked again anyway
             val ours = Binder.getCallingUid() == Process.myUid()
-            if (ours && method == VISIBILITY && (arg == "visible" || arg == "hidden")) {
+            if (ours && method == VISIBILITY && (arg == "visible" || arg == "hidden" || arg == "browsing")) {
                 visibilityInProcess(arg)
                 return Bundle()
             }

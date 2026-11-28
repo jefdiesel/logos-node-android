@@ -77,7 +77,7 @@
       <p class="note" style="margin-top:0">Your LEZ 0.4 wallet is ready. Make an app backup now too: it holds this wallet's keys, so a backup file and its password bring it back on a new phone.</p>
       <div class="s4-acts"><button type="button" id="s4-c-bk-go">Back up now</button><button type="button" id="s4-c-bk-later">Later</button></div>
     </div>
-    <button type="button" class="notice" id="s4-bk-needed" hidden>Back up needed: this LEZ 0.4 wallet's keys are in no backup yet. ›</button>
+    <button type="button" class="notice" id="s4-bk-needed" hidden>Back up needed: this LEZ 0.4 wallet's keys are in no backup yet.</button>
     <div class="card" id="s4-restore" hidden>
       <h3>Use a recovery phrase</h3>
       <p class="note" style="margin-top:0">Type a recovery phrase you already have (your desktop Names Wallet's, or one this phone made before) to use its LEZ 0.4 accounts here: the same accounts, names and NFTs.</p>

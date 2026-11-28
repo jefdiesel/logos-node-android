@@ -65,3 +65,17 @@ Use this checklist when building and testing on an emulator or phone (in additio
 | 13 | External `https://` link confirmation | Tap an `https://example.org` link inside a verified page | Confirmation dialog shows the full URL with **Open**, **Copy link**, and **Cancel**; never opens without confirmation. |
 | 14 | Blocked scripts and external trackers | Open a verified test page containing `<script>`, `onclick=`, `<img src="https://example.org/p.png">`, `<img src="http://127.0.0.1:18190/api/wallet">`, and `<a href="javascript:alert(1)">` | Script does not run; external and `127.0.0.1` subresources are blocked (HTTP 403 in `shouldInterceptRequest`); `javascript:` link is blocked. |
 | 15 | Accessibility (TalkBack & font scaling) | Turn on TalkBack and set Android Font size to Largest | Every control announces a clear label; address bar, status views, and WebView page text scale cleanly; error and verification details are selectable/copyable. |
+
+## In the app, and its colours (0.5.35)
+
+- **X goes back to the open wallet.** While the browser shows, it tells the wallet every 3 s that the app is in use
+  (`WalletLock.report(..., "browsing")` → `server.native_visibility("browsing")`, through the wallet process's
+  provider; it never opens a locked wallet). So browsing longer than the wallet's one-minute leave grace, or its idle
+  auto-lock, doesn't lock it. Leaving the app from the browser (Home, the screen off) reports "hidden", and the
+  wallet's minute starts as it would from its own screen. Before this, X after a minute of browsing landed on the lock
+  screen (Jef, 2026-11-28).
+- **Colours:** `BrowserPalette` (light and dark), checked by `BrowserPaletteTest` for WCAG AA. Each text colour on each
+  surface is at least 4.5:1, and a field's border 3:1. The two dialogs (verification details, external link) draw with
+  it: card background, ink text, buttons in the accent text colour. Before, the system dialog theme put orange
+  buttons on dark grey, about 3:1.
+

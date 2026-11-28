@@ -1620,10 +1620,12 @@ async function loadHistory() {
   const r = await api("/api/wallet/history?limit=50");
   if (r.status === 401) return lockedNow();
   if (!r.ok) return;
-  const es = r.data.entries || [];
+  // (the "tracking started" mark, the balance when this wallet began keeping its history, isn't activity: Jef
+  // 2026-11-28, "remove History starts here"; it read as the wallet's balance on the front page)
+  const es = (r.data.entries || []).filter(e => e.kind !== "tracking started");
   const warn = r.data.warning ? [Object.assign(document.createElement("p"), { className: "msg warn", textContent: r.data.warning })] : [];
   $("hist").replaceChildren(...warn, ...(es.length ? es.map(histRow) : [Object.assign(document.createElement("p"), { className: "note",
-    textContent: "History starts from when this wallet started tracking, once the node is online. Earlier activity isn't listed." })]));
+    textContent: "No activity yet. Coins sent and received from now on show here." })]));
 }
 let popItems = [], afterUnlock = true;
 async function checkReceipts() {

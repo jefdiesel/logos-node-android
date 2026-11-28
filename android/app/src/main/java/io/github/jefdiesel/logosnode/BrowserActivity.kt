@@ -106,53 +106,9 @@ class BrowserActivity : Activity() {
     private class PageDoc(val url: String, val html: ByteArray)
     @Volatile private var pageDoc: PageDoc? = null
 
-    private data class Palette(
-        val bg: Int,
-        val card: Int,
-        val ink: Int,
-        val dim: Int,
-        val line: Int,
-        val field: Int,
-        val fieldLine: Int,
-        val accent: Int,
-        val accentInk: Int,
-        val accentText: Int,
-        val warn: Int,
-        val bad: Int,
-    )
-
-    private val palette: Palette
-        get() = if (darkMode) {
-            Palette(
-                bg = Color.rgb(0x11, 0x11, 0x0F),
-                card = Color.rgb(0x20, 0x1F, 0x1B),
-                ink = Color.rgb(0xED, 0xEA, 0xE2),
-                dim = Color.rgb(0xA2, 0x9D, 0x91),
-                line = Color.rgb(0x3A, 0x38, 0x32),
-                field = Color.rgb(0x16, 0x16, 0x13),
-                fieldLine = Color.rgb(0x7D, 0x78, 0x6E),
-                accent = Color.rgb(0xF0, 0x79, 0x4A),
-                accentInk = Color.rgb(0x1B, 0x1A, 0x17),
-                accentText = Color.rgb(0xF0, 0x79, 0x4A),
-                warn = Color.rgb(0xD9, 0xB4, 0x5F),
-                bad = Color.rgb(0xE8, 0x80, 0x6F),
-            )
-        } else {
-            Palette(
-                bg = Color.rgb(0xF4, 0xF2, 0xEC),
-                card = Color.rgb(0xFF, 0xFE, 0xFB),
-                ink = Color.rgb(0x1B, 0x1A, 0x17),
-                dim = Color.rgb(0x6D, 0x69, 0x60),
-                line = Color.rgb(0xD6, 0xD1, 0xC4),
-                field = Color.rgb(0xF7, 0xF5, 0xEF),
-                fieldLine = Color.rgb(0x8A, 0x84, 0x76),
-                accent = Color.rgb(0xE8, 0x66, 0x2F),
-                accentInk = Color.rgb(0x1B, 0x1A, 0x17),
-                accentText = Color.rgb(0xA8, 0x47, 0x0C),
-                warn = Color.rgb(0x7F, 0x5D, 0x0C),
-                bad = Color.rgb(0xA8, 0x32, 0x2A),
-            )
-        }
+    // its colours, light and dark: BrowserPalette (checked for WCAG AA contrast by BrowserPaletteTest)
+    private val palette: BrowserPalette
+        get() = BrowserPalette.of(darkMode)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -182,7 +138,32 @@ class BrowserActivity : Activity() {
         applyTextScaling()
     }
 
+    // ---- in the app: while this screen shows, the wallet counts as in use, so X goes back to it open (Jef 2026-11-28:
+    // "closing the Browser with X must return to the app's wallet, not the lock screen"). Through WalletLock's provider
+    // in the wallet's process (server.native_visibility("browsing")): it never unlocks a locked wallet. Leaving the
+    // app from here (Home, the screen off) reports "hidden", so the wallet's minute starts as from its own screen.
+    private val inApp = object : Runnable {
+        override fun run() {
+            io.execute { WalletLock.report(this@BrowserActivity, "browsing") }
+            main.postDelayed(this, IN_APP_EVERY_MS)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        main.removeCallbacks(inApp)
+        main.post(inApp)
+    }
+
+    override fun onStop() {
+        main.removeCallbacks(inApp)
+        // left the app from here; not when going back to the wallet's screen (finishing): that screen reports itself
+        if (!isFinishing) io.execute { WalletLock.report(this, "hidden") }
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        main.removeCallbacks(inApp)
         navGen.incrementAndGet()
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
@@ -873,8 +854,8 @@ class BrowserActivity : Activity() {
             setTextIsSelectable(true)
         }
         AlertDialog.Builder(this)
-            .setTitle("Open external link?")
-            .setView(messageView)
+            .setCustomTitle(dialogTitle("Open external link?"))
+            .setView(messageView.also { it.setTextColor(palette.ink); it.setLinkTextColor(palette.accentText) })
             .setPositiveButton("Open") { _, _ ->
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -887,7 +868,33 @@ class BrowserActivity : Activity() {
                 Toast.makeText(this, "Link copied.", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create().also { styled(it) }
+    }
+
+    /** A dialog's title in the browser's colours (AA in light and dark: BrowserPaletteTest). */
+    private fun dialogTitle(text: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(palette.ink)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        setPadding(dp(22), dp(20), dp(22), dp(4))
+        isFocusable = true
+        contentDescription = text
+    }
+
+    /**
+     * Shows a dialog drawn in the browser's palette: its card colour behind, ink text, buttons in the accent text colour
+     * (not the system dialog theme's orange on dark grey, about 3:1; Jef 2026-11-28, "WCAG AA in light and dark").
+     */
+    private fun styled(d: AlertDialog) {
+        val p = palette
+        d.setOnShowListener {
+            d.window?.setBackgroundDrawable(GradientDrawable().apply { setColor(p.card); cornerRadius = dp(16).toFloat() })
+            for (w in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+                d.getButton(w)?.apply { setTextColor(p.accentText); setBackgroundColor(p.card); minHeight = dp(48) }
+            }
+        }
+        d.show()
     }
 
     private fun showVerificationDetails() {
@@ -921,15 +928,16 @@ class BrowserActivity : Activity() {
             setPadding(dp(22), dp(14), dp(22), dp(8))
             setTextIsSelectable(true)
         }
+        view.setTextColor(palette.ink)
         AlertDialog.Builder(this)
-            .setTitle("Verification details")
+            .setCustomTitle(dialogTitle("Verification details"))
             .setView(view)
             .setPositiveButton("Close", null)
             .setNegativeButton("Copy details") { _, _ ->
                 copyToClipboard("LNS verification", detailText)
                 Toast.makeText(this, "Details copied.", Toast.LENGTH_SHORT).show()
             }
-            .show()
+            .create().also { styled(it) }
     }
 
     // ---- Config & settings helpers ----
@@ -1007,6 +1015,7 @@ class BrowserActivity : Activity() {
 
     companion object {
         const val EXTRA_INITIAL_URL = "initial_url"
+        const val IN_APP_EVERY_MS = 3_000L          // how often the browser tells the wallet it is still in front
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }

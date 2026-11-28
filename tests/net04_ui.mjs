@@ -88,6 +88,8 @@ const again = async () => { await js(`openSettings(); true`); await toWallet(); 
 await waitFor("the Logos coins and LEZ, both rows under Tokens", `(() => { const r = [...document.querySelectorAll("#tokens .tok")].map(b => b.id);
   return r.join(",") === "tok-logos,tok-lez04" && document.getElementById("tok-lez04").offsetParent !== null; })()`);
 check("the LEZ row says it is a separate network", /LEZ 0\.4, a separate test network/.test(await js(`document.getElementById("tok-lez04").innerText`)));
+await waitFor("Logos' Activity: no 'History starts here' row (Jef 2026-11-28), a plain line instead", `(() => { const h = document.getElementById("hist").innerText;
+  return !/History starts here/.test(h) && !/Earlier activity isn't listed/.test(h) && /No activity yet\./.test(h); })()`, 15000);
 check("Logos picked first: its tabs show, LEZ 0.4's part doesn't", await js(`document.querySelector(".wtabs").offsetParent !== null && document.getElementById("net04").offsetParent === null`));
 await js(`document.getElementById("tok-lez04").click(); true`);
 await waitFor("LEZ picked: its part shows under the list, Logos' tabs and node line go", `document.getElementById("net04").offsetParent !== null && document.querySelector(".wtabs").offsetParent === null
