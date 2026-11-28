@@ -243,14 +243,16 @@ for (const width of [360, 412]) {
     await js(`loadAccounts(); true`);
     await waitFor(`${width} px: the balance shows ${want}`, `document.getElementById("bal-total").firstChild && document.getElementById("bal-total").firstChild.textContent === ${JSON.stringify(want)}`);
     await sleep(100);
-    const m = await js(`(() => { const e = document.getElementById("bal-total"), c = e.closest(".card").getBoundingClientRect(), r = e.getBoundingClientRect(), u = e.querySelector(".unit").getBoundingClientRect();
-      return { px: parseFloat(getComputedStyle(e).fontSize), fits: e.scrollWidth <= e.clientWidth, inCard: r.left >= c.left && r.right <= c.right && u.right <= c.right,
-               oneLine: Math.abs(u.top - r.top) < parseFloat(getComputedStyle(e).fontSize) && r.height < parseFloat(getComputedStyle(e).fontSize) * 1.6,
+    // (no unit after the number since 0.5.36: the row's name says what it is; Jef 2026-11-28)
+    const m = await js(`(() => { const e = document.getElementById("bal-total"), c = e.closest(".card").getBoundingClientRect(), r = e.getBoundingClientRect();
+      return { px: parseFloat(getComputedStyle(e).fontSize), fits: e.scrollWidth <= e.clientWidth, inCard: r.left >= c.left && r.right <= c.right,
+               noUnit: !e.querySelector(".unit") && /^[0-9,]+$/.test(e.textContent.trim()),
+               oneLine: r.height < parseFloat(getComputedStyle(e).fontSize) * 1.6,
                pageFits: document.documentElement.scrollWidth <= innerWidth }; })()`);
     console.log(`     ${width} px, ${want}: ${m.px} px`);
-    // in its token row: 18 px, smaller only as the digits grow; 14 px or more up to 100 billion, 9 px for the largest u64
+    // in its token row: big (26 px), smaller only as the digits grow; 14 px or more up to 100 billion, 9 px for the largest u64
     const floor = n.length >= 20 ? 9 : 14;
-    check(`${width} px, ${want}: one line, inside the card, no sideways scroll, ${floor} to 18 px`, m.fits && m.inCard && m.oneLine && m.pageFits && m.px >= floor && m.px <= 18, m);
+    check(`${width} px, ${want}: one line, inside the card, no unit, no sideways scroll, ${floor} to 26 px`, m.fits && m.inCard && m.oneLine && m.noUnit && m.pageFits && m.px >= floor && m.px <= 26 && (n.length > 12 || m.px >= 24), m);
     if (width === 360 && n === "18446744073709551615") await shot("wallet-home-big-balance");
   }
 }
@@ -304,7 +306,7 @@ const tooMuch = async () => {
 let sendErr = await tooMuch();
 check("hidden: Send's error leaves out what the account holds", /^\S.* holds less than 999,999,999,999 Logos\.$/.test(sendErr) && !/[0-9],[0-9]{3} Logos, less/.test(sendErr), sendErr);
 await click("#b-eye");
-await waitFor("shown once more", `/[0-9] Logos|[0-9]Logos/.test(document.getElementById("bal-total").textContent) && localStorage.getItem("balance-hidden") === null`);
+await waitFor("shown once more", `/^[0-9][0-9,]*$/.test(document.getElementById("bal-total").textContent.trim()) && localStorage.getItem("balance-hidden") === null`);
 sendErr = await tooMuch();
 check("shown: Send's error says what the account holds", / holds [0-9,]+ Logos, less than 999,999,999,999 Logos\.$/.test(sendErr), sendErr);
 await js(`document.getElementById("to").value = ""; document.getElementById("amount").value = ""; true`);
@@ -421,9 +423,9 @@ const INVENTORY = {
          show: ["h-s-fp", "h-s-lock", "al-min", "al-grace", "b-lock"] },
   upd: { all: ["s-upd", "h-s-upd", "s-version", "upd", "upd-text", "upd-go", "b-upd-fp", "l-upd-pin", "upd-pin", "b-upd", "m-upd", "b-upd-check", "m-upd-check", "upd-embedded", "upd-src"],
          show: ["s-version", "b-upd-check", "upd-src"] },
-  bk: { all: ["s-bk", "h-s-bk", "bk-state", "bk", "f-bk", "bk-what", "bk-pw1", "bk-show", "bk-short", "bk-pw2-row", "bk-pw2", "bk-hist", "bk-pin", "b-bk", "m-bk", "bk-done", "bk-name", "bk-who",
+  bk: { all: ["s-bk", "h-s-bk", "bk-state", "bk", "f-bk", "bk-what", "bk-pw1", "bk-show", "bk-count", "bk-short", "bk-pw2-row", "bk-pw2", "bk-match", "bk-hist", "bk-pin", "b-bk", "m-bk", "bk-done", "bk-name", "bk-who",
               "s-rs", "h-s-rs", "rs", "rs-file", "rs-step2", "rs-compare", "rs-warn", "rs-msg", "rs-pw", "rs-show", "rs-pin", "rs-ok", "b-rs", "m-rs"],
-        show: ["h-s-bk", "bk-state", "bk-what", "bk-pw1", "bk-show", "bk-pw2", "bk-hist", "bk-pin", "b-bk", "h-s-rs", "rs-file"] },
+        show: ["h-s-bk", "bk-state", "bk-what", "bk-pw1", "bk-show", "bk-count", "bk-pw2", "bk-hist", "bk-pin", "b-bk", "h-s-rs", "rs-file"] },
   about: { all: ["s-about", "h-s-about", "about-version", "about-upd", "about-talk"], show: ["about-version", "about-talk"] },
   look: { all: ["s-look", "h-s-look", "th-system", "th-light", "th-dark"], show: ["th-system", "th-light", "th-dark"] },
   // Your name on LEZ 0.4 (/net04/name04.js, 0.9.33): the LEZ 0.3 one's ids went with it
@@ -437,7 +439,7 @@ const WORDS = {
   node: ["blocks on this device", "State", "Nodes connected", "New blocks a minute"],
   sec: ["Fingerprint unlock", "Auto-lock", "Locks after this long without use", "after you leave the app", "Lock now"],
   upd: ["Installed version", "Check for updates", "Updates come from the project's GitHub repository"],
-  bk: ["Back up", "Saves this wallet", "Backup password (at least 8 characters)", "Include message history", "Save backup file", "Restore from a backup", "Restoring replaces this wallet's accounts"],
+  bk: ["Back up", "Saves this wallet", "Backup password", "At least 8 characters.", "Include message history", "Save backup file", "Restore from a backup", "Restoring replaces this wallet's accounts"],
   about: ["Version", "This page is served by the app on this device", "Testnet."],
   look: ["System", "Light", "Dark"],
   name: ["LNS name", "Register this name", "About 20 minutes", "A deposit of 1,000,000 test LEZ"],
@@ -558,6 +560,20 @@ await waitFor("the no-backup notice shows", `!document.getElementById("n-bk").hi
 await click("#n-bk");
 await stWait("the no-backup notice opens Backup & restore", "bk");
 await waitFor("with the cursor in the backup password", `document.activeElement && document.activeElement.id === "bk-pw1"`);
+// the password's rule up front, checked as it is typed; the repeat says at once if it doesn't match; Save waits (Jef 2026-11-28)
+const typeIn = (id, v) => js(`(() => { const e = document.getElementById(${JSON.stringify(id)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event("input", { bubbles: true })); return true; })()`);
+const bkSays = () => js(`({ count: document.getElementById("bk-count").textContent, match: document.getElementById("bk-match").hidden ? "" : document.getElementById("bk-match").textContent, off: document.getElementById("b-bk").disabled })`);
+let bs = await bkSays();
+check("backup: the rule shows before typing, Save off", bs.count === "At least 8 characters." && bs.off, bs);
+await typeIn("bk-pw1", "abcde"); bs = await bkSays();
+check("backup: 5 typed: '5 of 8 characters: 3 more.', Save off", bs.count === "5 of 8 characters: 3 more." && bs.off, bs);
+await typeIn("bk-pw1", "abcdefgh"); await typeIn("bk-pw2", "abcdefgx"); await typeIn("bk-pin", "246813"); bs = await bkSays();
+check("backup: 8 typed: enough; a repeat that differs says so at once; Save still off", bs.count === "8 characters: enough." && bs.match === "It doesn't match the password above." && bs.off, bs);
+await typeIn("bk-pw2", "abcd"); bs = await bkSays();
+check("backup: a repeat still being typed: 'Keep typing'", bs.match === "Keep typing: it doesn't match yet." && bs.off, bs);
+await typeIn("bk-pw2", "abcdefgh"); bs = await bkSays();
+check("backup: they match, the PIN is in: Save on", bs.match === "They match." && !bs.off, bs);
+for (const id of ["bk-pw1", "bk-pw2", "bk-pin"]) await typeIn(id, "");
 await js(`document.activeElement.blur(); true`);
 await click("#b-settings-back");
 await stWait("Back from there returns to the wallet", "closed");

@@ -121,7 +121,7 @@ input[type=checkbox]{border:0}
 input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
 button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .syncline{margin:12px 0 0;font-size:15px}.syncline:empty{display:none}.syncline.ok{color:var(--ok)}.syncline.warn{color:var(--warn)}
-.hint{font-size:12.5px;color:var(--dim);margin:5px 0 0}.hint.warn{color:var(--warn)}
+.hint{font-size:12.5px;color:var(--dim);margin:5px 0 0}.hint.warn{color:var(--warn)}.hint.ok{color:var(--ink)}
 .pwrow{display:flex;gap:8px}.pwrow input{flex:1;min-width:0}.pwrow button{flex:none;min-width:72px}
 input.pin{-webkit-text-security:disc;text-security:disc;letter-spacing:.2em}
 input.mono{font-family:var(--mono);font-size:14px}
@@ -411,15 +411,17 @@ html.relock body{visibility:hidden}
       <div id="bk">
         <form id="f-bk" autocomplete="off">
           <p class="note" id="bk-what">Saves this wallet as an encrypted file. The file is locked with a backup password you choose here, not your PIN. Use a long one you won't forget.</p>
-          <label for="bk-pw1">Backup password (at least 8 characters)</label>
+          <label for="bk-pw1">Backup password</label>
           <div class="pwrow">
-            <input id="bk-pw1" type="password" minlength="8" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
+            <input id="bk-pw1" type="password" minlength="8" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required aria-describedby="bk-count">
             <button type="button" id="bk-show" aria-controls="bk-pw1" aria-pressed="false">Show</button>
           </div>
+          <p class="hint" id="bk-count" aria-live="polite">At least 8 characters.</p>
           <p class="hint warn" id="bk-short" hidden>A short password is easier to guess if someone gets this file. 12 or more characters, or four random words, is safer.</p>
           <div id="bk-pw2-row">
             <label for="bk-pw2">Repeat the backup password</label>
-            <input id="bk-pw2" type="password" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+            <input id="bk-pw2" type="password" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-describedby="bk-match">
+            <p class="hint" id="bk-match" aria-live="polite" hidden></p>
           </div>
           <label for="bk-pin">Your PIN</label>
           <input id="bk-pin" class="pin" type="text" inputmode="numeric" maxlength="12" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
@@ -969,7 +971,7 @@ $("n-upd").addEventListener("click", () => openSettings("s-upd", $("b-upd-fp").h
 const pinOk = v => /^\d{6,12}$/.test(v);
 function pinButtons() {
   $("b-upd").disabled = !pinOk($("upd-pin").value);
-  $("b-bk").disabled = !pinOk($("bk-pin").value);
+  bkCheck();
   $("b-rs").disabled = !pinOk($("rs-pin").value) || !$("rs-ok").checked || !rsDoc;
   $("b-nfp-on").disabled = !pinOk($("nfp-pin").value);
 }
@@ -1480,14 +1482,30 @@ $("b-rs").addEventListener("click", async () => {
 function showPw(input, btn, shown) { $(input).type = shown ? "text" : "password"; $(btn).textContent = shown ? "Hide" : "Show"; $(btn).setAttribute("aria-pressed", String(shown)); }
 $("bk-show").addEventListener("click", () => {
   const shown = $("bk-pw1").type === "password"; showPw("bk-pw1", "bk-show", shown);
-  $("bk-pw2-row").hidden = shown; $("bk-pw2").value = "";
+  $("bk-pw2-row").hidden = shown; $("bk-pw2").value = ""; bkCheck();
 });
 $("rs-show").addEventListener("click", () => showPw("rs-pw", "rs-show", $("rs-pw").type === "password"));
-$("bk-pw1").addEventListener("input", () => { const n = $("bk-pw1").value.length; $("bk-short").hidden = n === 0 || n >= 12; });
+$("bk-pw1").addEventListener("input", () => { const n = $("bk-pw1").value.length; $("bk-short").hidden = n === 0 || n >= 12; bkCheck(); });
+$("bk-pw2").addEventListener("input", bkCheck);
+// the backup password's rule, said up front and checked as it is typed (Jef 2026-11-28: it was only refused on Save):
+// "At least 8 characters" -> "5 of 8 characters" -> "8 characters: enough"; the repeat says at once if it doesn't match;
+// Save stays off until the password, the repeat (while hidden) and the PIN are all right
+function bkCheck() {
+  const p1 = $("bk-pw1").value, p2 = $("bk-pw2").value, n = p1.length, shown = $("bk-pw1").type !== "password";
+  const c = $("bk-count");
+  c.className = "hint" + (n > 0 && n < 8 ? " warn" : n >= 8 ? " ok" : "");
+  c.textContent = n === 0 ? "At least 8 characters." : n < 8 ? n + " of 8 characters: " + (8 - n) + " more." : n + " characters: enough.";
+  const mm = $("bk-match");
+  mm.hidden = shown || p2 === "";
+  mm.className = "hint" + (p2 && p1 !== p2 ? " warn" : " ok");
+  mm.textContent = !p2 ? "" : p1 === p2 ? "They match." : p1.startsWith(p2) ? "Keep typing: it doesn't match yet." : "It doesn't match the password above.";
+  $("b-bk").disabled = !(n >= 8 && (shown || p1 === p2) && pinOk($("bk-pin").value));
+}
+bkCheck();
 function resetBackup() {
   for (const id of ["bk-pw1", "bk-pw2", "bk-pin"]) $(id).value = "";
   showPw("bk-pw1", "bk-show", false); $("bk-pw2-row").hidden = false; $("bk-short").hidden = true;
-  $("m-bk").textContent = ""; $("b-bk").disabled = true;
+  $("m-bk").textContent = ""; bkCheck();
 }
 $("f-bk").addEventListener("submit", async e => {
   e.preventDefault(); const m = $("m-bk"); m.className = "msg bad"; m.textContent = ""; $("bk-done").hidden = true;
@@ -1495,8 +1513,9 @@ $("f-bk").addEventListener("submit", async e => {
   if (!pinOk($("bk-pin").value)) return void (m.textContent = "Enter your PIN: 6 to 12 digits.");
   if (p1.length < 8) return void (m.textContent = "The backup password must be at least 8 characters.");
   if ($("bk-pw1").type === "password" && p1 !== p2) return void (m.textContent = "The two backup passwords don't match.");
-  $("b-bk").disabled = true; m.className = "msg"; m.textContent = "Encrypting. This takes a few seconds.";
+  $("b-bk").disabled = true; $("b-bk").textContent = "Saving…"; m.className = "msg"; m.textContent = "Encrypting. This takes a few seconds.";
   const r = await api("/api/wallet/backup", { password: p1, pin: $("bk-pin").value });
+  $("b-bk").textContent = "Save backup file";
   $("bk-pin").value = ""; pinButtons();
   if (r.status === 401) return lockedNow();
   if (!r.ok) return void (m.className = "msg bad", m.textContent = r.data.error || "The backup couldn't be made.");
