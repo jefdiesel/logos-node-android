@@ -16,6 +16,59 @@ object LnsLinkPolicy {
     const val SITE_HOST = "lns-site.invalid"
     const val SITE_ORIGIN = "https://$SITE_HOST"
 
+    /**
+     * Domains the public https gateway serves LNS sites on, as `https://<name>.<domain>/` (lns-gateway:
+     * `GATEWAY_DOMAIN=lnsweb.online`; `<name>.nameswallet.app` redirects there).
+     */
+    val GATEWAY_DOMAINS = listOf("lnsweb.online", "nameswallet.app")
+
+    /**
+     * Hosts on those domains that are not LNS sites: lns-gateway's `RESERVED_LABELS` (reserved.mjs, 2026-11-28),
+     * which include `lez` (the chain RPC) and `www`. `xn--*` labels are refused as well.
+     */
+    val GATEWAY_RESERVED_LABELS: Set<String> = setOf(
+        "www", "mail", "smtp", "imap", "pop", "mx", "ns", "ns1", "ns2", "dns", "ftp", "cdn", "static", "assets",
+        "media", "proxy", "gateway", "gw", "tunnel", "origin", "edge", "cache", "api", "rpc", "ws", "status",
+        "health", "metrics", "admin", "root", "system", "internal", "localhost", "autoconfig", "autodiscover",
+        "wpad", "mta-sts", "bimi", "abuse", "report", "legal", "dmca", "terms", "privacy", "security", "trust",
+        "safety", "help", "support", "contact", "billing", "login", "signin", "auth", "oauth", "sso", "account",
+        "verify", "official", "claim", "claims", "airdrop", "airdrops", "giveaway", "reward", "rewards", "bonus",
+        "refund", "refunds", "download", "downloads", "recovery", "recover", "restore", "backup", "seed",
+        "seedphrase", "unlock", "validate", "validation", "verification", "migrate", "migration", "sync", "connect",
+        "walletconnect", "kyc", "presale", "whitelist", "allowlist", "update", "updates", "release", "releases",
+        "storage", "files", "staging", "docs", "blog", "beta", "lez"
+    )
+
+    /**
+     * `https://vest.lnsweb.online/docs/` (or `https://vest.nameswallet.app/docs/`) as `lns://vest/docs/`, or null when
+     * the link is not one LNS site on a gateway domain: other domains (`evil-lnsweb.online`,
+     * `lnsweb.online.evil.com`), the bare domain, two labels (`a.b.lnsweb.online`), reserved hosts (`lez`, `www`, …),
+     * a port or user info, plain http, an invalid name, or the gateway's own `/.lns/` paths. The query is dropped
+     * (an LNS site is static files); the path and `#fragment` are kept.
+     */
+    fun gatewayLinkToLns(raw: String): LnsUrl.ParsedUrl.Lns? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > LnsUrl.MAX_URL_BYTES || LnsUrl.hasControlOrBidi(trimmed)) return null
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!"https".equals(uri.scheme, ignoreCase = true) || uri.rawUserInfo != null || uri.port != -1) return null
+        val host = LnsUrl.lowercaseAscii(uri.host ?: return null)
+        val domain = GATEWAY_DOMAINS.firstOrNull { host.endsWith(".$it") } ?: return null
+        val label = host.removeSuffix(".$domain")
+        if (label.isEmpty() || '.' in label || label.startsWith("xn--") || label in GATEWAY_RESERVED_LABELS) return null
+        if (!LnsUrl.isValidName(label)) return null
+        val rawPath = uri.rawPath.orEmpty()
+        if (rawPath.startsWith("/.lns/")) return null
+        val fragment = uri.rawFragment?.let { "#$it" }.orEmpty()
+        return LnsUrl.parseUrl("lns://$label$rawPath$fragment") as? LnsUrl.ParsedUrl.Lns
+    }
+
+    /** What the address bar (or a link handed to the browser) opens: a gateway https address becomes its lns:// one. */
+    fun addressInput(raw: String): String = gatewayLinkToLns(raw)?.canonical ?: raw
+
     /** Synthetic base URL of a verified site path (relative links and subresources resolve against it). */
     fun baseUrlForSitePath(sitePath: String): String {
         val clean = if (sitePath.startsWith("/")) sitePath else "/$sitePath"
@@ -115,6 +168,8 @@ object LnsLinkPolicy {
         }
 
         if (lower.startsWith("https://")) {
+            // A link to an LNS site on the https gateway opens here as lns://<name>, verified like any other.
+            gatewayLinkToLns(trimmed)?.let { return NavDecision.NavigateLns(it) }
             val uri = try {
                 URI(trimmed)
             } catch (_: Exception) {

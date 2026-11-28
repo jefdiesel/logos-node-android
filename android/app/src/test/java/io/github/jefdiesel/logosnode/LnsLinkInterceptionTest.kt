@@ -165,4 +165,51 @@ class LnsLinkInterceptionTest {
         assertEquals("lns://dave", h.current)
         assertEquals("lns://bob", h.goBack())
     }
+
+    @Test fun gatewayHttpsLinksToLnsSitesOpenInsideAsLns() {
+        // https://<name>.lnsweb.online/... and https://<name>.nameswallet.app/... are LNS sites: open them here.
+        val cases = mapOf(
+            "https://vest.lnsweb.online/" to "lns://vest",
+            "https://vest.lnsweb.online" to "lns://vest",
+            "https://Vest.nameswallet.app/docs/start.html#top" to "lns://vest/docs/start.html#top",
+            "https://tokens.nameswallet.app/browser/?ref=x" to "lns://tokens/browser/",
+        )
+        for ((url, lns) in cases) {
+            val d = LnsLinkPolicy.decideNavigation(url, "jef", "/index.html")
+            assertTrue(url, d is LnsLinkPolicy.NavDecision.NavigateLns)
+            assertEquals(url, lns, (d as LnsLinkPolicy.NavDecision.NavigateLns).target.canonical)
+            assertEquals(url, lns, LnsLinkPolicy.addressInput(url))
+        }
+        assertEquals("vest", LnsLinkPolicy.gatewayLinkToLns("https://vest.lnsweb.online/a")!!.name)
+
+        // Not one LNS site on a gateway domain: stays an external https link (with the confirmation) or is refused.
+        val notSites = listOf(
+            "https://lez.nameswallet.app/",
+            "https://www.nameswallet.app/",
+            "https://abuse.lnsweb.online/",
+            "https://nameswallet.app/apps/",
+            "https://lnsweb.online/",
+            "https://a.b.lnsweb.online/",
+            "https://evil-lnsweb.online/",
+            "https://vest.lnsweb.online.evil.com/",
+            "https://vest.lnsweb.online:8443/",
+            "https://user@vest.lnsweb.online/",
+            "https://vest.lnsweb.online/.lns/raw/zDvZRwzkxAgm61SbYoYUPYc2MdbqKWMQVjiyftVC8aCeTVGrN4mr",
+            "https://xn--80ak6aa92e.lnsweb.online/",
+            "https://bad_name.lnsweb.online/",
+            "http://vest.lnsweb.online/",
+        )
+        for (url in notSites) {
+            assertNull(url, LnsLinkPolicy.gatewayLinkToLns(url))
+            assertEquals(url, url, LnsLinkPolicy.addressInput(url))
+            assertFalse(url, LnsLinkPolicy.decideNavigation(url, "jef", "/index.html") is LnsLinkPolicy.NavDecision.NavigateLns)
+        }
+        assertTrue(
+            LnsLinkPolicy.decideNavigation("https://nameswallet.app/apps/", "jef", "/index.html")
+                is LnsLinkPolicy.NavDecision.ConfirmExternalHttps
+        )
+        // Typed names and lns:// addresses pass through the address bar unchanged.
+        assertEquals("alice", LnsLinkPolicy.addressInput("alice"))
+        assertEquals("lns://alice/docs", LnsLinkPolicy.addressInput("lns://alice/docs"))
+    }
 }

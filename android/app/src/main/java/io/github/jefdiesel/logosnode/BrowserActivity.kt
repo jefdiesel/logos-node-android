@@ -67,8 +67,9 @@ import java.util.concurrent.atomic.AtomicLong
  * - Renders verified HTML in a locked-down WebView: JavaScript off, no cookies/DOM storage, no file
  *   or content access, zero network egress (`shouldInterceptRequest` serves only verified files of
  *   the active site on `https://lns-site.invalid/` and blocks everything else).
- * - Other `lns://` links navigate inside this browser; `https://` links open externally only after
- *   explicit user confirmation.
+ * - Other `lns://` links navigate inside this browser, and so do gateway links to LNS sites
+ *   (`https://<name>.lnsweb.online/...`, `.nameswallet.app`: LnsLinkPolicy.gatewayLinkToLns); other `https://` links
+ *   open externally only after explicit user confirmation.
  * - Unregistered names, names with no site, expired names, and `gateway=off` (without Storage)
  *   display one identical line: `There's no site at lns://NAME`.
  * - Video and audio (LnsMedia): same-site files only, tap to play, a size cap shown before playing, the WebView's own
@@ -646,7 +647,9 @@ class BrowserActivity : Activity() {
         navigate(raw, pushHistory = true)
     }
 
-    private fun navigate(rawInput: String, pushHistory: Boolean) {
+    private fun navigate(input: String, pushHistory: Boolean) {
+        // https://<name>.lnsweb.online/... (or .nameswallet.app) opens as lns://<name>/... (LnsLinkPolicy.gatewayLinkToLns)
+        val rawInput = LnsLinkPolicy.addressInput(input)
         val gen = navGen.incrementAndGet()
         resetMedia()
         loading = true

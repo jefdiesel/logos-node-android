@@ -68,6 +68,7 @@ Verified pages are rendered in a locked-down Android `WebView`, in the browser's
 - **No storage or local file access**: `domStorageEnabled = false`, `databaseEnabled = false`, `allowFileAccess = false`, `allowContentAccess = false`, `LOAD_NO_CACHE`, cookies off. Because pages never load on `127.0.0.1`, the wallet server's `app_key` cookie is never sent to site content.
 - **Links**:
   - Same-site links and other `lns://` links open inside this browser.
+  - Links to an LNS site on the https gateway, `https://<name>.lnsweb.online/...` or `https://<name>.nameswallet.app/...`, open inside as `lns://<name>/...` (verified like any other), and so do such addresses typed in the address bar. Not for the gateway's reserved hosts (`lez`, `www` and the rest of lns-gateway's `RESERVED_LABELS`), the bare domains, or `/.lns/` paths (`LnsLinkPolicy.gatewayLinkToLns`).
   - External `https://` links show a confirmation dialog with the full URL before opening in the phone's web browser (with an option to copy the link or cancel).
   - `http://`, `cid://`, `javascript:`, `data:`, `file:`, `content:`, `intent:`, `mailto:`, localhost, and private IP links are blocked.
 
