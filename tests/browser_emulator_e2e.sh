@@ -522,8 +522,8 @@ browser_open() {  # browser_open <address>: a fresh Browser process, leaving the
   [ -n "$pid" ] && adb shell kill "$pid" >/dev/null 2>&1; sleep 1
   app_sh "rm -rf cache/lns-verified"
   # a task of its own: with the wallet's screen open, a plain start only brings the app's task to the front
-  # (result 3, START_TASK_TO_FRONT) and the Browser never opens
-  adb shell am start -W -n "$ACT" --activity-new-task --activity-multiple-task --es initial_url "$1" > /dev/null
+  # (result 3, START_TASK_TO_FRONT) and the Browser never opens; 0x18000000 = NEW_TASK | MULTIPLE_TASK
+  adb shell am start -W -n "$ACT" -f 0x18000000 --es initial_url "$1" > /dev/null
 }
 
 # 10a. the public page of a gated site is an ordinary verified page
