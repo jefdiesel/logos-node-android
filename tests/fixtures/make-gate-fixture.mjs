@@ -1,0 +1,138 @@
+// Builds the shared LNS gate v1 browser fixture from the TESTED publisher (lns-gateway branch gate-v1).
+// Every byte a browser reads (root list, ring, members list, map, ciphertext) comes from publishSite;
+// the holder public keys come from the Android wallet's keygen (gate04.derive_holder_keypair), so a
+// client that opens this fixture proves interop with the real publisher, not with its own encrypt code.
+//
+// Throwaway test material only: every secret here is sha256 of a public label.
+// Usage: node make-gate-fixture.mjs <lns-gateway-gate-v1 dir> <out dir>
+import crypto from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const [gwDir, outDir] = process.argv.slice(2);
+const gate = await import(join(gwDir, "gate.mjs"));
+const { publishSite } = await import(join(gwDir, "publish.mjs"));
+const { StorageClient } = await import(join(gwDir, "storage.mjs"));
+
+const H = (s) => crypto.createHash("sha256").update(s).digest();
+const hex = (b) => Buffer.from(b).toString("hex");
+const COLLECTION = hex(H("e2e-fixture-collection"));
+const OWNER_SEED = H("e2e-fixture-owner-seed");
+const TOKEN_ALIVE = hex(H("e2e-fixture-token-alive"));
+const TOKEN_ENDED = hex(H("e2e-fixture-token-ended"));
+const TOKEN_HOUSE = hex(H("e2e-fixture-token-house"));
+const PUBLISH_NOW_MS = 1780000000000; // 2026-05-28
+const ALIVE_EXPIRES = 4102444800000; // 2100-01-01
+const ENDED_EXPIRES = 1764288000000; // 2025-11-28 00:00 UTC
+const pks = JSON.parse(await readFile(join(outDir, ".holder-pks.json"), "utf-8"));
+const alivePk = Buffer.from(pks["0"], "hex");
+const endedPk = Buffer.from(pks["1"], "hex");
+const house = gate.generateHolderKeyPair();
+
+const K2 = gate.deriveEpochKey(COLLECTION, OWNER_SEED, 2, 64);
+const K1 = gate.prevEpochKey(K2);
+
+const page = (title, body, extraHead = "") =>
+  `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${title}</title>\n${extraHead}` +
+  `<style>body{color:#1c2230;background:#ffffff}@media(prefers-color-scheme:dark){body{color:#e6edf7;background:#0f172a}}</style>\n` +
+  `</head>\n<body>\n${body}\n</body>\n</html>\n`;
+
+const dir = await mkdtemp(join(tmpdir(), "lns-gate-fixture-"));
+const blobs = {};
+try {
+  await mkdir(join(dir, "members", "2026"), { recursive: true });
+  await writeFile(join(dir, "index.html"), page("Fixgate", '<h1>Fixgate</h1><p>LNS-FIXGATE-PUBLIC-1A2</p><p><a href="members/">Members</a></p>'));
+  await writeFile(
+    join(dir, "members", "index.html"),
+    page("Members", '<h1>Members</h1><p class="m">LNS-FIXGATE-MEMBER-7Z9</p><p><a href="2026/issue-1.html">Issue 1</a></p>', '<link rel="stylesheet" href="style.css">\n'),
+  );
+  await writeFile(join(dir, "members", "style.css"), ".m { font-weight: 700; } /* LNS-FIXGATE-CSS-3K8 */\n");
+  await writeFile(join(dir, "members", "2026", "issue-1.html"), page("Issue 1", "<h1>Issue 1</h1><p>LNS-FIXGATE-ISSUE-5Q2</p>"));
+
+  const API = "fake://storage/api/storage/v1";
+  const fetchImpl = async (url, init = {}) => {
+    const route = String(url).slice(API.length);
+    const method = (init.method || "GET").toUpperCase();
+    if (route === "/debug/info") return new Response(JSON.stringify({ id: "16Uiu2HAmFixtureGate", mock: false }), { status: 200 });
+    if (route === "/data" && method === "POST") {
+      const bytes = Buffer.from(init.body);
+      const sha = crypto.createHash("sha256").update(bytes).digest("hex");
+      const cid = "zDvZFixGate" + sha.slice(0, 20);
+      blobs[cid] = { bytes, contentType: String(init.headers?.["Content-Type"] || "application/octet-stream"), sha256: sha };
+      return new Response(cid, { status: 200 });
+    }
+    const m = route.match(/^\/data\/([A-Za-z0-9]+)/);
+    if (m && blobs[m[1]]) return new Response(blobs[m[1]].bytes, { status: 200 });
+    return new Response("not found", { status: 404 });
+  };
+  const storage = new StorageClient(API, { fetchImpl });
+  const res = await publishSite(dir, "fixgate", {
+    storage,
+    noDiff: true,
+    gate: {
+      collection: COLLECTION,
+      paths: ["members/"],
+      epoch: 2,
+      epochKey: K2,
+      nowMs: PUBLISH_NOW_MS,
+      holders: [
+        { tokenId: TOKEN_HOUSE, serial: 0, holderKey: house.publicKey, expires: null },
+        { tokenId: TOKEN_ALIVE, serial: 1, holderKey: alivePk, expires: ALIVE_EXPIRES },
+        { tokenId: TOKEN_ENDED, serial: 2, holderKey: endedPk, expires: ENDED_EXPIRES },
+      ],
+    },
+  });
+  if (res.gate.liveTickets !== 2 || res.gate.skippedExpiredTickets !== 1) throw new Error("unexpected ring");
+
+  // The sealed fields the box office would have written: alive got K(2), ended got K(1) before it lapsed.
+  const sealedAlive = gate.wrapEpochKey(K2, alivePk, { tokenId: TOKEN_ALIVE, epoch: 2 });
+  const sealedEnded = gate.wrapEpochKey(K1, endedPk, { tokenId: TOKEN_ENDED, epoch: 1 });
+
+  const fixture = {
+    about:
+      "LNS gate v1 browser fixture, generated by make-gate-fixture.mjs from lns-gateway gate-v1 publishSite. " +
+      "Throwaway test material: every secret is sha256 of a public label. Not a real key.",
+    name: "fixgate",
+    profileTexts: {
+      cid: res.rootCid,
+      "cid.sha256": res.rootSha256,
+      "cid.type": "links",
+      gate: "nft",
+      "gate.collection": COLLECTION,
+      "gate.paths": "members/",
+    },
+    rootCid: res.rootCid,
+    rootSha256: res.rootSha256,
+    blobs: Object.fromEntries(
+      Object.entries(blobs).map(([cid, b]) => [cid, { contentType: b.contentType, sha256: b.sha256, b64: b.bytes.toString("base64") }]),
+    ),
+    collection: COLLECTION,
+    headEpoch: 2,
+    headCommit: gate.computeHeadCommitHex(K2),
+    publishNowMs: PUBLISH_NOW_MS,
+    wallet: {
+      // gate04 wallet secret; holding n=0 is the live ticket, n=1 the ended one
+      walletSecretHex: hex(H("e2e-fixture-wallet-secret")),
+      tickets: {
+        alive: { tokenId: TOKEN_ALIVE, serial: 1, holdingIndex: 0, expiresMs: ALIVE_EXPIRES, holderKey: pks["0"], sealedB64: Buffer.from(sealedAlive.sealed).toString("base64") },
+        ended: { tokenId: TOKEN_ENDED, serial: 2, holdingIndex: 1, expiresMs: ENDED_EXPIRES, holderKey: pks["1"], sealedB64: Buffer.from(sealedEnded.sealed).toString("base64") },
+      },
+    },
+    // What a decrypt-only wallet stub returns from open_ticket (for clients that stub ML-KEM away)
+    expectedOpen: {
+      alive: { ring: { epoch: 2, keyHex: hex(K2) }, sealed: { epoch: 2, keyHex: hex(K2) } },
+      ended: { ring: null, sealed: { epoch: 1, keyHex: hex(K1) } },
+    },
+    markers: {
+      public: "LNS-FIXGATE-PUBLIC-1A2",
+      member: "LNS-FIXGATE-MEMBER-7Z9",
+      memberCss: "LNS-FIXGATE-CSS-3K8",
+      issue: "LNS-FIXGATE-ISSUE-5Q2",
+    },
+  };
+  await writeFile(join(outDir, "fixture.json"), JSON.stringify(fixture, null, 1) + "\n");
+  console.log("root", res.rootCid, "blobs", Object.keys(blobs).length);
+} finally {
+  await rm(dir, { recursive: true, force: true });
+}

@@ -100,3 +100,24 @@ def native_fingerprint_reset():
     """The phone's enrolled fingerprints changed: server.native_fingerprint_reset() (web app 0.7.7) turns
     fingerprint unlock off and locks the wallet, so only the PIN can turn it on again."""
     return bool(_server.native_fingerprint_reset()) if _server is not None else False
+
+
+def native_gate_tickets(collection_hex):
+    """Decrypt-only local ticket lookup for the LNS Browser. Fails closed as locked if server is absent."""
+    if _server is None or not hasattr(_server, "native_gate_tickets"):
+        return '{"status":"locked"}'
+    return str(_server.native_gate_tickets(str(collection_hex)))
+
+
+def native_gate_unwrap(req_json):
+    """Decrypt-only content key unwrap for the LNS Browser. Fails closed as locked if server is absent."""
+    if _server is None or not hasattr(_server, "native_gate_unwrap"):
+        return '{"status":"locked"}'
+    return str(_server.native_gate_unwrap(str(req_json)))
+
+
+def native_gate_new_holder_key(collection_hex):
+    """Derives a fresh unlinkable ML-KEM-768 public holder key. Fails closed as locked if server is absent."""
+    if _server is None or not hasattr(_server, "native_gate_new_holder_key"):
+        return '{"status":"locked"}'
+    return str(_server.native_gate_new_holder_key(str(collection_hex)))

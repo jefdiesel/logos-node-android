@@ -99,8 +99,11 @@ class BrowserActivity : Activity() {
     private lateinit var statusRetry: Button
     private lateinit var mediaStatus: TextView
     private lateinit var mediaDir: File
+    private lateinit var statusSecondary: Button
 
     private lateinit var verifiedCache: LnsVerifier.VerifiedCache
+    // RAM-only cache of unwrapped members-page epoch keys and decrypted lns-gate.map; zeroized on trim/destroy/lock.
+    private val gateCache = LnsGate.GateSessionCache()
     private var activeSession: LnsVerifier.VerifiedSiteSession? = null
     private var activeSiteName: String = ""
     private var activeSitePath: String = "/"
@@ -220,6 +223,13 @@ class BrowserActivity : Activity() {
         super.onStop()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            gateCache.clear()
+        }
+    }
+
     override fun onDestroy() {
         main.removeCallbacks(inApp)
         destroyed = true
@@ -227,6 +237,7 @@ class BrowserActivity : Activity() {
         releaseConsent()
         mediaItems.clear()
         clearMediaFiles()
+        gateCache.clear()
         if (Build.VERSION.SDK_INT >= 33) {
             backCallback?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
             backCallback = null
@@ -457,9 +468,26 @@ class BrowserActivity : Activity() {
             visibility = View.GONE
             setOnClickListener { reloadCurrent() }
         }
+        statusSecondary = Button(this).apply {
+            text = ""
+            isAllCaps = false
+            contentDescription = ""
+            setTextColor(p.ink)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+            background = pillDrawable(p.field, p.fieldLine, dp(10).toFloat(), dp(1.5f))
+            visibility = View.GONE
+        }
         box.addView(statusTitle, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(statusBody, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(statusRetry, LinearLayout.LayoutParams(WRAP, WRAP))
+        box.addView(
+            statusSecondary,
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(10) },
+        )
 
         return ScrollView(this).apply {
             setBackgroundColor(p.bg)
@@ -712,6 +740,15 @@ class BrowserActivity : Activity() {
                     LnsFetchPath.wrap(LnsVerifier.GatewayByteSource(gatewayTemplate), LnsFetchPath.Path.GATEWAY, fetchLoad)
                 },
                 cache = verifiedCache,
+                gateWallet = LnsGate.AndroidGateWalletClient(this),
+                gateCache = gateCache,
+                onGateUnlocking = {
+                    main.post {
+                        if (navGen.get() == gen && loading) {
+                            showLoading(LnsGate.UNLOCKING_MESSAGE)
+                        }
+                    }
+                },
             )
             val outcome = loader.open(rawInput)
             val media = try {
@@ -789,6 +826,18 @@ class BrowserActivity : Activity() {
                 showError("Could not open site", outcome.message, LnsVerifier.VerificationStatus.UNVERIFIED, showRetry = true)
                 announce(outcome.message)
             }
+            is LnsVerifier.SiteLoadOutcome.GateBlocked -> {
+                activeSession = outcome.session
+                activeSiteName = outcome.url.name
+                activeSitePath = outcome.url.path
+                activeCanonicalUrl = outcome.url.canonical
+                activeFile = null
+                activeRpcHost = outcome.session.rpcHost
+                lastErrorMessage = null
+                addressBar.setText(outcome.url.canonical)
+                applyBadge(LnsVerifier.VerificationStatus.NONE)
+                showGatePanel(outcome.state)
+            }
         }
         updateHistoryButtons()
     }
@@ -855,6 +904,7 @@ class BrowserActivity : Activity() {
         statusBody.text = ""
         statusBody.visibility = View.GONE
         statusRetry.visibility = View.GONE
+        statusSecondary.visibility = View.GONE
     }
 
     private fun showNoSite(singleLine: String) {
@@ -866,6 +916,7 @@ class BrowserActivity : Activity() {
         statusBody.text = ""
         statusBody.visibility = View.GONE
         statusRetry.visibility = View.GONE
+        statusSecondary.visibility = View.GONE
     }
 
     private fun showError(
@@ -881,7 +932,59 @@ class BrowserActivity : Activity() {
         statusTitle.setTextColor(if (badge == LnsVerifier.VerificationStatus.UNVERIFIED) palette.bad else palette.ink)
         statusBody.text = body
         statusBody.visibility = View.VISIBLE
+        statusRetry.text = "Try again"
+        statusRetry.contentDescription = "Try loading this address again"
+        statusRetry.setOnClickListener { reloadCurrent() }
         statusRetry.visibility = if (showRetry) View.VISIBLE else View.GONE
+        statusSecondary.visibility = View.GONE
+    }
+
+    private fun showGatePanel(state: LnsGate.GateBlockState) {
+        val panel = LnsGate.formatGatePanel(state)
+        homeView.visibility = View.GONE
+        webView.visibility = View.GONE
+        statusView.visibility = View.VISIBLE
+        statusTitle.text = panel.title
+        statusTitle.setTextColor(palette.ink)
+        statusBody.text = panel.body
+        statusBody.visibility = if (panel.body.isNotEmpty()) View.VISIBLE else View.GONE
+        bindGateAction(statusRetry, panel.primaryAction)
+        bindGateAction(statusSecondary, panel.secondaryAction)
+        announce(panel.announcement)
+    }
+
+    private fun bindGateAction(button: Button, action: LnsGate.GateAction?) {
+        if (action == null) {
+            button.visibility = View.GONE
+            button.setOnClickListener(null)
+            return
+        }
+        button.text = action.label
+        button.contentDescription = action.contentDescription
+        button.visibility = View.VISIBLE
+        button.setOnClickListener {
+            when (action.kind) {
+                LnsGate.GateActionKind.OPEN_WALLET -> {
+                    startActivity(
+                        Intent(this, WalletActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    )
+                }
+                LnsGate.GateActionKind.OPEN_LISTING -> {
+                    val url = action.targetUrl ?: return@setOnClickListener
+                    if (LnsUrl.lowercaseAscii(url).startsWith("lns://")) {
+                        navigate(url, pushHistory = true)
+                    } else if (LnsUrl.isSafeExternalHttpsUrl(url)) {
+                        confirmExternalLink(url)
+                    }
+                }
+                LnsGate.GateActionKind.OPEN_PUBLIC_ROOT -> {
+                    val url = action.targetUrl ?: return@setOnClickListener
+                    navigate(url, pushHistory = true)
+                }
+                LnsGate.GateActionKind.RETRY -> reloadCurrent()
+            }
+        }
     }
 
     private fun showWebPage(pageUrl: String, sanitizedHtml: String) {

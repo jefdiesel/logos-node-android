@@ -19,6 +19,11 @@
 #      the clip is downloaded, checked and plays; with one byte changed it is refused on screen and never plays; with
 #      the cap at 1 MB a 2.5 MB file of known size is a line instead of a player, and one of unknown size is cut off
 #      at the cap after the tap and never plays. The player's state is read with devtools JavaScript (tests only).
+#  10. members-only pages (LNS gate v1, fixgate, bytes from the real publisher): the public page as usual; a members'
+#      page with no wallet open: "Unlock your wallet…"; then (debug builds: the wallet unlocked through its page) no
+#      ticket: "Members only"; a ticket that ended: "Your ticket ended on <date>…"; a live ticket: the page and its
+#      encrypted stylesheet, no prompt, no plain text on disk or in logcat; one byte changed: refused; wallet locked
+#      again: the unlock panel. Every control on the panels has a label.
 # uiautomator sees no text inside a WebView with JavaScript off, so the page is read over devtools (on in debug
 # builds and in the `e2e` build only). A non-debuggable build has no run-as: the emulator's root shell writes the
 # app's files instead.
@@ -486,6 +491,195 @@ fi
 
 adb shell pidof "$PKG:wallet" > /dev/null && fail "the browser started the wallet's process" \
   || pass "the browser ran in its own process, the wallet's never started"
+
+# ---- 10. members-only pages (LNS gate v1): fixgate, the real publisher's bytes (tests/fixtures/gate-fixture-v1.json) ----
+# The wallet's ticket read is stubbed with files only: the ticket list (files/wallet/wallet-gate-tickets.json) and the
+# fixture's throwaway wallet secret (files/wallet/.lez04-wallet/gate-seed). The key itself is opened by the real wallet
+# code (app/gate04.py, ML-KEM-768 + AES-GCM) in the wallet's process, over the app's own IPC. No chain is asked.
+GATE_PUBLIC="LNS-FIXGATE-PUBLIC-1A2"; GATE_MEMBER="LNS-FIXGATE-MEMBER-7Z9"; GATE_CSS="LNS-FIXGATE-CSS-3K8"
+GATE_LOCKED="T|Unlock your wallet to open members-only pages on lns://fixgate."
+GATE_NONE="T|Members only"
+GATE_ENDED_RE="^T\|Your ticket ended on .*2025\. Renew to read new pages\.$"
+GATE_ANY=("$GATE_LOCKED" "$GATE_NONE" "T|Verified" "T|Waiting for next publish" "T|Ticket key did not match" "${REFUSED[@]}")
+rm -f "$OUT/fixture/tamper-gate"
+gate_wait() {  # gate_wait <case>: until a gate panel, the page or a refusal is on screen (ended: matched by regex)
+  local c=$1 t=0
+  while [ $t -lt "$WAIT" ]; do
+    dump "$c"
+    for want in "${GATE_ANY[@]}"; do grep -qxF -- "$want" "$OUT/$c.txt" && { adb exec-out screencap -p > "$OUT/$c.png"; return 0; }; done
+    grep -qE "$GATE_ENDED_RE" "$OUT/$c.txt" && { adb exec-out screencap -p > "$OUT/$c.png"; return 0; }
+    sleep 3; t=$((t + 3))
+  done
+  echo "  (after ${WAIT}s the screen had:)"; sed 's/^/    /' "$OUT/$c.txt" | head -40
+  return 1
+}
+no_member_text() {  # no_member_text <case>: no members' text in the WebView, on screen, in the disk cache or in logcat
+  page_dom "$1"
+  ! grep -qE "$GATE_MEMBER|$GATE_CSS" "$OUT/$1.dom" && ! grep -qE "$GATE_MEMBER|$GATE_CSS" "$OUT/$1.txt"
+}
+browser_open() {  # browser_open <address>: a fresh Browser process, leaving the wallet's process (and its unlock) alone
+  local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
+  [ -n "$pid" ] && adb shell kill "$pid" >/dev/null 2>&1; sleep 1
+  app_sh "rm -rf cache/lns-verified"
+  adb shell am start -W -n "$ACT" --es initial_url "$1" > /dev/null
+}
+
+# 10a. the public page of a gated site is an ordinary verified page
+open_url "lns://fixgate/"
+if wait_for gate-public "T|Verified" "${REFUSED[@]}" && has gate-public "T|Verified"; then
+  sleep 3; page_dom gate-public
+  dom_has gate-public "$GATE_PUBLIC" && pass "fixgate public page: Verified, its text shown" \
+    || fail "fixgate public page: Verified but not shown: $(cut -c1-200 "$OUT/gate-public.dom" | tr '\n' ' ')"
+else
+  fail "fixgate public page: not Verified: $(grep '^T|' "$OUT/gate-public.txt" | tr '\n' ' ' | cut -c1-200)"
+fi
+
+# 10b. a members' page with no wallet open: "Unlock your wallet", an Unlock button with its label, nothing of the page
+open_url "lns://fixgate/members/"
+if gate_wait gate-locked && has gate-locked "$GATE_LOCKED"; then
+  { has gate-locked "T|Unlock wallet" && has gate-locked "D|Open wallet to unlock"; } || fail "wallet locked: no labelled Unlock wallet button"
+  ! has gate-locked "C|android.webkit.WebView" && no_member_text gate-locked \
+    && pass "members' page, wallet not open: \"${GATE_LOCKED#T|}\", nothing of the page" \
+    || fail "members' page, wallet not open: page content on screen"
+else
+  fail "members' page, wallet not open: not the unlock panel: $(grep '^T|' "$OUT/gate-locked.txt" | tr '\n' ' ' | cut -c1-200)"
+fi
+
+# 10c-e need an unlocked wallet: the test sets a PIN through the wallet page's own fetch, over the wallet WebView's
+# devtools socket, which only debug builds have (WalletActivity). The e2e build stops after 10b.
+wallet_js() {  # wallet_js '<expression>': evaluated in the wallet page (awaits a promise), the value as JSON
+  local pid; pid=$(adb shell pidof "$PKG:wallet" | tr -d '\r')
+  [ -n "$pid" ] || { echo '{"error":"no wallet process"}'; return 1; }
+  adb forward --remove tcp:9225 >/dev/null 2>&1
+  adb forward tcp:9225 "localabstract:webview_devtools_remote_$pid" >/dev/null 2>&1 || return 1
+  python3 - "$1" <<'PYEOF'
+import json, os, sys, urllib.request
+sys.path.insert(0, "tests")
+from browser_devtools import Ws
+pages = json.load(urllib.request.urlopen("http://127.0.0.1:9225/json", timeout=10))
+p = next((p for p in pages if p.get("webSocketDebuggerUrl") and "127.0.0.1:18190" in p.get("url", "")), None)
+if not p:
+    print(json.dumps({"error": "no wallet page", "pages": [x.get("url") for x in pages]})); sys.exit(1)
+r = Ws(p["webSocketDebuggerUrl"]).call("Runtime.evaluate", {"expression": sys.argv[1], "returnByValue": True, "awaitPromise": True})
+print(json.dumps(r.get("result", {}).get("value") if "exceptionDetails" not in r else {"error": r["exceptionDetails"].get("text")}))
+PYEOF
+}
+gate_tickets() {  # gate_tickets <alive|ended|none>: the wallet's local ticket list holds that fixture ticket (or none)
+  python3 - "$1" > "$OUT/gate-tickets.json" <<'PYEOF'
+import json, sys
+fx = json.load(open("tests/fixtures/gate-fixture-v1.json"))
+rows = []
+if sys.argv[1] != "none":
+    t = fx["wallet"]["tickets"][sys.argv[1]]
+    rows.append({"collection_id": fx["collection"], "token_id": t["tokenId"], "serial": t["serial"], "expires_ms": t["expiresMs"],
+                 "sealed_b64": t["sealedB64"], "holder_key": t["holderKey"], "holding_index": t["holdingIndex"], "active": True})
+print(json.dumps({"tickets": rows, "collections": {}}))
+PYEOF
+  put_file wallet-gate-tickets.json "$OUT/gate-tickets.json"
+}
+gate_unlock() {  # a fresh unlock by PIN before each case, so the wallet's idle and leave timers never decide a case
+  local r; r=$(wallet_js "fetch('/api/wallet/unlock',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:'135790'})}).then(r=>r.status)" 2>>"$OUT/cdp.err")
+  [ "$r" = 200 ] || echo "INFO: unlock by PIN answered $r"
+}
+if adb shell "run-as $PKG true" > /dev/null 2>&1; then
+  python3 -c 'import json; print(json.load(open("tests/fixtures/gate-fixture-v1.json"))["wallet"]["walletSecretHex"])' > "$OUT/gate-seed.hex"
+  app_sh "mkdir -p files/wallet/.lez04-wallet"
+  put_file .lez04-wallet/gate-seed "$OUT/gate-seed.hex"
+  rm -f "$OUT/gate-seed.hex"
+  gate_tickets none
+  adb shell am start -W -n "$PKG/.WalletActivity" > /dev/null; sleep 8
+  SETUP=""
+  for _ in $(seq 20); do
+    SETUP=$(wallet_js "fetch('/api/wallet/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pin:'135790'})}).then(r=>r.status)" 2>>"$OUT/cdp.err")
+    [ "$SETUP" = 200 ] && break; sleep 3
+  done
+  [ "$SETUP" = 200 ] && pass "wallet unlocked for the gate cases (a PIN set through the wallet page)" \
+    || fail "couldn't unlock the wallet for the gate cases: $SETUP"
+  app_sh "ls files/node 2>/dev/null" | grep -q keystore && echo "INFO: a node keystore exists; the gate seed comes from it, not the fixture's"
+
+  # 10c. no ticket: "Members only", a Back link with its label, nothing of the page
+  gate_unlock
+  browser_open "lns://fixgate/members/"
+  if gate_wait gate-none && has gate-none "$GATE_NONE"; then
+    { has gate-none "T|Back to lns://fixgate" && has gate-none "D|Open public home page of lns://fixgate"; } || fail "no ticket: no labelled Back link"
+    ! has gate-none "C|android.webkit.WebView" && no_member_text gate-none \
+      && pass "members' page, no ticket: \"Members only\", nothing of the page" || fail "no ticket: page content on screen"
+  else
+    fail "members' page, no ticket: not Members only: $(grep '^T|' "$OUT/gate-none.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+
+  # 10d. a ticket that ended (its key is from before the members' pages): "Your ticket ended on <date>"
+  gate_tickets ended
+  gate_unlock
+  browser_open "lns://fixgate/members/"
+  if gate_wait gate-ended && grep -qE "$GATE_ENDED_RE" "$OUT/gate-ended.txt"; then
+    ! has gate-ended "C|android.webkit.WebView" && no_member_text gate-ended \
+      && pass "members' page, ticket ended: \"$(grep -E "$GATE_ENDED_RE" "$OUT/gate-ended.txt" | cut -c3-)\", nothing of the page" \
+      || fail "ticket ended: page content on screen"
+  else
+    fail "members' page, ticket ended: not the ended panel: $(grep '^T|' "$OUT/gate-ended.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+
+  # 10e. a live ticket: the page shows with no prompt, its members-only stylesheet applied; plain text never on disk
+  gate_tickets alive
+  gate_unlock
+  browser_open "lns://fixgate/members/"
+  if gate_wait gate-open && has gate-open "T|Verified"; then
+    sleep 3; page_dom gate-open
+    if has gate-open "C|android.webkit.WebView" && dom_has gate-open "$GATE_MEMBER"; then
+      pass "members' page, live ticket: Verified and shown, no prompt"
+    else
+      fail "members' page, live ticket: Verified but not shown: $(cut -c1-200 "$OUT/gate-open.dom" | tr '\n' ' ')"
+    fi
+    grep -q "AlertDialog\|android.app.Dialog" "$OUT/gate-open.xml" && fail "live ticket: a dialog on screen"
+    W=$(cdp_setup && cdp eval "getComputedStyle(document.querySelector('.m')).fontWeight")
+    [ "$W" = '"700"' ] && pass "the members-only stylesheet (encrypted, same map) applied" || fail "members-only stylesheet not applied: $W"
+    app_sh "cat cache/lns-verified/* files/wallet/wallet-events.log 2>/dev/null" | grep -qE "$GATE_MEMBER|$GATE_CSS" \
+      && fail "members' plain text on disk (verified-file cache or wallet log)" \
+      || pass "members' plain text never on disk (ciphertext only in the verified-file cache)"
+  else
+    fail "members' page, live ticket: not shown: $(grep '^T|' "$OUT/gate-open.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+
+  # 10f. one byte of the members' ciphertext changed: refused before decrypting, nothing shown
+  touch "$OUT/fixture/tamper-gate"
+  gate_unlock
+  browser_open "lns://fixgate/members/"
+  if gate_wait gate-tampered && has gate-tampered "T|Unverified file refused"; then
+    ! has gate-tampered "C|android.webkit.WebView" && no_member_text gate-tampered && ! has gate-tampered "T|Verified" \
+      && pass "members' ciphertext with one byte changed: refused, nothing shown" || fail "tampered members' file: content on screen"
+  else
+    fail "members' ciphertext with one byte changed: NOT refused: $(grep '^T|' "$OUT/gate-tampered.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+  rm -f "$OUT/fixture/tamper-gate"
+
+  # 10g. the wallet locks: the next open is "Unlock your wallet" again (the browser's key copy is dropped too)
+  wallet_js "fetch('/api/wallet/lock',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)" > /dev/null 2>>"$OUT/cdp.err"
+  browser_open "lns://fixgate/members/"
+  if gate_wait gate-relocked && has gate-relocked "$GATE_LOCKED"; then
+    no_member_text gate-relocked && pass "after the wallet locks: the unlock panel again, nothing of the page" || fail "after lock: page content"
+  else
+    fail "after the wallet locks: not the unlock panel: $(grep '^T|' "$OUT/gate-relocked.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+  grep -qE "$GATE_MEMBER|$GATE_CSS" "$OUT/logcat.txt" && fail "members' plain text in logcat" || pass "no members' plain text in logcat"
+  python3 - "$OUT"/gate-locked.xml "$OUT"/gate-none.xml "$OUT"/gate-ended.xml <<'PYEOF' && pass "every control on the gate panels has a label" || fail "a gate panel control has no label"
+import sys, xml.etree.ElementTree as E
+bad = []
+for f in sys.argv[1:]:
+    try:
+        root = E.parse(f).getroot()
+    except Exception:
+        continue
+    bad += [f + ": " + n.get("class") + " " + n.get("bounds") for n in root.iter("node")
+            if n.get("package") == "io.github.jefdiesel.logosnode" and n.get("clickable") == "true"
+            and not (n.get("text") or n.get("content-desc"))]
+print("\n".join(bad))
+sys.exit(1 if bad else 0)
+PYEOF
+else
+  echo "INFO: gate cases 10c-10g skipped on this build (the wallet page has devtools only in debug builds)"
+fi
+
 grep -E "Process: $PKG|Fatal signal.*:browse" "$OUT/logcat.txt" | head -20 | grep . && fail "a crash in logcat" || true
 echo
 [ "$FAILS" = 0 ] && { echo "browser e2e: all passed"; exit 0; } || { echo "browser e2e: $FAILS failed"; exit 1; }

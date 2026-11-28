@@ -48,6 +48,8 @@ jobs:
           [ "$I" = "http://127.0.0.1:8090" ] || exit 1
       - name: The app's ChaCha20-Poly1305 matches the RFC 8439 test vectors
         run: python3 tests/crypto_test.py
+      - name: The members-only gate's wallet side (ML-KEM-768, AES-GCM, the real publisher's fixture)
+        run: python3 tests/gate04_test.py
       - name: The cryptography package, for the independent backup opener
         run: python3 -c "import cryptography" 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-cryptography; }
       - name: Wallet locks (PIN, session, own page only, pause after wrong PINs) and the backup

@@ -31,6 +31,7 @@ object LnsLinks {
         val gatewayOff: Boolean,
         val display: String?,
         val bio: String?,
+        val gateConfig: LnsGate.GateConfigResult? = null,
     )
 
     data class LinksEntry(
@@ -78,6 +79,8 @@ object LnsLinks {
         val display = texts["display"]?.let { LnsUrl.cleanDisplayText(it, 120) }?.ifEmpty { null }
         val bio = texts["bio"]?.let { LnsUrl.cleanDisplayText(it, 300) }?.ifEmpty { null }
 
+        val gateConfig = LnsGate.parseGateConfig(texts)
+
         return SiteInfo(
             name = requestedName,
             cid = validCid,
@@ -86,6 +89,7 @@ object LnsLinks {
             gatewayOff = gatewayOff,
             display = display,
             bio = bio,
+            gateConfig = gateConfig,
         )
     }
 

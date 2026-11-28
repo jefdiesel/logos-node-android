@@ -24,7 +24,12 @@ object WalletLock {
     private const val TAG = "LogosWalletLock"
     private const val METHOD = "unlocked"
     private const val VISIBILITY = "visibility"
+    private const val GATE_TICKETS = "gate_tickets"
+    private const val GATE_UNWRAP = "gate_unwrap"
+    private const val GATE_NEW_HOLDER_KEY = "gate_new_holder_key"
     private const val KEY = "unlocked"
+    private const val KEY_JSON = "json"
+    private const val LOCKED_JSON = """{"status":"locked"}"""
 
     fun authority(context: Context) = "${context.packageName}.walletlock"
 
@@ -72,6 +77,38 @@ object WalletLock {
         false
     }
 
+    /**
+     * From the LNS Browser (:browser process): local ticket lookup for a gated collection.
+     * Decrypt-only IPC through [Provider] (not exported, UID-checked). Never logs keys or ticket wraps.
+     */
+    fun gateTickets(context: Context, collectionHex: String): String =
+        callGateProvider(context, GATE_TICKETS, collectionHex)
+
+    /**
+     * From the LNS Browser (:browser process): decrypt-only epoch key unwrap for a gated site.
+     * Works only while the wallet is unlocked; fails closed as locked on any IPC or startup error.
+     * Never logs request payloads, wraps, or unwrapped keys.
+     */
+    fun gateUnwrap(context: Context, requestJson: String): String =
+        callGateProvider(context, GATE_UNWRAP, requestJson)
+
+    /**
+     * From the LNS Browser (:browser process): derives a fresh unlinkable ML-KEM-768 public holder key
+     * for receiving/buying a ticket in [collectionHex]. Works only while the wallet is unlocked.
+     */
+    fun gateNewHolderKey(context: Context, collectionHex: String): String =
+        callGateProvider(context, GATE_NEW_HOLDER_KEY, collectionHex)
+
+    // (never starts the wallet's process: with no wallet process there is no open wallet, so the answer is "locked";
+    // the browser e2e checks the browser starts no other process)
+    private fun callGateProvider(context: Context, method: String, arg: String): String = if (!walletRunning(context)) LOCKED_JSON else try {
+        context.contentResolver.call(Uri.parse("content://${authority(context)}"), method, arg, null)
+            ?.getString(KEY_JSON) ?: LOCKED_JSON
+    } catch (e: Exception) {
+        Log.w(TAG, "gate provider call ($method) failed: ${e.javaClass.simpleName}")
+        LOCKED_JSON
+    }
+
     /** In the wallet's process: server.native_visibility(state). */
     private fun visibilityInProcess(state: String) = try {
         if (com.chaquo.python.Python.isStarted()) {
@@ -82,7 +119,18 @@ object WalletLock {
         Log.w(TAG, "native_visibility failed: ${e.javaClass.simpleName}")
     }
 
-    /** Runs in the wallet's process (android:process=":wallet", exported=false in the manifest): [METHOD] and [VISIBILITY]. */
+    private fun gateInProcess(fn: String, arg: String): String = try {
+        if (!com.chaquo.python.Python.isStarted()) {
+            LOCKED_JSON
+        } else {
+            com.chaquo.python.Python.getInstance().getModule("logos_embed").callAttr(fn, arg)?.toString() ?: LOCKED_JSON
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "$fn failed: ${e.javaClass.simpleName}")
+        LOCKED_JSON
+    }
+
+    /** Runs in the wallet's process (android:process=":wallet", exported=false in the manifest). */
     class Provider : ContentProvider() {
         override fun onCreate() = true
 
@@ -92,6 +140,13 @@ object WalletLock {
             if (ours && method == VISIBILITY && (arg == "visible" || arg == "hidden" || arg == "browsing")) {
                 visibilityInProcess(arg)
                 return Bundle()
+            }
+            if (ours && arg != null) {
+                when (method) {
+                    GATE_TICKETS -> return Bundle().apply { putString(KEY_JSON, gateInProcess("native_gate_tickets", arg)) }
+                    GATE_UNWRAP -> return Bundle().apply { putString(KEY_JSON, gateInProcess("native_gate_unwrap", arg)) }
+                    GATE_NEW_HOLDER_KEY -> return Bundle().apply { putString(KEY_JSON, gateInProcess("native_gate_new_holder_key", arg)) }
+                }
             }
             return Bundle().apply { putBoolean(KEY, ours && method == METHOD && inProcess()) }
         }

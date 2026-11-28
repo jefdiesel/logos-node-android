@@ -63,6 +63,8 @@ Everything is built in CI. Nothing needs to be built on a laptop.
   with `tests/browser_fixture.py`, `tests/browser_devtools.py`, which reads the page's text, and `tests/browser_cdp.py`,
   which taps on and reads the video player; the job makes its clip with ffmpeg) on API 30 and 35 with
   the debug APK and on API 35 with the `e2e` APK (`android/BROWSER.md`, "Emulator test").
+  Its case 10 opens a members-only site (`android/GATE.md`); the fixture `tests/fixtures/gate-fixture-v1.json` is
+  made by the real publisher, never by this app's code (regenerate it as `android/GATE.md` says).
 - `scripts/build-release.sh`: the release APK (not debuggable, signed with the owner's own key from
   `LOGOS_RELEASE_*`), built and checked on the owner's computer, never in CI (`android/NAMES04.md`, "The release
   build"). On the MacBook only through `~/logos/laptop-build.sh`.
@@ -94,6 +96,7 @@ python3 tests/messaging_socket_test.py    # the messaging node over its Unix soc
 python3 tests/net04_test.py              # the LEZ 0.4 reader, apart from the money path; the network entry
 python3 tests/nft04_test.py              # NFTs: NFT states, holdings, an LNS name's NFT from its record
 python3 tests/sign04_test.py             # the LEZ 0.4 signer: restore from the phrase, sends, NFTs, the claim, Your name, the faucet
+python3 tests/gate04_test.py             # members-only pages (LNS gate v1), the wallet side: ML-KEM-768, AES-GCM, holder keys, the publisher's fixture
 CHROME=/path/to/chrome node tests/sign04_ui.mjs  # sending on LEZ 0.4 at 360 px (SHOTS=<folder> for screenshots)
 node tests/nft04_test.mjs                 # the LNS name card: size rule, line breaks, what it draws
 CHROME=/path/to/chrome node tests/nft04_ui.mjs   # the NFTs screen at 360 px in headless Chrome

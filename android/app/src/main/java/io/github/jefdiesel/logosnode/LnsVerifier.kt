@@ -341,6 +341,7 @@ object LnsVerifier {
         data class NotFound(val path: String) : FileOutcome()
         data class Unverified(val message: String) : FileOutcome()
         data class FetchError(val message: String) : FileOutcome()
+        data class GateBlocked(val state: LnsGate.GateBlockState) : FileOutcome()
     }
 
     internal sealed class VerifiedFetch {
@@ -366,25 +367,56 @@ object LnsVerifier {
         private val fallbackSource: ByteSource? = null,
         private val gatewayOff: Boolean = false,
         private val cache: VerifiedCache = VerifiedCache(),
+        val gateConfig: LnsGate.GateConfigResult? = null,
+        private val gateWallet: LnsGate.GateWalletClient? = null,
+        private val gateCache: LnsGate.GateSessionCache? = null,
+        private val clockMs: () -> Long = System::currentTimeMillis,
+        private val onGateUnlocking: (() -> Unit)? = null,
     ) {
         private val folderCache: MutableMap<String, LnsLinks.LinksList> =
             Collections.synchronizedMap(HashMap())
 
-        fun loadPath(path: String, trailingSlash: Boolean): FileOutcome = when (rootKind) {
-            RootKind.ON_CHAIN -> loadSingleOrOnChain(
-                path = path,
-                bytes = onChainPage?.body ?: ByteArray(0),
-                mime = onChainPage?.contentType?.substringBefore(';')?.trim()?.lowercase() ?: "text/html",
-                status = VerificationStatus.ON_CHAIN,
-            )
-            RootKind.SINGLE -> loadSingleOrOnChain(
-                path = path,
-                bytes = singleBytes ?: ByteArray(0),
-                mime = sniffSingleMime(singleBytes ?: ByteArray(0)),
-                status = VerificationStatus.VERIFIED,
-            )
-            RootKind.MANIFEST -> loadFromManifest(path, trailingSlash)
-            RootKind.LINKS -> loadFromLinks(path, trailingSlash)
+        fun loadPath(path: String, trailingSlash: Boolean, notifyUnlocking: Boolean = true): FileOutcome {
+            if (gateConfig != null) {
+                val norm = try {
+                    LnsUrl.normalizeSitePath(path)
+                } catch (e: IllegalArgumentException) {
+                    return FileOutcome.Unverified(e.message ?: "Invalid path.")
+                }
+                if (LnsGate.isInternalGatePath(norm.path)) {
+                    return FileOutcome.NotFound(norm.path)
+                }
+                when (gateConfig) {
+                    is LnsGate.GateConfigResult.Misconfigured -> {
+                        return FileOutcome.Unverified(gateConfig.reason)
+                    }
+                    is LnsGate.GateConfigResult.Configured -> {
+                        val matchedFolder = LnsGate.matchGatedPath(norm.path, gateConfig.config)
+                        if (matchedFolder != null) {
+                            if (rootKind != RootKind.LINKS) {
+                                return FileOutcome.Unverified("Members pages require an lns-links/1 site tree.")
+                            }
+                            return loadGatedFromLinks(norm, trailingSlash, matchedFolder, gateConfig.config, notifyUnlocking)
+                        }
+                    }
+                }
+            }
+            return when (rootKind) {
+                RootKind.ON_CHAIN -> loadSingleOrOnChain(
+                    path = path,
+                    bytes = onChainPage?.body ?: ByteArray(0),
+                    mime = onChainPage?.contentType?.substringBefore(';')?.trim()?.lowercase() ?: "text/html",
+                    status = VerificationStatus.ON_CHAIN,
+                )
+                RootKind.SINGLE -> loadSingleOrOnChain(
+                    path = path,
+                    bytes = singleBytes ?: ByteArray(0),
+                    mime = sniffSingleMime(singleBytes ?: ByteArray(0)),
+                    status = VerificationStatus.VERIFIED,
+                )
+                RootKind.MANIFEST -> loadFromManifest(path, trailingSlash)
+                RootKind.LINKS -> loadFromLinks(path, trailingSlash)
+            }
         }
 
         /** The sources a big file (video, audio) is downloaded from, in order. */
@@ -463,7 +495,7 @@ object LnsVerifier {
             } catch (e: IllegalArgumentException) {
                 return FileOutcome.Unverified(e.message ?: "Invalid subresource path.")
             }
-            val outcome = loadPath(norm.path, norm.trailingSlash)
+            val outcome = loadPath(norm.path, norm.trailingSlash, notifyUnlocking = false)
             if (outcome is FileOutcome.Ready) {
                 val imgErr = LnsLinks.validateRasterImageIfApplicable(outcome.file.mime, outcome.file.bytes)
                 if (imgErr != null) {
@@ -590,6 +622,395 @@ object LnsVerifier {
             return fetchTargetFile(idxEntry, filePath, idxSha, lastTitle)
         }
 
+        /**
+         * LNS Gate v1 unlock pipeline for a path under [matchedFolder]:
+         * 1. Check wallet lock & local tickets (zero chain RPC on browse).
+         * 2. Use RAM-only epoch cache or fetch & SHA-256 verify `/lns-gate.ring` (incl. sharded rings)
+         *    and ask the wallet to unwrap K(epoch) without exposing private keys.
+         * 3. Verify head_commit, fetch & SHA-256 verify `<matchedFolder>/lns-gate.map`, decrypt map in RAM.
+         * 4. Fetch & SHA-256 verify the opaque ciphertext blob (ciphertext only in disk cache), decrypt in
+         *    RAM, verify plaintextSha256, and return VerifiedFile for WebView's in-memory interceptor.
+         */
+        private fun loadGatedFromLinks(
+            norm: LnsUrl.NormalizedPath,
+            trailingSlash: Boolean,
+            matchedFolder: String,
+            config: LnsGate.GateConfig,
+            notifyUnlocking: Boolean,
+        ): FileOutcome {
+            val root = rootLinks ?: return FileOutcome.NotFound(norm.path)
+            val publishSha = rootSha256
+                ?: return FileOutcome.Unverified("Members site is missing its pinned root SHA-256 hash.")
+
+            if (notifyUnlocking) onGateUnlocking?.invoke()
+
+            val wallet = gateWallet
+                ?: return FileOutcome.GateBlocked(LnsGate.GateBlockState.WalletLocked(name))
+
+            val ticketsResp = wallet.listTickets(config.collectionId)
+            val ticketsOk = when (ticketsResp) {
+                is LnsGate.TicketsResponse.Locked -> {
+                    gateCache?.clear()
+                    return FileOutcome.GateBlocked(LnsGate.GateBlockState.WalletLocked(name))
+                }
+                is LnsGate.TicketsResponse.Error -> {
+                    return FileOutcome.FetchError(ticketsResp.message)
+                }
+                is LnsGate.TicketsResponse.Ok -> ticketsResp
+            }
+
+            val effectiveListing = config.listingUrl ?: ticketsOk.listingUrl
+            if (ticketsOk.tickets.isEmpty()) {
+                return FileOutcome.GateBlocked(
+                    LnsGate.GateBlockState.MembersOnly(
+                        siteName = name,
+                        listingUrl = effectiveListing,
+                        collectionTitle = ticketsOk.collectionTitle,
+                        terms = ticketsOk.terms,
+                    )
+                )
+            }
+
+            // Browser contract 4.1: prefer live tickets (latest end first); if every held ticket has ended, keep the one
+            // that ended last: it still opens pages published before it ended. "Ended" shows only when the page is newer.
+            val now = clockMs()
+            val liveTickets = ticketsOk.tickets
+                .filter { it.expiresMs == null || now < it.expiresMs }
+                .sortedWith(compareByDescending<LnsGate.TicketSummary> { it.expiresMs == null }.thenByDescending { it.expiresMs ?: 0L })
+            val endedOnly = liveTickets.isEmpty()
+            val activeTickets = if (!endedOnly) liveTickets else listOf(ticketsOk.tickets.maxByOrNull { it.expiresMs ?: 0L }!!)
+            val endedState = LnsGate.GateBlockState.Expired(
+                siteName = name,
+                expiresMs = activeTickets.first().expiresMs ?: 0L,
+                listingUrl = effectiveListing,
+                terms = ticketsOk.terms,
+            )
+            // a page in a newer epoch than the opened key: ended ticket -> "Your ticket ended", live one -> next publish
+            val tooNewState: LnsGate.GateBlockState =
+                if (endedOnly) endedState else LnsGate.GateBlockState.WaitingForNextPublish(name)
+
+            var cachedUnlock = gateCache?.get(name, publishSha, config.collectionId)?.takeIf { c ->
+                (endedOnly || c.expiresMs == null || now < c.expiresMs) && activeTickets.any { it.tokenIdHex == c.tokenIdHex }
+            }
+
+            var openedEpoch: Long
+            var openedKey: ByteArray
+
+            if (cachedUnlock != null) {
+                openedEpoch = cachedUnlock.epoch
+                openedKey = cachedUnlock.copyKey()
+            } else {
+                val ringResult = fetchAndParseBinaryRing(root, config.collectionId, activeTickets.first().serial)
+                val binaryRing = when (ringResult) {
+                    is RingFetchOutcome.Ok -> ringResult.ring
+                    is RingFetchOutcome.Unverified -> return FileOutcome.Unverified(ringResult.message)
+                    is RingFetchOutcome.Error -> return FileOutcome.FetchError(ringResult.message)
+                }
+
+                val ringWraps = ArrayList<LnsGate.RingWrapCandidate>()
+                for (t in activeTickets) {
+                    val tidBytes = try {
+                        LnsGate.hexToBytes(t.tokenIdHex)
+                    } catch (_: IllegalArgumentException) {
+                        continue
+                    }
+                    val entry = binaryRing.findEntry(tidBytes)
+                    if (entry != null) {
+                        ringWraps.add(LnsGate.RingWrapCandidate(t.tokenIdHex, binaryRing.buildWrap(entry)))
+                    }
+                }
+
+                val unwrapResp = wallet.unwrapKey(
+                    LnsGate.UnwrapRequest(
+                        siteName = name,
+                        rootSha256 = publishSha,
+                        collectionId = config.collectionId,
+                        ringEpoch = binaryRing.epoch,
+                        ringHeadCommitHex = binaryRing.headCommitHex,
+                        ringWraps = ringWraps,
+                    )
+                )
+                val unwrapped = when (unwrapResp) {
+                    is LnsGate.UnwrapResponse.Locked -> {
+                        gateCache?.clear()
+                        return FileOutcome.GateBlocked(LnsGate.GateBlockState.WalletLocked(name))
+                    }
+                    is LnsGate.UnwrapResponse.NoTicket -> {
+                        return FileOutcome.GateBlocked(
+                            LnsGate.GateBlockState.MembersOnly(
+                                siteName = name,
+                                listingUrl = effectiveListing ?: unwrapResp.listingUrl,
+                                collectionTitle = ticketsOk.collectionTitle,
+                                terms = ticketsOk.terms,
+                            )
+                        )
+                    }
+                    is LnsGate.UnwrapResponse.Expired -> {
+                        return FileOutcome.GateBlocked(
+                            endedState.copy(
+                                expiresMs = unwrapResp.expiresMs,
+                                listingUrl = effectiveListing ?: unwrapResp.listingUrl,
+                            )
+                        )
+                    }
+                    is LnsGate.UnwrapResponse.HeadCommitMismatch -> {
+                        return FileOutcome.GateBlocked(LnsGate.GateBlockState.HeadCommitMismatch(name))
+                    }
+                    is LnsGate.UnwrapResponse.NotInRing -> {
+                        return FileOutcome.GateBlocked(tooNewState)
+                    }
+                    is LnsGate.UnwrapResponse.Error -> {
+                        return FileOutcome.FetchError(unwrapResp.message)
+                    }
+                    is LnsGate.UnwrapResponse.Ok -> unwrapResp
+                }
+
+                if (unwrapped.epoch == binaryRing.epoch) {
+                    val commit = LnsGate.computeHeadCommit(unwrapped.key)
+                    if (!MessageDigest.isEqual(commit, binaryRing.headCommit)) {
+                        LnsGate.zeroize(unwrapped.key)
+                        return FileOutcome.GateBlocked(LnsGate.GateBlockState.HeadCommitMismatch(name))
+                    }
+                }
+
+                openedEpoch = unwrapped.epoch
+                openedKey = unwrapped.key
+                cachedUnlock = gateCache?.put(
+                    siteName = name,
+                    rootSha256 = publishSha,
+                    collectionId = config.collectionId,
+                    epoch = unwrapped.epoch,
+                    keyBytes = unwrapped.key,
+                    tokenIdHex = unwrapped.tokenIdHex,
+                    expiresMs = unwrapped.expiresMs,
+                )
+            }
+
+            try {
+                // Traverse plain lns-links/1 folder lists to the gated folder root (every folder SHA-256 verified)
+                val folderSegments = matchedFolder.trim('/').split('/')
+                var curList = root
+                val walked = ArrayList<String>()
+                for (seg in folderSegments) {
+                    val dirEntry = curList.byName[seg] ?: return FileOutcome.NotFound(norm.path)
+                    if (!dirEntry.isDir) return FileOutcome.NotFound(norm.path)
+                    val dirSha = dirEntry.sha256
+                    if (dirSha == null || !LnsUrl.isValidSha256(dirSha)) {
+                        return FileOutcome.Unverified(
+                            "Unverified folder skipped — '${dirEntry.name}' has no pinned SHA-256 hash."
+                        )
+                    }
+                    walked.add(seg)
+                    when (val sub = loadVerifiedFolder(dirEntry.cid, "/${walked.joinToString("/")}/", dirSha)) {
+                        is FolderOutcome.Ok -> curList = sub.list
+                        is FolderOutcome.NotFound -> return FileOutcome.NotFound(norm.path)
+                        is FolderOutcome.Unverified -> return FileOutcome.Unverified(sub.message)
+                        is FolderOutcome.Error -> return FileOutcome.FetchError(sub.message)
+                    }
+                }
+
+                // Decrypt or retrieve RAM-cached lns-gate.map for this gated folder
+                val gateMap = cachedUnlock?.maps?.get(matchedFolder) ?: run {
+                    val mapEntry = curList.byName["lns-gate.map"]
+                        ?: return FileOutcome.Unverified("Members folder '$matchedFolder' is missing lns-gate.map.")
+                    if (mapEntry.isDir) {
+                        return FileOutcome.Unverified("Members folder map is not a file.")
+                    }
+                    val mapSha = mapEntry.sha256
+                    if (mapSha == null || !LnsUrl.isValidSha256(mapSha)) {
+                        return FileOutcome.Unverified("Unverified members map skipped — missing pinned SHA-256 hash.")
+                    }
+                    val mapFetch = fetchVerified(
+                        cid = mapEntry.cid,
+                        sitePath = "${matchedFolder}lns-gate.map",
+                        expectedSha256 = mapSha,
+                        expectedSize = null,
+                        maxBytes = LnsGate.MAX_MAP_BYTES,
+                    )
+                    val mapCipher = when (mapFetch) {
+                        is VerifiedFetch.Ok -> mapFetch.bytes
+                        is VerifiedFetch.NotFound -> return FileOutcome.NotFound(norm.path)
+                        is VerifiedFetch.Unverified -> return FileOutcome.Unverified(mapFetch.message)
+                        is VerifiedFetch.Error -> return FileOutcome.FetchError(mapFetch.message)
+                    }
+                    when (val dec = LnsGate.decryptMap(mapCipher, openedEpoch, openedKey, matchedFolder, config.collectionId)) {
+                        is LnsGate.MapDecryptResult.Ok -> {
+                            cachedUnlock?.maps?.put(matchedFolder, dec.map)
+                            dec.map
+                        }
+                        is LnsGate.MapDecryptResult.EpochTooNew -> {
+                            return FileOutcome.GateBlocked(tooNewState)
+                        }
+                        is LnsGate.MapDecryptResult.Corrupt -> {
+                            return FileOutcome.Unverified(dec.reason)
+                        }
+                    }
+                }
+
+                // Resolve target relative path inside the decrypted gate map
+                val bareFolder = matchedFolder.removeSuffix("/")
+                val resolvedRel = if (norm.path == bareFolder || norm.path == matchedFolder) {
+                    gateMap.index
+                } else {
+                    val rel = norm.path.removePrefix(matchedFolder).trimStart('/')
+                    if (trailingSlash || rel.endsWith('/')) {
+                        val trimmed = rel.trimEnd('/')
+                        if (trimmed.isEmpty()) gateMap.index else "$trimmed/${gateMap.index}"
+                    } else if (gateMap.files.containsKey(rel)) {
+                        rel
+                    } else {
+                        "$rel/${gateMap.index}"
+                    }
+                }
+
+                val mapFile = gateMap.files[resolvedRel] ?: return FileOutcome.NotFound(norm.path)
+                val canonicalSitePath = "$matchedFolder$resolvedRel"
+                if (LnsLinks.isBlockedScriptPath(canonicalSitePath)) {
+                    return FileOutcome.Unverified("Scripts are disabled in the LNS browser.")
+                }
+
+                val opaqueEntry = curList.byName[mapFile.opaque]
+                    ?: return FileOutcome.NotFound(canonicalSitePath)
+                if (opaqueEntry.isDir) {
+                    return FileOutcome.Unverified("Members file entry points to a folder.")
+                }
+                val opaqueSha = opaqueEntry.sha256
+                if (opaqueSha == null || !LnsUrl.isValidSha256(opaqueSha)) {
+                    return FileOutcome.Unverified(
+                        "Unverified members file skipped — missing pinned SHA-256 hash in folder list."
+                    )
+                }
+                if (mapFile.ciphertextSha256 != null && !mapFile.ciphertextSha256.equals(opaqueSha, ignoreCase = true)) {
+                    return FileOutcome.Unverified(
+                        "Unverified members file skipped — ciphertext hash does not match the pinned folder list."
+                    )
+                }
+
+                val cipherFetch = fetchVerified(
+                    cid = opaqueEntry.cid,
+                    sitePath = canonicalSitePath,
+                    expectedSha256 = opaqueSha,
+                    expectedSize = null,
+                    maxBytes = LnsLinks.MAX_FILE_BYTES,
+                )
+                val (cipherBytes, usedSource) = when (cipherFetch) {
+                    is VerifiedFetch.Ok -> cipherFetch.bytes to cipherFetch.sourceLabel
+                    is VerifiedFetch.NotFound -> return FileOutcome.NotFound(canonicalSitePath)
+                    is VerifiedFetch.Unverified -> return FileOutcome.Unverified(cipherFetch.message)
+                    is VerifiedFetch.Error -> return FileOutcome.FetchError(cipherFetch.message)
+                }
+
+                return when (
+                    val dec = LnsGate.decryptFile(
+                        cipherBytes = cipherBytes,
+                        openedEpoch = openedEpoch,
+                        openedKey = openedKey,
+                        canonicalSitePath = canonicalSitePath,
+                        expectedPlaintextSha256 = mapFile.plaintextSha256,
+                    )
+                ) {
+                    is LnsGate.FileDecryptResult.Ok -> {
+                        val mime = mapFile.contentType?.substringBefore(';')?.trim()?.lowercase()
+                            ?.ifEmpty { null }
+                            ?: LnsLinks.mimeForPath(canonicalSitePath)
+                        FileOutcome.Ready(
+                            VerifiedFile(
+                                canonicalPath = canonicalSitePath,
+                                bytes = dec.plaintext,
+                                mime = mime,
+                                cid = opaqueEntry.cid,
+                                sha256 = opaqueSha,
+                                status = VerificationStatus.VERIFIED,
+                                sourceLabel = "$usedSource (unlocked)",
+                                titleHint = curList.title,
+                            )
+                        )
+                    }
+                    is LnsGate.FileDecryptResult.EpochTooNew -> {
+                        FileOutcome.GateBlocked(tooNewState)
+                    }
+                    is LnsGate.FileDecryptResult.Corrupt -> {
+                        FileOutcome.Unverified(dec.reason)
+                    }
+                }
+            } finally {
+                LnsGate.zeroize(openedKey)
+            }
+        }
+
+        private sealed class RingFetchOutcome {
+            data class Ok(val ring: LnsGate.ParsedRing.Binary) : RingFetchOutcome()
+            data class Unverified(val message: String) : RingFetchOutcome()
+            data class Error(val message: String) : RingFetchOutcome()
+        }
+
+        private fun fetchAndParseBinaryRing(
+            root: LnsLinks.LinksList,
+            collectionId: String,
+            ticketSerial: Long,
+        ): RingFetchOutcome {
+            val ringEntry = root.byName["lns-gate.ring"]
+                ?: return RingFetchOutcome.Unverified("Members site is missing its lns-gate.ring file.")
+            if (ringEntry.isDir) return RingFetchOutcome.Unverified("Site lns-gate.ring entry is not a file.")
+            val ringSha = ringEntry.sha256
+            if (ringSha == null || !LnsUrl.isValidSha256(ringSha)) {
+                return RingFetchOutcome.Unverified("Unverified lns-gate.ring skipped — missing pinned SHA-256 hash.")
+            }
+            val fetched = fetchVerified(
+                cid = ringEntry.cid,
+                sitePath = "/lns-gate.ring",
+                expectedSha256 = ringSha,
+                expectedSize = null,
+                maxBytes = LnsGate.MAX_RING_BYTES,
+            )
+            val raw = when (fetched) {
+                is VerifiedFetch.Ok -> fetched.bytes
+                is VerifiedFetch.NotFound -> return RingFetchOutcome.Error("Site lns-gate.ring could not be found.")
+                is VerifiedFetch.Unverified -> return RingFetchOutcome.Unverified(fetched.message)
+                is VerifiedFetch.Error -> return RingFetchOutcome.Error(fetched.message)
+            }
+            val parsed = try {
+                LnsGate.parseRing(raw, collectionId)
+            } catch (e: IllegalArgumentException) {
+                return RingFetchOutcome.Unverified("Invalid lns-gate.ring: ${e.message}")
+            }
+            return when (parsed) {
+                is LnsGate.ParsedRing.Binary -> RingFetchOutcome.Ok(parsed)
+                is LnsGate.ParsedRing.Sharded -> {
+                    val shard = parsed.shardForSerial(ticketSerial)
+                        ?: return RingFetchOutcome.Unverified("Gate ring index does not contain a shard for this ticket.")
+                    val shardEntry = root.byName[shard.file]
+                        ?: return RingFetchOutcome.Unverified("Site is missing ring shard '${shard.file}'.")
+                    if (shardEntry.isDir) {
+                        return RingFetchOutcome.Unverified("Ring shard '${shard.file}' is not a file.")
+                    }
+                    val pinnedShardSha = shardEntry.sha256
+                    if (pinnedShardSha == null || !pinnedShardSha.equals(shard.sha256, ignoreCase = true)) {
+                        return RingFetchOutcome.Unverified("Ring shard '${shard.file}' SHA-256 does not match the pinned root list.")
+                    }
+                    val shardFetch = fetchVerified(
+                        cid = shardEntry.cid,
+                        sitePath = "/${shard.file}",
+                        expectedSha256 = pinnedShardSha,
+                        expectedSize = null,
+                        maxBytes = LnsGate.MAX_RING_BYTES,
+                    )
+                    val shardBytes = when (shardFetch) {
+                        is VerifiedFetch.Ok -> shardFetch.bytes
+                        is VerifiedFetch.NotFound -> return RingFetchOutcome.Error("Ring shard '${shard.file}' could not be found.")
+                        is VerifiedFetch.Unverified -> return RingFetchOutcome.Unverified(shardFetch.message)
+                        is VerifiedFetch.Error -> return RingFetchOutcome.Error(shardFetch.message)
+                    }
+                    val bin = try {
+                        LnsGate.parseBinaryRing(shardBytes, collectionId)
+                    } catch (e: IllegalArgumentException) {
+                        return RingFetchOutcome.Unverified("Invalid ring shard: ${e.message}")
+                    }
+                    RingFetchOutcome.Ok(bin)
+                }
+            }
+        }
+
         private fun fetchTargetFile(
             entry: LnsLinks.LinksEntry,
             filePath: String,
@@ -710,6 +1131,12 @@ object LnsVerifier {
         data class Unverified(val message: String, val rpcHost: String? = null) : SiteLoadOutcome()
 
         data class LoadError(val message: String, val rpcHost: String? = null) : SiteLoadOutcome()
+
+        data class GateBlocked(
+            val url: LnsUrl.ParsedUrl.Lns,
+            val session: VerifiedSiteSession,
+            val state: LnsGate.GateBlockState,
+        ) : SiteLoadOutcome()
     }
 
     /** End-to-end site loader orchestrating URL parsing, LEZ 0.4 resolution, fetching, and verification. */
@@ -718,6 +1145,10 @@ object LnsVerifier {
         private val storageSourceProvider: () -> ByteSource? = { null },
         private val gatewaySourceProvider: () -> ByteSource? = { GatewayByteSource() },
         private val cache: VerifiedCache = VerifiedCache(),
+        private val gateWallet: LnsGate.GateWalletClient? = null,
+        private val gateCache: LnsGate.GateSessionCache? = null,
+        private val clockMs: () -> Long = System::currentTimeMillis,
+        private val onGateUnlocking: (() -> Unit)? = null,
     ) {
         fun open(rawInput: String): SiteLoadOutcome {
             val parsed = LnsUrl.parseUrl(rawInput)
@@ -848,6 +1279,11 @@ object LnsVerifier {
                     fallbackSource = gateway,
                     gatewayOff = site.gatewayOff,
                     cache = cache,
+                    gateConfig = site.gateConfig,
+                    gateWallet = gateWallet,
+                    gateCache = gateCache,
+                    clockMs = clockMs,
+                    onGateUnlocking = onGateUnlocking,
                 )
                 return loadFromSession(parsed, session)
             }
@@ -868,6 +1304,11 @@ object LnsVerifier {
                 sourceLabel = "On chain (${found.rpcHost})",
                 onChainPage = page,
                 cache = cache,
+                gateConfig = site.gateConfig,
+                gateWallet = gateWallet,
+                gateCache = gateCache,
+                clockMs = clockMs,
+                onGateUnlocking = onGateUnlocking,
             )
             return loadFromSession(parsed, session)
         }
@@ -884,6 +1325,7 @@ object LnsVerifier {
             )
             is FileOutcome.Unverified -> SiteLoadOutcome.Unverified(res.message, session.rpcHost)
             is FileOutcome.FetchError -> SiteLoadOutcome.LoadError(res.message, session.rpcHost)
+            is FileOutcome.GateBlocked -> SiteLoadOutcome.GateBlocked(parsed, session, res.state)
         }
 
         private sealed class RootFetch {
@@ -952,6 +1394,11 @@ object LnsVerifier {
                     fallbackSource = gateway,
                     gatewayOff = site.gatewayOff,
                     cache = cache,
+                    gateConfig = site.gateConfig,
+                    gateWallet = gateWallet,
+                    gateCache = gateCache,
+                    clockMs = clockMs,
+                    onGateUnlocking = onGateUnlocking,
                 )
             }
 
@@ -970,6 +1417,11 @@ object LnsVerifier {
                         fallbackSource = gateway,
                         gatewayOff = site.gatewayOff,
                         cache = cache,
+                        gateConfig = site.gateConfig,
+                        gateWallet = gateWallet,
+                        gateCache = gateCache,
+                        clockMs = clockMs,
+                        onGateUnlocking = onGateUnlocking,
                     )
                 }
                 if (site.cidType == "manifest") {
@@ -989,6 +1441,11 @@ object LnsVerifier {
                 fallbackSource = gateway,
                 gatewayOff = site.gatewayOff,
                 cache = cache,
+                gateConfig = site.gateConfig,
+                gateWallet = gateWallet,
+                gateCache = gateCache,
+                clockMs = clockMs,
+                onGateUnlocking = onGateUnlocking,
             )
         }
     }

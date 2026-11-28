@@ -798,6 +798,7 @@ def session_new():
         session.update(token=secrets.token_hex(32), active=time.time(), hidden_since=None, hidden_by=None)
         token = session["token"]
     if replaced:                          # every end of a session is in the log, this one too
+        _gate_clear_cache()
         event("wallet locked", reason="a new unlock replaced the open session")
     return token
 
@@ -816,6 +817,7 @@ def session_expire():
         if reason:
             session["token"] = None
     if reason:
+        _gate_clear_cache()
         event("wallet locked", reason=reason)
 
 
@@ -1962,6 +1964,91 @@ def native_unlock():
     return token
 
 
+# ---- LNS Gate v1: decrypt-only ticket key unwrap for the LNS Browser (app/gate04.py) ----------------
+# No HTTP route: called only in-process from WalletLock.Provider (Android :wallet process) while the
+# wallet is unlocked (native_unlocked()). Never returns or logs private keys or shared secrets; cached
+# content epoch keys live in RAM only and are zeroized whenever the wallet locks.
+_gate04 = []
+
+
+def _gate_seed_from_wallet():
+    """Derives the gate master seed from the node wallet's LeaderFunding secret when available, else None."""
+    try:
+        import gate04 as g4
+        import signer04 as s4
+        secret = s4.keystore_leader_secret(keystore_text())
+        if secret is None:
+            return None
+        try:
+            return g4.gate_seed_from_leader_secret(secret)
+        finally:
+            secret = None
+    except Exception:
+        return None
+
+
+def gate04():
+    """The LNS gate wallet (made once), or None outside the Android app or if gate04.py can't load."""
+    if not EMBEDDED:
+        return None
+    if not _gate04:
+        try:
+            import gate04 as g4
+            _gate04.append(g4.GateWallet(DATA_DIR, seed_provider=_gate_seed_from_wallet))
+        except Exception:
+            _gate04.append(None)
+    return _gate04[0]
+
+
+def _gate_clear_cache():
+    """Zeroizes and clears cached gate content epoch keys whenever the wallet locks."""
+    if _gate04 and _gate04[0] is not None:
+        try:
+            _gate04[0].clear_cache()
+        except Exception:
+            pass
+
+
+def native_gate_tickets(collection_hex):
+    """Decrypt-only local ticket summary lookup for `collection_hex` (JSON string). Locked -> {"status":"locked"}."""
+    if not EMBEDDED or not native_unlocked():
+        return json.dumps({"status": "locked"})
+    g = gate04()
+    if g is None:
+        return json.dumps({"status": "error", "error": "Gate module unavailable."})
+    try:
+        return json.dumps(g.tickets_for_browser(collection_hex), separators=(",", ":"))
+    except Exception:
+        return json.dumps({"status": "error", "error": "Could not read local tickets."})
+
+
+def native_gate_unwrap(req_json):
+    """Decrypt-only epoch key unwrap for the LNS Browser (JSON string). Locked -> {"status":"locked"}."""
+    if not EMBEDDED or not native_unlocked():
+        return json.dumps({"status": "locked"})
+    g = gate04()
+    if g is None:
+        return json.dumps({"status": "error", "error": "Gate module unavailable."})
+    try:
+        req = json.loads(req_json) if isinstance(req_json, str) else req_json
+        return json.dumps(g.unwrap_for_browser(req), separators=(",", ":"))
+    except Exception:
+        return json.dumps({"status": "error", "error": "Could not unwrap content key."})
+
+
+def native_gate_new_holder_key(collection_hex):
+    """Derives a fresh unlinkable 1184-byte ML-KEM-768 public holder key for `collection_hex` (JSON string)."""
+    if not EMBEDDED or not native_unlocked():
+        return json.dumps({"status": "locked"})
+    g = gate04()
+    if g is None:
+        return json.dumps({"status": "error", "error": "Gate module unavailable."})
+    try:
+        return json.dumps(g.new_holder_key(collection_hex), separators=(",", ":"))
+    except Exception:
+        return json.dumps({"status": "error", "error": "Could not derive holder key."})
+
+
 # ---- messages: LNS name-to-name messages through a Logos Messaging (Waku) node on this device -----
 # Only where a messaging node can run: inside the Android app (APP_EMBEDDED=android), when WAKU_API is set
 # at start, or once the app calls set_waku_api(). The node itself can come and go while the app runs (the
@@ -3044,6 +3131,7 @@ def native_fingerprint_reset():
         event("fingerprint unlock turned off", reason="fingerprints changed", source="android")
     with lock:
         had_session, session["token"] = session["token"] is not None, None
+    _gate_clear_cache()
     if had_session:
         event("wallet locked", reason="fingerprints changed")
     return was_on or had_session
@@ -4186,6 +4274,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             had = self.authed()
             with lock:
                 session["token"] = None
+            _gate_clear_cache()
             event("wallet locked", self, reason="user", by_unlocked_page="yes" if had else "no")
             return self.reply(200, {"ok": True})
         if path == "/api/wallet/activity":
