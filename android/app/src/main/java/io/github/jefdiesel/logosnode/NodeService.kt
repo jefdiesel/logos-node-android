@@ -498,6 +498,7 @@ class NodeService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_IMPORT, ACTION_REVERT -> {
+                AutoStart.record(files.wanted, on = true)   // these start the node when done, even after a Stop
                 goForeground(if (intent.action == ACTION_IMPORT) "Starting from a snapshot" else "Going back to the previous state")
                 startStateJob(intent)
                 return START_STICKY

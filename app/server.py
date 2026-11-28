@@ -266,8 +266,21 @@ def sync_status(st):
 
 
 def node_waiting():
-    """What the node is doing while its API doesn't answer yet: running at all, and how many saved blocks it is re-checking."""
-    out = {"running": False, "replay": None}
+    """What the node is doing while its API doesn't answer yet: running at all, how many saved blocks it is re-checking,
+    and whether it is stopped (`stopped`: the Android app's node-wanted.txt says "off", or there is no such file and no
+    database, a fresh install that was never started; outside the Android app, simply not running). Without a process the node may still be starting
+    (the app just opened, or the service's wait between restarts), so "not running" alone doesn't say stopped."""
+    out = {"running": False, "replay": None, "stopped": False}
+    home = os.path.dirname(NODE_CFG)
+    try:
+        with open(os.path.join(home, "node-wanted.txt")) as f:
+            wanted = f.read(16).strip()
+    except Exception:
+        wanted = None
+    try:
+        has_data = bool(os.listdir(os.path.join(home, "state")))
+    except Exception:
+        has_data = False
     try:
         out["running"] = subprocess.run(["pgrep", "-f", "logos-blockchain-node"], capture_output=True, timeout=5).returncode == 0
     except Exception:
@@ -282,6 +295,8 @@ def node_waiting():
             out["replay"] = int(found[-1])
     except Exception:
         pass
+    # (Linux and Termux have no node-wanted.txt and nothing that starts the node again by itself: not running = stopped)
+    out["stopped"] = out["running"] is False and (wanted == "off" or (wanted not in ("on", "off") and (not has_data or not EMBEDDED)))
     return out
 
 

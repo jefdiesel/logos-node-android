@@ -65,7 +65,7 @@
     const box = $("n4-accts"); box.replaceChildren();
     if (!d.accounts.length) box.append(el("p", "note", window.SIGN04 && window.SIGN04.available()
       ? "No LEZ 0.4 account on this phone yet. Add one (above), or watch an address in Settings → Network."
-      : "No account to show yet. Watch an address in Settings → Network."));
+      : "No LEZ 0.4 account to show yet. Watch an address in Settings → Network."));
     for (const a of d.accounts) {
       const c = el("div", "card n4-acct");
       c.append(el("p", "n4-who", a.own ? "This phone's LEZ account" : "Watched, view-only"));

@@ -101,6 +101,18 @@ check("no 'set up your wallet' wording anywhere on the Wallet",
   !(await js(`/set up (your|the) (LEZ 0\.4 )?wallet/i.test(document.getElementById("v-open").innerText)`)));
 check("the LEZ 0.4 part says it is a separate network from the Logos coins, with its own account",
   await js(`/separate test network from the Logos coins above, with its own account/.test(document.getElementById("n4-about").textContent)`));
+// the Wallet's node line while the node's API doesn't answer (Jef 2026-11-28: "waiting for node to start is confusing"):
+// starting / re-checking / stopped, from the server's node_waiting (sync_test.py covers how it decides "stopped")
+check("node line: no process yet, not stopped: 'Starting the blockchain node, usually under a minute'",
+  await js(`(() => { nodeState = null; nodeInfo = null; nodeWaiting = { running: false, replay: null, stopped: false }; syncNote();
+    return /^Starting the blockchain node, usually under a minute\./.test(document.getElementById("m-sync").textContent); })()`));
+check("node line: re-checking: the count of saved blocks, usually under a minute",
+  await js(`(() => { nodeWaiting = { running: true, replay: 1032, stopped: false }; syncNote();
+    return /^Starting the blockchain node: re-checking 1,032 saved blocks, usually under a minute\./.test(document.getElementById("m-sync").textContent); })()`));
+check("node line: stopped on purpose: says stopped, and where to start it (this page has the app's Node button)",
+  await js(`(() => { nodeWaiting = { running: false, replay: 1032, stopped: true }; syncNote();
+    return document.getElementById("m-sync").textContent === "The blockchain node is stopped, so the balance can't be read. Start it in Settings → Node."; })()`));
+check("no 'Waiting for the node to start' anywhere", !(await js(`/Waiting for the node to start/.test(document.documentElement.innerHTML)`)));
 check("a small card: no taller than 220 px", await js(`document.getElementById("s4-setup").getBoundingClientRect().height <= 220`));
 check("44 px, nothing past the screen", (await tall("#net04 button")) && (await fits()));
 await shot("setup-card", "#s4-setup");

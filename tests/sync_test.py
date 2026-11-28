@@ -111,4 +111,31 @@ with open(log, "ab") as f:
     f.write(b"2026-11-12T13:23:10.0Z  INFO logos_blockchain::chain::network: tip poll: enqueued peer tip for catch-up tip=HeaderId(cd) height=84600 local_height=40000\n")
 facts = server.sync_facts({"slot": 90000, "lib_slot": 0})
 check("a line written in two parts is read whole, and the newest report wins", facts["peer"]["height"] == 84600, facts)
+
+# ---- no node process: stopped, or still starting? (node_waiting; the Android app's node-wanted.txt, AutoStart.kt) ----
+# Without a process the node may be starting (the app just opened, the service's wait between restarts): only a Stop
+# ("off"), or a fresh install with no database, is "stopped" in the Android app; outside it, not running = stopped.
+import subprocess  # noqa: E402
+real_run = subprocess.run
+class _Done:
+    def __init__(self, code): self.returncode = code
+def waiting(running, wanted, data, embedded=True):
+    h = tempfile.mkdtemp(); os.makedirs(os.path.join(h, "logs")); os.makedirs(os.path.join(h, "state"))
+    if data:
+        open(os.path.join(h, "state", "CURRENT"), "w").write("x")
+    if wanted is not None:
+        open(os.path.join(h, "node-wanted.txt"), "w").write(wanted)
+    server.NODE_CFG, server.EMBEDDED = os.path.join(h, "user_config.yaml"), embedded
+    subprocess.run = lambda *a, **k: _Done(0 if running else 1)
+    try:
+        return server.node_waiting()
+    finally:
+        subprocess.run = real_run
+check("app: Stop pressed, no process: stopped", waiting(False, "off", True)["stopped"] is True)
+check("app: wanted on, no process yet: starting, not stopped", waiting(False, "on", True)["stopped"] is False)
+check("app: updated from a build without the file, with a database: starting", waiting(False, None, True)["stopped"] is False)
+check("app: fresh install, no file, no database: stopped", waiting(False, None, False)["stopped"] is True)
+check("app: a running node is never stopped, whatever the file says", waiting(True, "off", True)["stopped"] is False)
+check("Linux: no file, not running: stopped (nothing starts it by itself)", waiting(False, None, True, embedded=False)["stopped"] is True)
+check("Linux: running: not stopped", waiting(True, None, True, embedded=False)["stopped"] is False)
 print("all checks passed")

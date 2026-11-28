@@ -57,11 +57,15 @@ It is a debug build for testing, not something to publish.
   - stops it on Stop: SIGTERM, then SIGKILL after 20 s
   - holds a partial wake lock while the node runs
 - **Starting by itself** (`AutoStart.kt`). Start and Stop on the Node screen (and the notification's Stop) are
-  remembered in `files/node/node-wanted.txt` (`on`/`off`). While it says `on`, the node starts again by itself after
+  remembered in `files/node/node-wanted.txt` (`on`/`off`); a snapshot import or go-back, which starts the node,
+  counts as Start. While it says `on`, the node starts again by itself after
   an app update (`MY_PACKAGE_REPLACED`), after the phone restarts (`BOOT_COMPLETED`) and when the wallet is opened
   and the node isn't running. A phone updated from a build without that file counts as `on` when the node has a
   database. A fresh install never starts the node by itself (a first sync from block 0 can't finish on a phone);
-  after Stop it stays stopped until Start.
+  after Stop it stays stopped until Start. The Wallet's node line reads the same file (`server.node_waiting`): with no
+  node process it says "Starting the blockchain node…" unless the node was stopped (`off`, or a fresh install), so a
+  node between restarts isn't called stopped. Android 15's limit on starting services from `BOOT_COMPLETED` doesn't
+  cover `specialUse`.
 - **On first start**, the service runs the node's own `init-config`, which creates fresh keys. It
   then writes `user_config.yaml` in the same shape as `install.sh`: the four testnet initial peers,
   the API on `127.0.0.1:18180` (unused with the `api` variant, whose API is on its socket instead,
