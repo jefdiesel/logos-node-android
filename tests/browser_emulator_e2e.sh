@@ -13,10 +13,17 @@
 #      then with one byte of its raw page changed: refused, nothing shown.
 #   7. fixnosite (registered, no site) and fixnobody (unregistered): the same one line, name aside.
 #   8. every control has a TalkBack label; the browser ran in its own process, without the wallet's.
+#   9. video (fixvideo, fixbigvideo; clips from $MEDIA_DIR, made with ffmpeg in CI): a same-site <video autoplay muted>
+#      is a tap-to-play player with its size shown (no autoplay, preload none, nothing downloaded before the tap, also
+#      not through an <img> naming the file); an outside <video> is a line, not a player; after a tap on the player
+#      the clip is downloaded, checked and plays; with one byte changed it is refused on screen and never plays; with
+#      the cap at 1 MB a 2.5 MB file of known size is a line instead of a player, and one of unknown size is cut off
+#      at the cap after the tap and never plays. The player's state is read with devtools JavaScript (tests only).
 # uiautomator sees no text inside a WebView with JavaScript off, so the page is read over devtools (on in debug
 # builds and in the `e2e` build only). A non-debuggable build has no run-as: the emulator's root shell writes the
 # app's files instead.
-# Needs: adb with a booted emulator, APK (or one apk/*.apk), python3 with argon2-cffi and cryptography, OUT.
+# Needs: adb with a booted emulator, APK (or one apk/*.apk), python3 with argon2-cffi and cryptography, OUT, and
+# MEDIA_DIR with clip.mp4 for case 9.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PKG=io.github.jefdiesel.logosnode
@@ -46,6 +53,8 @@ adb logcat -c
 adb logcat -v time > "$OUT/logcat.txt" 2>&1 &
 LOGCAT=$!
 
+mkdir -p "$OUT/fixture/media"
+if [ -n "${MEDIA_DIR:-}" ] && [ -f "$MEDIA_DIR/clip.mp4" ]; then cp "$MEDIA_DIR/clip.mp4" "$OUT/fixture/media/"; fi
 python3 tests/browser_fixture.py "$RPC_PORT" "$ST_PORT" "$OUT/fixture" "$GW_PORT" > "$OUT/fixture.log" 2>&1 &
 FIX=$!
 trap 'kill $LOGCAT $FIX 2>/dev/null' EXIT
@@ -270,6 +279,161 @@ bad = [n.get("class") + " " + n.get("bounds") for n in E.parse(sys.argv[1]).getr
 print("\n".join(bad))
 sys.exit(1 if bad else 0)
 EOF
+
+# ---- 9. video: tap to play, same site only, checked before it plays, the cap ----
+cdp_setup() {  # forwards the browser's devtools socket to tcp:9224
+  local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
+  [ -n "$pid" ] || return 1
+  adb forward --remove tcp:9224 >/dev/null 2>&1
+  adb forward tcp:9224 "localabstract:webview_devtools_remote_$pid" >/dev/null 2>&1
+}
+cdp() { python3 tests/browser_cdp.py 127.0.0.1:9224 "$@" 2>>"$OUT/cdp.err"; }
+VSTATE='(function(v){if(!v)return null;return {paused:v.paused,t:v.currentTime,played:v.played.length?v.played.end(v.played.length-1):0,err:v.error?v.error.code:0,src:v.getAttribute("src"),autoplay:v.hasAttribute("autoplay"),preload:v.getAttribute("preload"),controls:v.hasAttribute("controls")}})'
+vstate() { cdp eval "$VSTATE(document.getElementById('$1'))"; }
+jget() { python3 -c 'import json,sys
+v=json.loads(sys.argv[1] or "null")
+for k in sys.argv[2].split("."):
+    v=v.get(k) if isinstance(v,dict) else None
+print("" if v is None else (str(v).lower() if isinstance(v,bool) else v))' "$1" "$2" 2>/dev/null; }
+tap_element() {  # tap_element <case> <element id>: a real tap (adb input) on the middle of the element
+  local r b L T R B
+  r=$(cdp rect "#$2"); [ -n "$r" ] && [ "$r" != null ] || { echo "  no element #$2"; return 1; }
+  b=$(grep -o 'class="android.webkit.WebView"[^>]*bounds="[^"]*"' "$OUT/$1.xml" | grep -o 'bounds="[^"]*"' | head -1)
+  read -r L T R B <<<"$(echo "$b" | tr -c '0-9' ' ')"
+  [ -n "${B:-}" ] || { echo "  no WebView on screen"; return 1; }
+  local xy; xy=$(python3 -c 'import json,sys
+r=json.loads(sys.argv[1]); L,T,R=map(int,sys.argv[2:5]); s=(R-L)/r["vw"]
+print(int(L+(r["x"]+r["w"]/2)*s), int(T+(r["y"]+r["h"]/2)*s))' "$r" "$L" "$T" "$R")
+  echo "  tap #$2 at $xy (element $r)"
+  adb shell input tap $xy
+}
+answer_metered() {  # if "Download on mobile data?" comes up, answer Download (the emulator's network may be metered)
+  local t=0
+  while [ $t -lt 6 ]; do
+    dump "$1-ask"
+    if has "$1-ask" "T|Download on mobile data?"; then
+      echo "INFO: $1: asked before downloading on a metered network; answering Download"
+      local bb; bb=$(grep -o 'text="Download"[^>]*bounds="[^"]*"' "$OUT/$1-ask.xml" | grep -o 'bounds="[^"]*"' | head -1)
+      read -r a b c d <<<"$(echo "$bb" | tr -c '0-9' ' ')"
+      adb shell input tap $(( (a + c) / 2 )) $(( (b + d) / 2 ))
+      return 0
+    fi
+    sleep 2; t=$((t + 2))
+  done
+}
+clip_gets() { grep -c "GET /api/storage/v1/data/zDvZFixtureVidClip001/network/stream" "$OUT/fixture/storage.log" 2>/dev/null || true; }
+
+if [ ! -f "$OUT/fixture/media/clip.mp4" ]; then
+  fail "video: no test clip (MEDIA_DIR/clip.mp4); case 9 not run"
+else
+  rm -f "$OUT/fixture/tamper-video"
+  put_file lns-browser-settings.json "$OUT/browser-settings.json"
+  before=$(clip_gets)
+  open_url "lns://fixvideo"
+  if wait_for vid "T|Verified" "${REFUSED[@]}" && has vid "T|Verified"; then
+    sleep 8; dump vid; cdp_setup
+    n_video=$(cdp eval 'document.querySelectorAll("video").length')
+    s1=$(vstate v1)
+    echo "INFO: fixvideo before the tap: $n_video video element(s); v1 $s1"
+    page_dom vid
+    if [ "$n_video" = 1 ] && [ "$(jget "$s1" autoplay)" = false ] && [ "$(jget "$s1" preload)" = none ] \
+       && [ "$(jget "$s1" controls)" = true ] && [ "$(jget "$s1" paused)" = true ] \
+       && jget "$s1" src | grep -qE '^/\.lns-media/[0-9a-f]{32}/clip\.mp4$'; then
+      pass "fixvideo: one tap-to-play player (controls, preload none, no autoplay), at a per-page address"
+    else
+      fail "fixvideo: the player isn't the tap-to-play one: $n_video video(s), v1 $s1"
+    fi
+    dom_has vid "Video, " && dom_has vid "Tap play to download it" \
+      && pass "fixvideo: the size is shown before playing ($(grep '^TEXT|' "$OUT/vid.dom" | grep -oE 'Video, [0-9.]+ [KM]B' | head -1))" \
+      || fail "fixvideo: no size line under the player"
+    dom_has vid "Video not loaded: it is not a file of this site." \
+      && pass "fixvideo: the outside video is a line, not a player" || fail "fixvideo: no line for the outside video"
+    [ "$(clip_gets)" = "$before" ] && ! grep -q "LnsMedia.*media /clip.mp4: verified" "$OUT/logcat.txt" \
+      && pass "fixvideo: nothing downloaded before the tap (autoplay, preload and the <img> naming the file did nothing)" \
+      || fail "fixvideo: the clip was downloaded before any tap"
+    tap_element vid v1
+    answer_metered vid
+    played=""
+    for _ in $(seq 20); do
+      sleep 2; s1=$(vstate v1)
+      p=$(jget "$s1" played); t=$(jget "$s1" t)
+      if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1] or 0) > 0 or float(sys.argv[2] or 0) > 0 else 1)' "$p" "$t" 2>/dev/null; then played=1; break; fi
+    done
+    dump vid-played; adb exec-out screencap -p > "$OUT/vid-played.png"
+    echo "INFO: v1 after the tap: $s1"
+    grep "LnsMedia" "$OUT/logcat.txt" | grep -E "media /clip.mp4" | tail -3 | sed 's/^/INFO: /'
+    if [ -n "$played" ] && [ "$(clip_gets)" != "$before" ] && grep -q "media /clip.mp4: verified" "$OUT/logcat.txt"; then
+      pass "fixvideo: after a tap the clip was downloaded, matched its hash and played (WebView player)"
+    else
+      fail "fixvideo: the clip did not play after a tap: $s1"
+    fi
+    adb logcat -d -s chromium:V 2>/dev/null | grep -iE "media|video" | tail -5 | sed 's/^/INFO: chromium: /'
+    # seeking from the checked copy (byte ranges)
+    cdp eval 'document.getElementById("v1").currentTime = 1.5' >/dev/null; sleep 3
+    s1=$(vstate v1); echo "INFO: v1 after a seek to 1.5 s: $s1"
+    [ "$(jget "$s1" err)" = 0 ] && pass "fixvideo: seeking works from the checked copy" || fail "fixvideo: error after a seek: $s1"
+  else
+    fail "fixvideo: page not Verified: $(grep '^T|' "$OUT/vid.txt" | tr '\n' ' ' | cut -c1-200)"
+  fi
+
+  # one byte of the clip changed: refused on screen, never played
+  touch "$OUT/fixture/tamper-video"
+  open_url "lns://fixvideo"
+  if wait_for vid-bad "T|Verified" "${REFUSED[@]}" && has vid-bad "T|Verified"; then
+    sleep 3; dump vid-bad; cdp_setup
+    tap_element vid-bad v1
+    answer_metered vid-bad
+    if wait_for vid-bad-refused "T|Video refused: it doesn't match the hash in the site's record."; then
+      sleep 3; s1=$(vstate v1); echo "INFO: v1 with one byte changed: $s1"
+      if [ "$(jget "$s1" played)" = 0 ] && [ "$(jget "$s1" t)" = 0 ] && grep -q "media /clip.mp4: refused" "$OUT/logcat.txt"; then
+        pass "fixvideo, one byte of the clip changed: refused on screen, never played"
+      else
+        fail "fixvideo, one byte changed: refused, but the player shows time or played ranges: $s1"
+      fi
+    else
+      fail "fixvideo, one byte changed: no refusal on screen: $(grep '^T|' "$OUT/vid-bad-refused.txt" | tr '\n' ' ' | cut -c1-200)"
+    fi
+  else
+    fail "fixvideo (tampered clip): page not Verified"
+  fi
+  rm -f "$OUT/fixture/tamper-video"
+
+  # the cap at 1 MB: known size over it = a line; unknown size = cut off at the cap after the tap
+  printf '{"storage_url": "http://127.0.0.1:%s/api/storage/v1", "gateway_raw_url": "http://127.0.0.1:%s/{name}/.lns/raw/{cid}", "media_max_mb": 1}' \
+    "$ST_PORT" "$GW_PORT" > "$OUT/browser-settings-cap1.json"
+  put_file lns-browser-settings.json "$OUT/browser-settings-cap1.json"
+  open_url "lns://fixbigvideo"
+  if wait_for big "T|Verified" "${REFUSED[@]}" && has big "T|Verified"; then
+    sleep 3; dump big; cdp_setup; page_dom big
+    vb=$(vstate vb); vu=$(vstate vu)
+    if [ "$vb" = null ] && dom_has big "Video not loaded: it is 2.5 MB, over this browser's 1 MB limit (Settings > Browser)."; then
+      pass "fixbigvideo: a 2.5 MB file with a 1 MB cap is a line, not a player"
+    else
+      fail "fixbigvideo: the oversize file still has a player ($vb) or no line"
+    fi
+    grep -q "GET /api/storage/v1/data/zDvZFixtureVidBig0001/network/stream" "$OUT/fixture/storage.log" \
+      && fail "fixbigvideo: the oversize file was downloaded" || pass "fixbigvideo: the oversize file was never downloaded"
+    dom_has big "Video, size not known (up to 1 MB)." || fail "fixbigvideo: no 'size not known' line for big2.mp4"
+    tap_element big vu
+    answer_metered big
+    if wait_for big-refused "T|Video not played: it is over this browser's 1 MB limit (Settings > Browser)."; then
+      vu=$(vstate vu)
+      [ "$(jget "$vu" played)" = 0 ] && [ "$(jget "$vu" t)" = 0 ] \
+        && pass "fixbigvideo: a file of unknown size was cut off at the 1 MB cap after the tap, and never played" \
+        || fail "fixbigvideo: cut off, but the player shows time: $vu"
+      if app_sh "ls cache/lns-media 2>/dev/null" | grep -q .; then
+        fail "fixbigvideo: something of the cut-off download was kept: $(app_sh 'ls cache/lns-media' | tr '\n' ' ')"
+      else
+        pass "fixbigvideo: nothing of the cut-off download was kept"
+      fi
+    else
+      fail "fixbigvideo: no 'over the limit' line after the tap: $(grep '^T|' "$OUT/big-refused.txt" | tr '\n' ' ' | cut -c1-200)"
+    fi
+  else
+    fail "fixbigvideo: page not Verified"
+  fi
+  put_file lns-browser-settings.json "$OUT/browser-settings.json"
+fi
 
 adb shell pidof "$PKG:wallet" > /dev/null && fail "the browser started the wallet's process" \
   || pass "the browser ran in its own process, the wallet's never started"

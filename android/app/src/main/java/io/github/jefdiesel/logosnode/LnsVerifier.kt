@@ -1,13 +1,17 @@
 package io.github.jefdiesel.logosnode
 
+import java.io.ByteArrayInputStream
+import java.io.Closeable
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Collections
+import org.json.JSONObject
 
 /**
  * Core LNS site verifier, byte sources (Logos Storage, and the public gateway's raw route as a byte source only),
@@ -82,7 +86,30 @@ object LnsVerifier {
         /** The stored bytes of [cid], a blob of [name]'s site (root, folder list or file). Null on 404. */
         @Throws(IOException::class)
         fun fetch(name: String, cid: String, maxBytes: Int): ByteArray?
+
+        /**
+         * The stored bytes of [cid] as a stream, for files too big to hold in memory (video, audio). Null on 404. The
+         * caller counts and hashes every byte; [BlobStream.length] is only what the source says.
+         */
+        @Throws(IOException::class)
+        fun openStream(name: String, cid: String): BlobStream? =
+            fetch(name, cid, LnsLinks.MAX_FILE_BYTES)?.let { BlobStream(ByteArrayInputStream(it), it.size.toLong()) }
+
+        /** The stored size of [cid] without downloading it, or null when this source can't say. A hint, never checked. */
+        @Throws(IOException::class)
+        fun probeSize(name: String, cid: String): Long? = null
     }
+
+    /** An open download: [length] is the size the source declared, if any. Closing it closes the connection. */
+    class BlobStream(val input: InputStream, val length: Long?, private val onClose: () -> Unit = {}) : Closeable {
+        override fun close() {
+            try { input.close() } catch (_: IOException) {}
+            onClose()
+        }
+    }
+
+    /** The source refuses the file as too big (the public gateway's 413). */
+    class SourceTooLargeException(message: String) : IOException(message)
 
     /** Logos Storage REST client (tries `/data/<cid>/network/stream`, then `/data/<cid>`). */
     class LogosStorageByteSource(
@@ -118,6 +145,37 @@ object LnsVerifier {
             if (lastError != null) throw lastError
             return null
         }
+
+        private fun api(): String = if (baseUrl.endsWith("/api/storage/v1")) baseUrl else "$baseUrl/api/storage/v1"
+
+        override fun openStream(name: String, cid: String): BlobStream? {
+            if (!LnsUrl.isValidCid(cid)) throw IOException("Invalid CID.")
+            val encodedCid = URLEncoder.encode(cid, "UTF-8")
+            var lastError: IOException? = null
+            for (u in listOf("${api()}/data/$encodedCid/network/stream", "${api()}/data/$encodedCid")) {
+                try {
+                    val res = httpOpen(u, "GET", connectTimeoutMs, readTimeoutMs)
+                    if (res != null) return res
+                } catch (e: IOException) {
+                    lastError = e
+                }
+            }
+            if (lastError != null) throw lastError
+            return null
+        }
+
+        /** `<api>/data/<cid>/network/manifest`: the dataset's `datasetSize`. */
+        override fun probeSize(name: String, cid: String): Long? {
+            if (!LnsUrl.isValidCid(cid)) return null
+            val u = "${api()}/data/${URLEncoder.encode(cid, "UTF-8")}/network/manifest"
+            val body = httpGet(u, 64 * 1024, minOf(connectTimeoutMs, 3_000), 3_000) ?: return null
+            return try {
+                val size = JSONObject(String(body, StandardCharsets.UTF_8)).optJSONObject("manifest")?.optLong("datasetSize", -1L) ?: -1L
+                if (size >= 0) size else null
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     /**
@@ -145,6 +203,16 @@ object LnsVerifier {
 
         override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? =
             httpGet(rawUrl(name, cid), maxBytes, connectTimeoutMs, readTimeoutMs)
+
+        override fun openStream(name: String, cid: String): BlobStream? =
+            httpOpen(rawUrl(name, cid), "GET", connectTimeoutMs, readTimeoutMs)
+
+        /** A HEAD of the raw route: its Content-Length. */
+        override fun probeSize(name: String, cid: String): Long? {
+            val s = httpOpen(rawUrl(name, cid), "HEAD", minOf(connectTimeoutMs, 3_000), 3_000) ?: return null
+            s.close()
+            return s.length
+        }
 
         companion object {
             const val DEFAULT_RAW_URL_TEMPLATE = "https://{name}.lnsweb.online/.lns/raw/{cid}"
@@ -317,6 +385,72 @@ object LnsVerifier {
             )
             RootKind.MANIFEST -> loadFromManifest(path, trailingSlash)
             RootKind.LINKS -> loadFromLinks(path, trailingSlash)
+        }
+
+        /** The sources a big file (video, audio) is downloaded from, in order. */
+        val mediaSources: List<ByteSource>
+            get() = listOfNotNull(primarySource, if (gatewayOff) null else fallbackSource)
+
+        /**
+         * Where the file at [sitePath] is (its CID, pinned SHA-256 and, from a v1 manifest, its pinned size), without
+         * downloading it: the folder lists on the way are fetched and verified as for any page.
+         */
+        fun lookupFile(sitePath: String): FileLookup {
+            val norm = try {
+                LnsUrl.normalizeSitePath(sitePath)
+            } catch (e: IllegalArgumentException) {
+                return FileLookup.Unverified(e.message ?: "Invalid path.")
+            }
+            if (norm.trailingSlash || norm.segments.isEmpty()) return FileLookup.NotFound
+            when (rootKind) {
+                RootKind.MANIFEST -> {
+                    val e = manifest?.files?.get(norm.path) ?: return FileLookup.NotFound
+                    return FileLookup.Found(FileRef(e.path, e.cid, e.sha256, e.size))
+                }
+                RootKind.LINKS -> Unit
+                else -> return FileLookup.NotFound
+            }
+            var list = rootLinks ?: return FileLookup.NotFound
+            if (norm.segments.size > LnsLinks.MAX_LINKS_DEPTH) return FileLookup.Unverified("Path exceeds maximum folder depth.")
+            val walked = ArrayList<String>()
+            for ((i, seg) in norm.segments.withIndex()) {
+                val entry = list.byName[seg] ?: return FileLookup.NotFound
+                val sha = entry.sha256
+                if (sha == null || !LnsUrl.isValidSha256(sha)) {
+                    return FileLookup.Unverified("'${entry.name}' has no pinned SHA-256 hash in its folder list.")
+                }
+                walked.add(seg)
+                if (i == norm.segments.lastIndex) {
+                    if (entry.isDir) return FileLookup.NotFound
+                    return FileLookup.Found(FileRef("/${walked.joinToString("/")}", entry.cid, sha, null))
+                }
+                if (!entry.isDir) return FileLookup.NotFound
+                list = when (val sub = loadVerifiedFolder(entry.cid, "/${walked.joinToString("/")}/", sha)) {
+                    is FolderOutcome.Ok -> sub.list
+                    is FolderOutcome.NotFound -> return FileLookup.NotFound
+                    is FolderOutcome.Unverified -> return FileLookup.Unverified(sub.message)
+                    is FolderOutcome.Error -> return FileLookup.Error(sub.message)
+                }
+            }
+            return FileLookup.NotFound
+        }
+
+        /**
+         * The file's size as the first source that can say tells it (a hint for the page, not checked: the download is
+         * counted and capped on its own), and whether a source refused it as too big.
+         */
+        fun probeSize(cid: String, deadlineMs: Long): SizeProbe {
+            var tooBig = false
+            for (src in mediaSources) {
+                if (System.currentTimeMillis() >= deadlineMs) break
+                try {
+                    src.probeSize(name, cid)?.let { return SizeProbe(it, tooBig) }
+                } catch (_: SourceTooLargeException) {
+                    tooBig = true
+                } catch (_: IOException) {
+                }
+            }
+            return SizeProbe(null, tooBig)
         }
 
         /** Loads a verified same-site subresource for WebView `shouldInterceptRequest`. */
@@ -544,6 +678,18 @@ object LnsVerifier {
             )
         }
     }
+
+    /** A file of a site's tree: where it is and what it must hash to. [size] is set only when the tree pins it. */
+    data class FileRef(val sitePath: String, val cid: String, val sha256: String, val size: Long?)
+
+    sealed class FileLookup {
+        data class Found(val ref: FileRef) : FileLookup()
+        object NotFound : FileLookup()
+        data class Unverified(val message: String) : FileLookup()
+        data class Error(val message: String) : FileLookup()
+    }
+
+    data class SizeProbe(val size: Long?, val sourceTooBig: Boolean)
 
     sealed class SiteLoadOutcome {
         data class Loaded(
@@ -914,6 +1060,34 @@ object LnsVerifier {
         }
     }
 
+    /** An open GET (or HEAD) of [url]: null on 404/410; a 413 is [SourceTooLargeException]; redirects are refused. */
+    private fun httpOpen(url: String, method: String, connectTimeoutMs: Int, readTimeoutMs: Int): BlobStream? {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            instanceFollowRedirects = false
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            setRequestProperty("User-Agent", "logos-node-app")
+            setRequestProperty("Accept-Encoding", "identity")
+        }
+        try {
+            val code = conn.responseCode
+            if (code == 404 || code == 410) {
+                conn.disconnect()
+                return null
+            }
+            if (code == 413) throw SourceTooLargeException("The source doesn't serve files this big.")
+            if (code in 300..399) throw IOException("Refused redirect (HTTP $code).")
+            if (code != 200) throw IOException("HTTP $code")
+            val len = conn.contentLengthLong.takeIf { it >= 0 }
+            val input = if (method == "HEAD") ByteArrayInputStream(ByteArray(0)) else conn.inputStream
+            return BlobStream(input, len) { conn.disconnect() }
+        } catch (e: IOException) {
+            conn.disconnect()
+            throw e
+        }
+    }
+
     private fun httpGet(url: String, maxBytes: Int, connectTimeoutMs: Int, readTimeoutMs: Int): ByteArray? {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -981,10 +1155,14 @@ object LnsHtmlSanitizer {
         val title: String?,
     )
 
-    fun prepareForWebView(file: LnsVerifier.VerifiedFile, darkTheme: Boolean): PreparedHtml {
+    fun prepareForWebView(
+        file: LnsVerifier.VerifiedFile,
+        darkTheme: Boolean,
+        mediaPlans: Map<String, LnsMedia.Plan> = emptyMap(),
+    ): PreparedHtml {
         val rawText = String(file.bytes, StandardCharsets.UTF_8)
         if (file.mime == "text/html") {
-            return sanitizeHtml(rawText, file.titleHint)
+            return sanitizeHtml(rawText, file.titleHint, file.canonicalPath, mediaPlans)
         }
         val bg = if (darkTheme) "#11110F" else "#F4F2EC"
         val fg = if (darkTheme) "#EDEAE2" else "#1B1A17"
@@ -997,7 +1175,16 @@ object LnsHtmlSanitizer {
         return PreparedHtml(body, file.titleHint)
     }
 
-    fun sanitizeHtml(rawHtml: String, titleFallback: String? = null): PreparedHtml {
+    /**
+     * [mediaPlans] says, for each video and audio file of the page (by site path), whether it gets a tap-to-play player
+     * (LnsMedia); every `<video>`/`<audio>` element is rebuilt, and without a plan its file is not loaded.
+     */
+    fun sanitizeHtml(
+        rawHtml: String,
+        titleFallback: String? = null,
+        pageSitePath: String = "/",
+        mediaPlans: Map<String, LnsMedia.Plan> = emptyMap(),
+    ): PreparedHtml {
         val extractedTitle = TITLE_REGEX.find(rawHtml)?.groupValues?.getOrNull(1)
             ?.let { decodeBasicEntities(it) }
             ?.let { LnsUrl.cleanDisplayText(it) }
@@ -1018,6 +1205,7 @@ object LnsHtmlSanitizer {
         clean = META_HTTP_EQUIV.replace(clean, "")
         clean = EVENT_HANDLER_ATTR.replace(clean, "")
         clean = DANGEROUS_URI_ATTR.replace(clean) { m -> "${m.groupValues[1]}=\"#blocked\"" }
+        clean = LnsMedia.rewrite(clean, pageSitePath, mediaPlans)
 
         val cspTag = """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">"""
         val viewportTag = if (VIEWPORT_META_REGEX.containsMatchIn(clean)) {
