@@ -196,6 +196,7 @@ class LnsLinkInterceptionTest {
             "https://user@vest.lnsweb.online/",
             "https://vest.lnsweb.online/.lns/raw/zDvZRwzkxAgm61SbYoYUPYc2MdbqKWMQVjiyftVC8aCeTVGrN4mr",
             "https://xn--80ak6aa92e.lnsweb.online/",
+            "https://blog--alice.lnsweb.online/",
             "https://bad_name.lnsweb.online/",
             "http://vest.lnsweb.online/",
         )

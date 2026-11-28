@@ -43,6 +43,7 @@ object LnsLinkPolicy {
      * `https://vest.lnsweb.online/docs/` (or `https://vest.nameswallet.app/docs/`) as `lns://vest/docs/`, or null when
      * the link is not one LNS site on a gateway domain: other domains (`evil-lnsweb.online`,
      * `lnsweb.online.evil.com`), the bare domain, two labels (`a.b.lnsweb.online`), reserved hosts (`lez`, `www`, …),
+     * `xn--` and `--` labels,
      * a port or user info, plain http, an invalid name, or the gateway's own `/.lns/` paths. The query is dropped
      * (an LNS site is static files); the path and `#fragment` are kept.
      */
@@ -58,7 +59,8 @@ object LnsLinkPolicy {
         val host = LnsUrl.lowercaseAscii(uri.host ?: return null)
         val domain = GATEWAY_DOMAINS.firstOrNull { host.endsWith(".$it") } ?: return null
         val label = host.removeSuffix(".$domain")
-        if (label.isEmpty() || '.' in label || label.startsWith("xn--") || label in GATEWAY_RESERVED_LABELS) return null
+        // `--` is the gateway's subname form (`blog--alice` = blog.alice), which this browser does not open.
+        if (label.isEmpty() || '.' in label || "--" in label || label in GATEWAY_RESERVED_LABELS) return null
         if (!LnsUrl.isValidName(label)) return null
         val rawPath = uri.rawPath.orEmpty()
         if (rawPath.startsWith("/.lns/")) return null
