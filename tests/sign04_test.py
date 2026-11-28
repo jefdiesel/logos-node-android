@@ -923,6 +923,26 @@ check("(5) Remove of it: kept aside, not deleted (it can't be made again here)",
       and not r["ready"] and D3K in [e["account"] for e in r["earlier"]], (code, r))
 with open(ksfile, "w") as f:
     f.write(ks3)
+# recheck: the key file unreadable right now (current_pk None) on a derived account that recorded its keys: Remove
+# sets it aside (as the page says), never deletes; the page is told it isn't current
+dU = mkdtemp()
+sU = signer04.Signer04(dU, BIN, fetch, lambda: dict(CONF), lambda: "http://127.0.0.1:1/x", signer04.Pacer(0.0))
+sU.derive("public_keys:\n  LeaderFunding: %s\n%s" % ("a6" * 32, ks5))
+mainU = sU.state()["main"]
+code, r = sU.remove(current_pk=None)
+check("recheck: key file unreadable: Remove of a derived account sets it aside, nothing deleted", code == 200 and r.get("kept_aside") is True
+      and mainU in [e["account"] for e in sU.earlier()] and sU.earlier_wallet(sU.earlier()[-1]) is not None, (code, r))
+real_kp = server.keystore_public
+server.keystore_public = lambda: None
+try:
+    if not s4app.ready():
+        W.call("/api/wallet/lez04/derive", {}, session=sess)
+    v = W.call("/api/wallet/lez04", session=sess)[1]
+    check("recheck: …and the page is told it isn't current then (so its text says 'kept aside')", v["derived"] is True and v["derived_current"] is False, v)
+    code, r = W.call("/api/wallet/lez04/remove", {"pin": "246828"}, session=sess)
+    check("recheck: …through the app too: kept aside", code == 200 and r.get("kept_aside") is True, (code, r))
+finally:
+    server.keystore_public = real_kp
 # M2: a stop part way through a set-aside never loses the keys; a crash after the move leaves only facts, which a new
 # wallet doesn't inherit
 dQ = mkdtemp()

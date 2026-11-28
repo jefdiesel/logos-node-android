@@ -998,7 +998,9 @@ class Signer04:
             return 409, {"error": TEXT["busy"]}
         try:
             st = self.state()
-            if st["derived"] and os.path.isfile(self.storage()) and current_pk and st["derived_from"] != current_pk:
+            # (also when the key file can't be read right now, current_pk None: never delete what can't be checked, as
+            # the page says: server derived_current is False then too; review recheck)
+            if st["derived"] and os.path.isfile(self.storage()) and st["derived_from"] and st["derived_from"] != current_pk:
                 if self.set_aside("removed", held=True) == "moved":
                     with open(self.noauto_file, "w") as f:
                         f.write("removed\n")
