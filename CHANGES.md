@@ -7,6 +7,10 @@
   straight away with "Updated 12:03, refreshing…" under it until a fresh read lands. With nothing ever read, the slot is
   empty and the line says "Updating…". When the network or node is down, the line names the problem with the time of
   the last read.
+- **The browser says who could see which site you opened.** Verification details now has a plain line for each byte
+  source that delivered any file of the page shown: "Fetched through the LNS gateway: it can see which site you
+  opened" and "Fetched directly: connected peers can see which site you opened" (your own Storage node fetches
+  without Mix). Both show if both were used; a page served only from the phone's verified cache shows neither.
 - **The browser no longer starts the wallet's process.** It tells the wallet it is in front only when the wallet's
   process is already running. The browser e2e caught this: since 0.5.35 a browser opened on its own started the
   wallet process. Settings > Names also reads again after 10 s, as well as at once and after 3 s.

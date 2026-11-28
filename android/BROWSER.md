@@ -13,12 +13,17 @@ Open it from the **Browser** tab in the bottom navigation bar.
   2. the public gateway's raw route, `https://<name>.lnsweb.online/.lns/raw/<cid>`: the stored bytes unchanged, for CIDs in that name's current tree only (not asked when the record says `gateway=off`);
   3. otherwise the file is refused.
   The gateway is a byte source only: its bytes are checked exactly like the Storage node's. Its sanitized pages (`https://<name>.lnsweb.online/<path>`) are never fetched; their bytes never match the pinned hash.
+- **Neither byte source is private.** The gateway's raw route sees the site's name and every CID asked for, so it can see which site you opened. Your own Storage node fetches with Storage's direct (non-Mix) transport, so the peers it is connected to can see which content it asked for. (Logos declined letting "private" Storage fetches ask connected peers, since that would leak intent; the desktop browser labels non-Mix fetches the same way.) The verification details say which was used for the page shown (`LnsFetchPath.kt`), one line per path that delivered any byte of that load (root, folder list, page, CSS, image, font or media), both lines if both were used:
+  - `Fetched through the LNS gateway: it can see which site you opened`
+  - `Fetched directly: connected peers can see which site you opened`
+
+  Each navigation starts a fresh record. A file served from the phone's verified cache fetched nothing and adds no line, so a load served only from the cache (and an on-chain page) shows neither. Only answers with bytes count: a source asked that answered 404 or failed, and a media size probe, add no line.
 - **Verification before display**: every file (root list/manifest, subfolder lists, HTML pages, stylesheets, images, and fonts) is checked against the SHA-256 hash pinned in the LNS record returned by your LEZ RPC before it is parsed or shown. Any tampered file, missing `cid.sha256`, missing entry hash, malformed folder list/manifest, or bare `cid://` address is refused with a plain error and never shown.
 - **Verification badge**:
   - **Verified**: every file matched the SHA-256 hash in the LNS record returned by your LEZ RPC.
   - **On chain**: the page was stored directly in the LNS record returned by your LEZ RPC.
   - **Unverified**: verification failed or loading stopped; no unverified content is shown.
-  - Hidden on the home screen and on names with no site. Tapping the badge opens copyable details (address, status, LEZ RPC host, source, CID, SHA-256).
+  - Hidden on the home screen and on names with no site. Tapping the badge opens copyable details (address, status, LEZ RPC host, source, CID, SHA-256, and where the load's bytes were fetched from).
 - **No-site privacy rule**: an unregistered name, a registered name with no site, an expired name past its 30-day grace period, and a `gateway=off` site (when no Storage node is configured) all show the same single line: `There's no site at lns://NAME`.
 
 ## Video and audio

@@ -106,6 +106,8 @@ class BrowserActivity : Activity() {
     private var activeSitePath: String = "/"
     private var activeCanonicalUrl: String = ""
     private var activeFile: LnsVerifier.VerifiedFile? = null
+    /** Which byte sources delivered bytes for the page shown (LnsFetchPath); null while loading and on the home screen. */
+    private var activeFetchLoad: LnsFetchPath.Load? = null
     private var activeRpcHost: String = LnsNameResolver.loadConfig(null, null).rpcHost
     private var currentStatus: LnsVerifier.VerificationStatus = LnsVerifier.VerificationStatus.NONE
     private var lastErrorMessage: String? = null
@@ -654,6 +656,7 @@ class BrowserActivity : Activity() {
         resetMedia()
         loading = true
         activeFile = null
+        activeFetchLoad = null
         lastErrorMessage = null
         // Always reset verification badge & hide stale verified content before starting a new load
         clearWebViewContent()
@@ -684,6 +687,8 @@ class BrowserActivity : Activity() {
         val storageUrl = readStorageUrl()
         val gatewayTemplate = gatewayRawUrlTemplate()
         val mediaCapMb = LnsBrowserSettings.mediaCapMb(WalletServer.dataDir(this))
+        // This navigation's own record: a superseded load or a late request of the last page marks only its own.
+        val fetchLoad = LnsFetchPath.Load()
 
         io.execute {
             val resolver = LnsNameResolver(
@@ -694,15 +699,18 @@ class BrowserActivity : Activity() {
             val loader = LnsVerifier.SiteLoader(
                 resolver = resolver,
                 storageSourceProvider = {
-                    storageUrl?.let {
+                    val own = storageUrl?.let {
                         try {
                             LnsVerifier.LogosStorageByteSource(it)
                         } catch (_: IllegalArgumentException) {
                             null
                         }
                     }
+                    LnsFetchPath.wrap(own, LnsFetchPath.Path.OWN_NODE, fetchLoad)
                 },
-                gatewaySourceProvider = { LnsVerifier.GatewayByteSource(gatewayTemplate) },
+                gatewaySourceProvider = {
+                    LnsFetchPath.wrap(LnsVerifier.GatewayByteSource(gatewayTemplate), LnsFetchPath.Path.GATEWAY, fetchLoad)
+                },
                 cache = verifiedCache,
             )
             val outcome = loader.open(rawInput)
@@ -714,6 +722,7 @@ class BrowserActivity : Activity() {
             }
             main.post {
                 if (navGen.get() != gen) return@post // stale request superseded
+                activeFetchLoad = fetchLoad // for every outcome: a refused load may still have fetched
                 loading = false
                 updateReloadButton()
                 handleOutcome(outcome, media)
@@ -788,6 +797,7 @@ class BrowserActivity : Activity() {
         if (loading) {
             navGen.incrementAndGet()
             loading = false
+            activeFetchLoad = null
             updateReloadButton()
             clearWebViewContent()
             applyBadge(LnsVerifier.VerificationStatus.UNVERIFIED)
@@ -825,6 +835,7 @@ class BrowserActivity : Activity() {
         loading = false
         activeSession = null
         activeFile = null
+        activeFetchLoad = null
         activeCanonicalUrl = ""
         clearWebViewContent()
         applyBadge(LnsVerifier.VerificationStatus.NONE)
@@ -1303,6 +1314,9 @@ class BrowserActivity : Activity() {
             file.cid?.let { lines.add("CID: $it") }
             file.sha256?.let { lines.add("SHA-256: $it") }
         }
+        // Where this load's bytes came from, read now (images, fonts and media may have come in since): neither path
+        // is private. Plain text in this TextView, so TalkBack reads it and Copy details has it.
+        activeFetchLoad?.lines()?.let { lines.addAll(it) }
         val detailText = lines.joinToString("\n\n")
         val view = TextView(this).apply {
             text = detailText

@@ -529,12 +529,167 @@ class LnsVerificationTest {
         }
     }
 
+    // ---- Where a load's bytes came from (LnsFetchPath): the plain lines in Verification details ----
+
+    private val gatewayLine = "Fetched through the LNS gateway: it can see which site you opened"
+    private val ownNodeLine = "Fetched directly: connected peers can see which site you opened"
+
+    /** A loader for one navigation, as BrowserActivity builds it: both sources wrapped to mark [load]. */
+    private fun recordingLoader(
+        chain: FakeChain,
+        load: LnsFetchPath.Load,
+        storage: LnsVerifier.ByteSource? = null,
+        gateway: LnsVerifier.ByteSource? = null,
+        cache: LnsVerifier.VerifiedCache = LnsVerifier.VerifiedCache(),
+    ) = makeLoader(
+        chain,
+        storage = LnsFetchPath.wrap(storage, LnsFetchPath.Path.OWN_NODE, load),
+        gateway = LnsFetchPath.wrap(gateway, LnsFetchPath.Path.GATEWAY, load),
+        cache = cache,
+    )
+
+    @Test fun fetchPathLinesAreTheExactPlainText() {
+        assertEquals(gatewayLine, LnsFetchPath.Path.GATEWAY.line)
+        assertEquals(ownNodeLine, LnsFetchPath.Path.OWN_NODE.line)
+        assertEquals(emptyList<String>(), LnsFetchPath.Load().lines())
+        val both = LnsFetchPath.Load().apply { mark(LnsFetchPath.Path.GATEWAY); mark(LnsFetchPath.Path.OWN_NODE) }
+        assertEquals(listOf(ownNodeLine, gatewayLine), both.lines())
+    }
+
+    @Test fun fetchPathGatewayOnly() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        putRawOnlyLinksSite(chain, gateway, "web")
+        val load = LnsFetchPath.Load()
+        val loaded = recordingLoader(chain, load, storage = null, gateway = gateway).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(listOf(gatewayLine), load.lines())
+        // the wrapper changes nothing the details already show
+        assertEquals("Public gateway (byte source)", loaded.file.sourceLabel)
+        assertTrue(loaded.session.loadSubresource("/site.css") is LnsVerifier.FileOutcome.Ready)
+        assertEquals(listOf(gatewayLine), load.lines())
+    }
+
+    @Test fun fetchPathOwnNodeOnly() {
+        val chain = FakeChain()
+        val holder = FakeByteSource("unused")
+        val blobs = putRawOnlyLinksSite(chain, holder, "web")
+        val storage = FakeByteSource("Logos Storage")
+        for ((cid, b) in blobs) storage.byCid[cid] = b
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val load = LnsFetchPath.Load()
+        val loader = recordingLoader(chain, load, storage = storage, gateway = gateway)
+        val loaded = loader.open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertTrue(loaded.session.loadSubresource("/site.css") is LnsVerifier.FileOutcome.Ready)
+        assertEquals(listOf(ownNodeLine), load.lines())
+        assertEquals(0, gateway.fetchCalls)
+    }
+
+    @Test fun fetchPathBothWhenTheNodeHasOnlyPartOfTheSite() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val blobs = putRawOnlyLinksSite(chain, gateway, "web")
+        val storage = FakeByteSource("Logos Storage")
+        storage.byCid["zDvZRawRoot0000005"] = blobs.getValue("zDvZRawRoot0000005")
+        val load = LnsFetchPath.Load()
+        recordingLoader(chain, load, storage = storage, gateway = gateway).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(listOf(ownNodeLine, gatewayLine), load.lines())
+    }
+
+    @Test fun fetchPathIsStickyWhenOnlyASubresourceCameFromTheGateway() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val blobs = putRawOnlyLinksSite(chain, gateway, "web")
+        val storage = FakeByteSource("Logos Storage")
+        for ((cid, b) in blobs) if (cid != "zDvZRawStyle000002") storage.byCid[cid] = b
+        val load = LnsFetchPath.Load()
+        val loaded = recordingLoader(chain, load, storage = storage, gateway = gateway).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(listOf(ownNodeLine), load.lines())
+        assertTrue(loaded.session.loadSubresource("/site.css") is LnsVerifier.FileOutcome.Ready)
+        assertEquals(listOf(ownNodeLine, gatewayLine), load.lines())
+        // later files over the node alone take nothing away
+        assertTrue(loaded.session.loadSubresource("/docs/guide.html") is LnsVerifier.FileOutcome.Ready)
+        assertEquals(listOf(ownNodeLine, gatewayLine), load.lines())
+    }
+
+    @Test fun fetchPathResetsOnANewNavigation() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val blobs = putRawOnlyLinksSite(chain, gateway, "web")
+        val first = LnsFetchPath.Load()
+        val firstLoaded = recordingLoader(chain, first, storage = null, gateway = gateway).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(listOf(gatewayLine), first.lines())
+
+        // the next navigation has a node holding the whole site: only its own line
+        val storage = FakeByteSource("Logos Storage")
+        for ((cid, b) in blobs) storage.byCid[cid] = b
+        val second = LnsFetchPath.Load()
+        recordingLoader(chain, second, storage = storage, gateway = gateway).open("lns://web/docs/guide.html") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(listOf(ownNodeLine), second.lines())
+
+        // a late request of the last page marks the last page's record, never the new one
+        firstLoaded.session.loadSubresource("/site.css")
+        assertEquals(listOf(ownNodeLine), second.lines())
+    }
+
+    @Test fun fetchPathCacheOnlyLoadFetchedNothingAndHasNoLine() {
+        val chain = FakeChain()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        putRawOnlyLinksSite(chain, gateway, "web")
+        val cache = LnsVerifier.VerifiedCache()
+        val first = LnsFetchPath.Load()
+        val loaded = recordingLoader(chain, first, gateway = gateway, cache = cache).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertTrue(loaded.session.loadSubresource("/site.css") is LnsVerifier.FileOutcome.Ready)
+        assertEquals(listOf(gatewayLine), first.lines())
+        val calls = gateway.fetchCalls
+
+        // reload: root, page and CSS all from the verified cache
+        val reload = LnsFetchPath.Load()
+        val again = recordingLoader(chain, reload, gateway = gateway, cache = cache).open("lns://web") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertTrue(again.session.loadSubresource("/site.css") is LnsVerifier.FileOutcome.Ready)
+        assertEquals(calls, gateway.fetchCalls)
+        assertEquals(emptyList<String>(), reload.lines())
+    }
+
+    @Test fun fetchPathOnChainPageFetchedNoBytes() {
+        val chain = FakeChain()
+        putRecord(chain, name = "hello", texts = mapOf("display" to "Hello"))
+        putPage(chain, "hello", "text/html", "<h1>On chain</h1>".toByteArray(StandardCharsets.UTF_8))
+        val load = LnsFetchPath.Load()
+        val gateway = FakeByteSource("Public gateway (byte source)")
+        val loaded = recordingLoader(chain, load, gateway = gateway).open("lns://hello") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.VerificationStatus.ON_CHAIN, loaded.file.status)
+        assertEquals(emptyList<String>(), load.lines())
+    }
+
+    @Test fun fetchPathMediaDownloadMarksTheSourceThatDelivered() {
+        val dir = Files.createTempDirectory("lns-fetch-path").toFile()
+        try {
+            val clip = ByteArray(4096) { (it * 7).toByte() }
+            val sha = LnsCrypto.sha256Hex(clip)
+            val storage = FakeByteSource("Logos Storage")              // the node doesn't have it
+            val gateway = FakeByteSource("Public gateway (byte source)")
+            gateway.byName["web" to "zDvZClip0000001"] = clip
+            val load = LnsFetchPath.Load()
+            val sources = listOfNotNull(
+                LnsFetchPath.wrap(storage, LnsFetchPath.Path.OWN_NODE, load),
+                LnsFetchPath.wrap(gateway, LnsFetchPath.Path.GATEWAY, load),
+            )
+            val res = LnsMedia.downloadVerified("web", "zDvZClip0000001", sha, null, 10_000_000L, sources, dir, "tok")
+            assertTrue(res.toString(), res is LnsMedia.Download.Ok)
+            assertEquals("Public gateway (byte source)", (res as LnsMedia.Download.Ok).sourceLabel)
+            assertEquals(listOf(gatewayLine), load.lines())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     // ---- Test fixture builders (exact LEZ 0.4 Borsh + AES-GCM wire format) ----
 
     private fun makeLoader(
         chain: FakeChain,
         storage: LnsVerifier.ByteSource? = null,
         gateway: LnsVerifier.ByteSource? = null,
+        cache: LnsVerifier.VerifiedCache = LnsVerifier.VerifiedCache(),
     ): LnsVerifier.SiteLoader {
         val resolver = LnsNameResolver(
             registry = registry,
@@ -547,6 +702,7 @@ class LnsVerificationTest {
             resolver = resolver,
             storageSourceProvider = { storage },
             gatewaySourceProvider = { gateway },
+            cache = cache,
         )
     }
 
