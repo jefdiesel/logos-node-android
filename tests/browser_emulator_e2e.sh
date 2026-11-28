@@ -30,6 +30,7 @@ fail() { echo "FAIL: $*"; FAILS=$((FAILS + 1)); }
 [ -f "$APK" ] || { echo "no APK"; exit 1; }
 adb wait-for-device
 echo "abilist: $(adb shell getprop ro.product.cpu.abilist | tr -d '\r')"
+echo "WebView: $(adb shell dumpsys webviewupdate 2>/dev/null | grep -m1 -i 'Current WebView package' | tr -d '\r')"
 adb root >/dev/null 2>&1; sleep 4; adb wait-for-device
 until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
 adb install -r -g "$APK" || { echo "install failed"; exit 1; }
@@ -100,6 +101,16 @@ page_title() {  # page_title <case>: "title|url" of each page in the browser's W
 for p in json.load(urllib.request.urlopen("http://127.0.0.1:9223/json", timeout=10)): print(p.get("title", "") + "|" + p.get("url", ""))' > "$OUT/$1.pages" 2>/dev/null
   return 0
 }
+page_dom() {  # page_dom <case>: URL|, TITLE| and TEXT| (the document's text) of the WebView's page, into $OUT/<case>.dom
+  local pid; pid=$(adb shell pidof "$PKG:browser" | tr -d '\r')
+  : > "$OUT/$1.dom"
+  [ -n "$pid" ] || return 0
+  adb forward --remove tcp:9223 >/dev/null 2>&1
+  adb forward tcp:9223 "localabstract:webview_devtools_remote_$pid" >/dev/null 2>&1 || return 0
+  python3 tests/browser_devtools.py 127.0.0.1:9223 > "$OUT/$1.dom" 2> "$OUT/$1.dom.err"
+  return 0
+}
+dom_has() { grep '^TEXT|' "$OUT/$1.dom" | grep -qF -- "$2"; }
 has_part() { grep -qF -- "$2" "$OUT/$1.txt"; }
 NO_SITE_RE="^T\|There's no site at lns://"
 REFUSED=("T|Unverified file refused" "T|Could not open site" "T|Page not found")
@@ -110,9 +121,13 @@ app_sh "rm -f files/wallet/wallet-net04-config.json files/wallet/lns-browser-set
 open_url "lns://helloworld"
 if wait_for real-helloworld "T|On chain" "T|Verified" "${REFUSED[@]}"; then
   if has real-helloworld "T|On chain" || has real-helloworld "T|Verified"; then
-    page_title real-helloworld; echo "INFO: helloworld page: $(head -1 "$OUT/real-helloworld.pages")"
-    has real-helloworld "C|android.webkit.WebView" && pass "lns://helloworld (real, LEZ 0.4): page shown, badge $(grep -xE 'T\|(On chain|Verified)' "$OUT/real-helloworld.txt" | cut -c3-)" \
-      || fail "lns://helloworld: badge but no page"
+    sleep 3; page_dom real-helloworld
+    echo "INFO: helloworld page: $(grep -E '^(URL|TITLE)\|' "$OUT/real-helloworld.dom" | tr '\n' ' ')"
+    if has real-helloworld "C|android.webkit.WebView" && dom_has real-helloworld "This page lives directly on the Logos Execution Zone"; then
+      pass "lns://helloworld (real, LEZ 0.4): the page's own text is in the WebView, badge $(grep -xE 'T\|(On chain|Verified)' "$OUT/real-helloworld.txt" | cut -c3-)"
+    else
+      fail "lns://helloworld: badge, but the page's text is not in the WebView: $(cut -c1-300 "$OUT/real-helloworld.dom" | tr '\n' ' ')"
+    fi
   else
     fail "lns://helloworld refused: $(grep '^T|' "$OUT/real-helloworld.txt" | tr '\n' ' ')"
   fi

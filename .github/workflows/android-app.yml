@@ -226,6 +226,11 @@ jobs:
     needs: apk
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # 30: the image's old WebView; 35: a current one (the phone's WebView sends more to shouldInterceptRequest)
+        api: [30, 35]
     steps:
       - uses: actions/checkout@v4
       - name: KVM
@@ -247,7 +252,7 @@ jobs:
         env:
           OUT: ${{ runner.temp }}/browser-e2e
         with:
-          api-level: 30
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           ram-size: 4096M
@@ -257,6 +262,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: browser-e2e
+          name: browser-e2e-api${{ matrix.api }}
           path: ${{ runner.temp }}/browser-e2e
           retention-days: 14
