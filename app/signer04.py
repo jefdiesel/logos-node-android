@@ -179,6 +179,7 @@ TEXT = {
     "unreachable": "Can't reach LEZ 0.4 right now. Nothing was sent. Try again.",
     "no_signer": "This app has no signer for %s yet, so it can't send there. Balances and names are still read.",
     "no_job": "This can't be done on %s from this app yet. Nothing was sent.",
+    "deed_program": "This network's name NFT program isn't the one this app's signer claims on, so the claim wasn't sent.",
 }
 
 
@@ -456,9 +457,9 @@ class Signer04:
 
     def wallet_suffix(self):
         """The profile's version's `wallet_suffix` (lez-versions.json): "" for the wallet of the LEZ version the app first
-        shipped with: the one it has always kept (.lez04-wallet, wallet-lez04.json: existing phones' accounts), its own for every other version, so
-        a signer of one LEZ version never opens or rewrites another's key files (their formats differ). A profile whose
-        version is unknown gets a folder of its own too (nothing in it: it can't sign anyway)."""
+        shipped with, the one it has always kept (.lez04-wallet, wallet-lez04.json: existing phones' accounts); its own
+        for every other version, so a signer of one LEZ version never opens or rewrites another's key files (their
+        formats differ). A profile whose version is unknown gets a folder of its own too (empty: it can't sign)."""
         try:
             sfx = self.version().get("wallet_suffix", "-unknown")
         except Exception:
@@ -499,6 +500,10 @@ class Signer04:
             return TEXT["no_signer"] % v.get("label", v["tag"])
         if job not in ((v.get("signer") or {}).get("jobs") or []):
             return TEXT["no_job"] % v.get("label", v["tag"])
+        pinned = (v.get("signer") or {}).get("deed_nft_program")
+        if job == "claim" and pinned and self.config().get("deed_nft_program") not in (None, pinned):
+            # `names deed claim` mints on the NFT program built into it, whatever the profile says
+            return TEXT["deed_program"]
         return None
 
     # ---- files ----
@@ -571,7 +576,10 @@ class Signer04:
             c = self.config()
             try:
                 v = lez04.version_entry(c.get("lez_version"))
-                ident = lez04.identity(lambda m, p: self.rpc(m, p), c, v)
+                # asked only when there is something to check or pin: a version with zones, or a pinned chain id
+                # (an unpinned profile of a version without zones signs as it always has)
+                ask = bool(v.get("zone_rpc") or c.get("chain_id") or c.get("zone_id"))
+                ident = lez04.identity(lambda m, p: self.rpc(m, p), c, v) if ask else {"zone": None}
             except lez04.Mismatch as e:
                 raise Refused(e.text + " Nothing was sent.")
             except lez04.ProfileError as e:

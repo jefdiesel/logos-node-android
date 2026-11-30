@@ -9,6 +9,9 @@ on:
   push:
     paths: [app/lez-versions.json, .github/workflows/signer-build.yml, tools/lez-signers.py]
   workflow_dispatch:
+concurrency:                 # a newer push of the table replaces a build still running for the older one
+  group: signer-build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 defaults:

@@ -1,0 +1,40 @@
+{
+  "lez_tag": "v0.4.0-rc3",
+  "made_by": "tools/lez-vectors (gen.sh) against the LEZ crates at lez_tag",
+  "pda": {
+    "account": "BButXNXYw4qhhxQR2zEXjeuP2xSEJvRRxKZvAVeEitFT",
+    "account_hex": "97607a77ba7decfe0a585fe883781212385379c10f111af2eff0410f3ec95e4a",
+    "program_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+    "seed_hex": "0909090909090909090909090909090909090909090909090909090909090909"
+  },
+  "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "specific": {
+    "public_id": {
+      "account": "65fTAPEquXmXNvJieTPdsR5FEw4fo2wLZQdS3RCpyX9a",
+      "account_hex": "4b7c3c10751c77d8dfa4dd2bc3fa4438578ad1e9a4bf1847ff01160f62f310b9",
+      "public_key_hex": "989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f"
+    }
+  },
+  "tree": [
+    {
+      "account": "3nYD3av4FBxQAWCn66XnDfBTciW7ogysSFqAjA761vXw",
+      "index": "ChainIndex([])"
+    },
+    {
+      "account": "AKRYNTU8c4MZ4fSr5FHcn6BGE6T4dfRCzn1ziQCNKFBu",
+      "index": "ChainIndex([0])"
+    },
+    {
+      "account": "4VNhgxkiwx3EAjds48Q9G3aK9DrTQGKf6z2tHzHTarjo",
+      "index": "ChainIndex([0, 0])"
+    },
+    {
+      "account": "DzN4xv4Z3MZhEACzb8nENnocedCNBKEEiUekVCEMNJqH",
+      "index": "ChainIndex([1])"
+    },
+    {
+      "account": "CRyQXcodkqkZcmZHeCim4pwMWGNDQKpb3aNT8j1WUJqB",
+      "index": "ChainIndex([2])"
+    }
+  ]
+}

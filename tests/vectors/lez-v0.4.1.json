@@ -1,0 +1,78 @@
+{
+  "lez_tag": "v0.4.1",
+  "made_by": "tools/lez-vectors (gen.sh) against the LEZ crates at lez_tag",
+  "pda": {
+    "account": "BButXNXYw4qhhxQR2zEXjeuP2xSEJvRRxKZvAVeEitFT",
+    "account_hex": "97607a77ba7decfe0a585fe883781212385379c10f111af2eff0410f3ec95e4a",
+    "program_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+    "seed_hex": "0909090909090909090909090909090909090909090909090909090909090909"
+  },
+  "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+  "specific": {
+    "keyed_message": {
+      "cases": [
+        {
+          "next": [
+            7
+          ],
+          "signed_hex": "17129c53b9df268ef9ca62845d71543b0b13ccec7c8443cadb86b2d87e25a19d",
+          "zone_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "next": [
+            1,
+            2,
+            3
+          ],
+          "signed_hex": "66ff4a6c2c393beac5f738ecb4e7bc24054c8af88eb79ac270979a4e2d8c7043",
+          "zone_hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        {
+          "next": [
+            7
+          ],
+          "signed_hex": "a23506c0e6ea26f2adb8f2c136b7614241b0d4f05ce65140e98f80fb8f8854cf",
+          "zone_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+        },
+        {
+          "next": [
+            1,
+            2,
+            3
+          ],
+          "signed_hex": "77a2b3823f5335bcb221461779e48ff21337c1baf189af6d36466e56004db39d",
+          "zone_hex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+        }
+      ],
+      "message_bytes_hex": "010000002a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a000000000000000000000000000000000000000000000000000000000000000001010000002a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a00000000000000002a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a00000000000000000000000000000000000000000000000000000000000000000100000000010000002a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a010000000000000000000000000000000000000000"
+    },
+    "public_id": {
+      "account": "C23hoo3Y1qZi3NQkjZzv2NgyhT9DNsyYhKzFQ4PxhnVY",
+      "account_hex": "a3b531a5663f74825b2aade813c53fe1c042a1a7c1512e1966f4bdb43e31aa7b",
+      "key_commitment_hex": "0a0588525aa0471d8e1d76e883b30a5f1446cb16e3005ab3f6380b94f14165ff",
+      "key_type": 0
+    }
+  },
+  "tree": [
+    {
+      "account": "GmxsAK285jB9H71G19DucfiEeoTM24hjeCb8ABN7i5Qv",
+      "index": "ChainIndex([])"
+    },
+    {
+      "account": "E6Mb7gptmMnFDmL7r4fxeAvYwcWf6hpBFDVi5xUd9ddC",
+      "index": "ChainIndex([0])"
+    },
+    {
+      "account": "8kkJa1DHF18nfXWAw8CZ4g7zse8gaJih6KqdtEd1sMye",
+      "index": "ChainIndex([0, 0])"
+    },
+    {
+      "account": "CnJQobGbqfrqDwhS17gaza4Qv1urWtM9gRTjCh1Zsmaf",
+      "index": "ChainIndex([1])"
+    },
+    {
+      "account": "55N7mytkAwb4mM5qr8LcXu4LZ8ta3fgGX6jUHsT9wRSn",
+      "index": "ChainIndex([2])"
+    }
+  ]
+}

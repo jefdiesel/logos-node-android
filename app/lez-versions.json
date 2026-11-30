@@ -32,6 +32,7 @@
         "run": 44655140373,
         "sha256": "97708c68110e807c8efef5509740314ec4fda8767b6204f592dd4895d9e8f477",
         "expires": "2027-02-18",
+        "deed_nft_program": "CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G",
         "jobs": [
           "restore",
           "send",
@@ -75,6 +76,7 @@
         "run": null,
         "sha256": null,
         "expires": null,
+        "deed_nft_program": null,
         "jobs": [
           "restore",
           "send",
@@ -113,6 +115,7 @@
         "run": null,
         "sha256": null,
         "expires": null,
+        "deed_nft_program": null,
         "jobs": [
           "restore",
           "send",

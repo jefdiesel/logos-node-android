@@ -218,8 +218,23 @@ s, ch, libdir = signer({"rpc_url": "https://lez.example/"})
 os.makedirs(s.home, exist_ok=True)
 s.write_config(signing=True)
 cfg = json.load(open(os.path.join(s.home, "wallet_config.json")))
-check("rc3: no zone in the wallet config, no getZoneId", "zone_id" not in cfg and "getZoneId" not in ch.calls, (cfg, ch.calls))
+check("rc3, nothing pinned: no zone in the wallet config, nothing asked first", "zone_id" not in cfg and ch.calls == [], (cfg, ch.calls))
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "chain_id": "ef" * 32})
+os.makedirs(s.home, exist_ok=True)
+try:
+    s.write_config(signing=True)
+    check("rc3, a pinned chain the RPC doesn't report: nothing is signed", False)
+except signer04.Refused as e:
+    check("rc3, a pinned chain the RPC doesn't report: nothing is signed, plain message", e.text.startswith(lez04.MISMATCH_CHAIN_TEXT)
+          and ch.calls == ["getChannelId"], (e.text, ch.calls))
 check("the forwarder passes getZoneId", "getZoneId" in signer04.RPC_METHODS)
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "deed_nft_program": SHIPPED["deed_nft_program"]})
+check("rc3: a name's NFT claim on the signer's built-in NFT program", s.can("claim") is None)
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "deed_nft_program": "1" * 32})
+check("rc3: another NFT program in the profile: the claim is refused plainly", s.can("claim") == signer04.TEXT["deed_program"]
+      and s.can("nft_send") is None)
+check("the shipped profile's NFT program is the rc3 signer's built-in one",
+      SHIPPED["deed_nft_program"] == T["versions"]["v0.4.0-rc3"]["signer"]["deed_nft_program"])
 # each LEZ version keeps its own wallet files; the rc3 one keeps the names existing phones have
 s, ch, libdir = signer({"rpc_url": "https://lez.example/"})
 check("rc3: the wallet files existing phones have", os.path.basename(s.home) == ".lez04-wallet"

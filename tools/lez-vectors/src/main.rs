@@ -1,8 +1,6 @@
 //! Golden vectors from the real LEZ crates, one run per LEZ tag (gen.sh). The app re-computes each of
 //! them by hand (app/lez04.py, app/names/names.js, Argon2id.kt) and its tests compare: tests/lez_versions_test.py.
 //! Only fixed, public test inputs (the BIP-39 test phrase, constant byte patterns); no real key.
-use std::collections::BTreeMap;
-
 use key_protocol::key_management::{key_tree::KeyTreePublic, secret_holders::SeedHolder};
 use lee_core::{account::AccountId, program::PdaSeed};
 use serde_json::{Value, json};
@@ -45,6 +43,8 @@ fn specific() -> Value {
 /// (the chain's, getZoneId).
 #[cfg(any(feature = "keyed", feature = "zone_bound"))]
 fn specific() -> Value {
+    use std::collections::BTreeMap;
+
     use lee::signature::{PublicAccountSecret, initial_key, public_account_id};
     use lee_core::{account::{Actor, Nonce}, signing_key::{KeyType, SigningKeyState}};
 
