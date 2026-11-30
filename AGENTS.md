@@ -55,7 +55,8 @@ Everything is built in CI. Nothing needs to be built on a laptop.
 
 - `.github/workflows/android-app.yml`: the debug APK. It takes the node, the messaging library and the LEZ 0.4
   signer from earlier CI runs pinned in `android/node.properties`, `android/messaging-run.txt` with
-  `android/messaging.sha256`, and `android/names04.properties`, checks each against its sha256, runs the
+  `android/messaging.sha256`, and the LEZ signers pinned in `app/lez-versions.json` (one per LEZ version
+  that has one, read by `tools/lez-signers.py`), checks each against its sha256, runs the
   unit tests and checks the APK. The APK is a workflow artifact only. It also checks the release variant
   compiles, isn't debuggable, and is never packaged without the release key.
   It also builds the `e2e` APK (the release build type, not debuggable, signed with the public debug key, WebView
@@ -128,9 +129,17 @@ CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headles
 - **Pins.** The APK uses binaries from pinned CI runs, each checked against a sha256:
   `android/node.properties` (the node: variant, version, commit, run and sha256s),
   `android/messaging-run.txt` and `android/messaging.sha256` (the messaging runner and library), and
-  `android/names04.properties` (the LEZ 0.4 signer). To change a pin, run the build workflow, then put the new
+  `app/lez-versions.json` (the LEZ signers, one per LEZ version: `signer.run` and `signer.sha256`). To change a pin, run the build workflow, then put the new
   run id and the sha256 from its `SHA256SUMS` in those files, in one commit, and let `android-app` check
   it. Never edit a sha256 by hand to make a check pass.
+- **LEZ networks and versions are settings, not code.** The network profile is `app/lez04.json` (shipped; RPC URL,
+  chain id and zone id pins, LEZ version, program ids, faucet, presets) with Settings → Network → Advanced over it
+  (`wallet-net04-config.json`). Everything that differs between LEZ versions (identity RPCs, account-id and signing
+  rules, the signer binary and the jobs it can do) is in `app/lez-versions.json`; `tests/lez_versions_test.py`
+  fails if a chain host, program id, version or id prefix appears anywhere else. A new LEZ version: add its entry,
+  run `tools/lez-vectors/gen.sh <tag>` on a build machine for its golden vectors, push (`signer-build.yml` builds
+  its signer), test it against a chain of that version, then pin run + sha256. The default version stays the one
+  of the chain the shipped profile points at. Never change `DERIVE_LABEL` or the HKDF derivation in `signer04.py`.
 - **Never weaken the local-API auth.** In the Android app the node and the messaging node listen on private
   Unix sockets, and every request to the wallet server except the page's own public files needs the app key
   cookie (set by the app, `APP_KEY`). Wallet and messages requests also need the right Host (a POST, the

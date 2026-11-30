@@ -1,0 +1,23 @@
+# Template: gen.sh fills @TAG@ and @FEATURE@ from app/lez-versions.json and builds it outside the repo.
+[package]
+name = "lez_vectors"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+lee = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "@TAG@" }
+lee_core = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "@TAG@" }
+key_protocol = { git = "https://github.com/logos-blockchain/logos-execution-zone.git", tag = "@TAG@" }
+bip39 = "2.2.0"
+hex = "0.4"
+serde_json = "1"
+sha2 = "0.10"
+
+[features]
+default = ["@FEATURE@"]
+plain_signed = []
+keyed = []
+zone_bound = []
+
+[workspace]

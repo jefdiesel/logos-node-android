@@ -1,11 +1,12 @@
-// The Wallet's LEZ 0.4 part (the network at lez.nameswallet.app, or another LEZ 0.4 entered in Settings), below the
+// The Wallet's LEZ 0.4 part (the network of the shipped profile, app/lez04.json, or another entered in Settings), below the
 // Logos coins. Loaded by index.html in the Android app; uses its globals ($, api, lockedNow, openSettings, balHidden,
 // MASK).
 // - The phone's own LEZ 0.4 account (once it has one: /net04/sign04.js) and the watched addresses
 //   (view-only), read by the server (app/lez04.py) at most every 30 s and only while the Wallet itself is on screen
 //   (once more after an unlock or a change of what is watched). Send and Receive open the signer's panels.
-// - Settings > Network (#s-net): which LEZ 0.4 network is in use (ours, or one entered by RPC URL and chain id, which
-//   the server switches to only if that RPC reports that chain id), what it sees, and the addresses watched there.
+// - Settings > Network (#s-net): which LEZ network profile is in use (the shipped one, or one entered by RPC URL and
+//   chain id, with Advanced: its LEZ version, zone id, program ids and faucet; the server switches only if that RPC
+//   reports that chain id, and that zone id for a version with zones), what it sees, and the addresses watched there.
 // - A lock reloads the page (index.html's lockedNow); NET04.lock() empties all of it first, the NFTs screen too
 //   (NFT04.lock, /net04/nft.js).
 (() => {
@@ -13,10 +14,10 @@
   if (!view || !sec) return;
   let timer = null, busy = false;
   let gen = 0;                   // moves on every lock: an answer to a request made before it renders nothing
-  let host = "lez.nameswallet.app";
+  let host = "";                  // the profile's RPC host, from the server (never built in here)
 
   sec.insertAdjacentHTML("beforeend", `
-    <p class="note" id="nw-asks">The wallet asks <span id="nw-host">lez.nameswallet.app</span> about this phone's LEZ 0.4 account, the addresses you watch, their NFTs and the LNS names it looks up; it sees them and your IP address.</p>
+    <p class="note" id="nw-asks">The wallet asks <span id="nw-host">the LEZ network</span> about this phone's LEZ 0.4 account, the addresses you watch, their NFTs and the LNS names it looks up; it sees them and your IP address.</p>
     <div id="n4-net-box">
       <p class="note" id="n4-net-now"></p>
       <button type="button" class="small" id="n4-net-ours" hidden>Back to our LEZ 0.4</button>
@@ -26,6 +27,22 @@
         <input id="n4-net-url" type="url" placeholder="https://…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="200">
         <label for="n4-net-id">Chain id</label>
         <input id="n4-net-id" class="mono" type="text" placeholder="64 hexadecimal characters" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="70">
+        <details id="n4-net-adv"><summary style="min-height:44px;display:flex;align-items:center">Advanced</summary>
+          <p class="note">Left empty, a setting keeps the app's own. A new LEZ version or a new chain is set here, not in an app update.</p>
+          <label for="n4-net-preset">Fill in from</label>
+          <select id="n4-net-preset"><option value="">—</option></select>
+          <p class="note" id="n4-net-preset-note"></p>
+          <label for="n4-net-ver">LEZ version</label>
+          <select id="n4-net-ver"></select>
+          <label for="n4-net-zone">Zone id (LEZ 0.4.1 on; empty: read from the network)</label>
+          <input id="n4-net-zone" class="mono" type="text" placeholder="64 hexadecimal characters" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="70">
+          <label for="n4-net-reg">LNS registry program</label>
+          <input id="n4-net-reg" class="mono" type="text" placeholder="account ID (base58)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="60">
+          <label for="n4-net-nft">Name NFT program</label>
+          <input id="n4-net-nft" class="mono" type="text" placeholder="account ID (base58)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="60">
+          <label for="n4-net-faucet">Faucet RPC URL (empty: the RPC URL above)</label>
+          <input id="n4-net-faucet" type="url" placeholder="https://…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="200">
+        </details>
         <button type="button" id="n4-net-set" style="margin-top:10px">Check and switch</button>
       </details>
       <p class="msg" id="n4-net-m" role="status"></p>
@@ -84,7 +101,7 @@
     const own = d.accounts.find(a => a.own), sv = window.SIGN04 && window.SIGN04.view ? window.SIGN04.view() : null;
     rowNative = own && own.status === "ok" ? own.native : own && own.status === "nothing" ? "0" : null;
     rowOwn = !!own;
-    rowSays = rowNative != null ? "" : own && (own.status === "unreadable" || d.unreachable) ? "Can't reach the network"
+    rowSays = rowNative != null ? "" : d.mismatch ? "Wrong network: see Settings" : own && (own.status === "unreadable" || d.unreachable) ? "Can't reach the network"
       : own ? "loading" : sv && sv.deriving ? "loading" : sv && !sv.ready ? "No LEZ account yet" : d.unreachable ? "Can't reach the network" : "loading";
     drawRow();
     const box = $("n4-accts"); box.replaceChildren();
@@ -111,12 +128,25 @@
 
   // Settings > Network: which LEZ 0.4 network is in use
   const hostOf = u => { try { return new URL(u).host; } catch (e) { return u; } };
+  let presets = [];
   function network(nw) {
     if (!nw) return;
-    host = hostOf(nw.rpc_url) || "lez.nameswallet.app";
-    $("nw-host").textContent = host;
-    $("n4-net-now").textContent = nw.custom ? "In use: " + host + ", chain id " + nw.chain_id.slice(0, 8) + "…" + nw.chain_id.slice(-4) + "."
-      : "In use: our LEZ 0.4 (" + host + ").";
+    host = hostOf(nw.rpc_url) || "";
+    $("nw-host").textContent = host || "the LEZ network";
+    const ver = (nw.versions || []).find(v => v.tag === nw.lez_version);
+    const vname = ver ? ver.label : (nw.lez_version || "");
+    $("n4-net-now").textContent = (nw.problem ? nw.problem + " " : "") + (nw.custom
+      ? "In use: " + host + ", chain id " + nw.chain_id.slice(0, 8) + "…" + nw.chain_id.slice(-4) + (vname ? ", " + vname : "") + "."
+      : "In use: our LEZ network (" + host + (vname ? ", " + vname : "") + ").")
+      + (ver && !ver.signer ? " This app can read there but has no signer for " + vname + " yet." : "");
+    const sel = $("n4-net-ver"); sel.replaceChildren();
+    for (const v of nw.versions || []) {
+      const o = document.createElement("option"); o.value = v.tag; o.textContent = v.label + (v.signer ? "" : " (read only)");
+      o.selected = v.tag === nw.lez_version; sel.append(o);
+    }
+    presets = nw.presets || [];
+    const ps = $("n4-net-preset"); ps.replaceChildren(new Option("—", ""));
+    for (const p of presets) ps.append(new Option(p.network || p.id, p.id));
     $("n4-net-ours").hidden = !nw.custom;
     if (typeof stRows === "function") stRows();
   }
@@ -140,7 +170,8 @@
     if (!r.ok) { m.className = "msg bad"; m.textContent = r.data.error || "That didn't work. Nothing was changed."; return; }
     network(r.data);
     m.className = "msg ok"; m.textContent = r.data.custom ? "Switched. LEZ 0.4 is read from " + hostOf(r.data.rpc_url) + " now." : "Back on our LEZ 0.4.";
-    $("n4-net-url").value = ""; $("n4-net-id").value = ""; $("n4-net-other").open = false;
+    for (const id of ["n4-net-url", "n4-net-id", "n4-net-zone", "n4-net-reg", "n4-net-nft", "n4-net-faucet"]) $(id).value = "";
+    $("n4-net-other").open = false; $("n4-net-preset-note").textContent = "";
     $("n4-accts").replaceChildren();
     load(true);
   }
@@ -206,16 +237,29 @@
     if (window.SIGN04) window.SIGN04.lock();
     for (const id of ["n4-accts", "n4-watch-m", "n4-state", "n4-private", "n4-watched", "n4-net-m", "n4-net-now"]) $(id).replaceChildren();
     $("n4-watch-m").className = "msg"; $("n4-net-m").className = "msg"; $("n4-state").hidden = true; $("n4-na").hidden = true;
-    for (const id of ["n4-watch", "n4-net-url", "n4-net-id"]) $(id).value = "";
+    for (const id of ["n4-watch", "n4-net-url", "n4-net-id", "n4-net-zone", "n4-net-reg", "n4-net-nft", "n4-net-faucet"]) $(id).value = "";
     clearInterval(timer); timer = null; started = false; netRead = false;
     rowNative = null; rowSays = "loading"; rowOwn = false; drawRow();
   }
 
   $("n4-net-ours").addEventListener("click", () => setNetwork({ ours: true }, $("n4-net-ours")));
+  // a preset (lez04.json "presets") fills in only what it knows; what its makers haven't published stays empty
+  $("n4-net-preset").addEventListener("change", () => {
+    const p = presets.find(x => x.id === $("n4-net-preset").value);
+    $("n4-net-preset-note").textContent = p && p.note ? p.note : "";
+    if (!p) return;
+    const fill = [["rpc_url", "n4-net-url"], ["chain_id", "n4-net-id"], ["zone_id", "n4-net-zone"], ["lns_registry", "n4-net-reg"], ["deed_nft_program", "n4-net-nft"], ["faucet_rpc_url", "n4-net-faucet"]];
+    for (const [k, id] of fill) $(id).value = typeof p[k] === "string" ? p[k] : "";
+    if (typeof p.lez_version === "string") $("n4-net-ver").value = p.lez_version;
+  });
   $("n4-net-set").addEventListener("click", () => {
     const u = $("n4-net-url").value.trim(), c = $("n4-net-id").value.trim(), m = $("n4-net-m");
     if (!u || !c) { m.className = "msg bad"; m.textContent = "Enter both the RPC URL and the chain id."; return; }
-    setNetwork({ rpc_url: u, chain_id: c }, $("n4-net-set"));
+    const body = { rpc_url: u, chain_id: c, lez_version: $("n4-net-ver").value };
+    for (const [k, id] of [["zone_id", "n4-net-zone"], ["lns_registry", "n4-net-reg"], ["deed_nft_program", "n4-net-nft"], ["faucet_rpc_url", "n4-net-faucet"]]) {
+      const x = $(id).value.trim(); if (x) body[k] = x;
+    }
+    setNetwork(body, $("n4-net-set"));
   });
   // Send / Receive: the signer's panels once the wallet is set up; until then, what stands in the way
   const na = which => {

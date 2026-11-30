@@ -108,7 +108,7 @@ class BrowserActivity : Activity() {
     private var activeFile: LnsVerifier.VerifiedFile? = null
     /** Which byte sources delivered bytes for the page shown (LnsFetchPath); null while loading and on the home screen. */
     private var activeFetchLoad: LnsFetchPath.Load? = null
-    private var activeRpcHost: String = LnsNameResolver.loadConfig(null, null).rpcHost
+    private var activeRpcHost: String = ""
     private var currentStatus: LnsVerifier.VerificationStatus = LnsVerifier.VerificationStatus.NONE
     private var lastErrorMessage: String? = null
     private var loading = false
@@ -694,7 +694,7 @@ class BrowserActivity : Activity() {
             val resolver = LnsNameResolver(
                 registry = config.lnsRegistry,
                 rpcHost = config.rpcHost,
-                fetcher = HttpLez04AccountFetcher(config.rpcUrl, config.chainId),
+                fetcher = HttpLez04AccountFetcher(config.rpcUrl, config.chainId, config.zoneId),
             )
             val loader = LnsVerifier.SiteLoader(
                 resolver = resolver,
@@ -1339,7 +1339,14 @@ class BrowserActivity : Activity() {
     // ---- Config & settings helpers ----
 
     private fun currentLezConfig(): LnsNameResolver.Lez04Config =
-        LnsNameResolver.loadConfig(File(filesDir, "webapp"), WalletServer.dataDir(this))
+        LnsNameResolver.loadConfig(File(filesDir, "webapp"), WalletServer.dataDir(this), shippedProfile())
+
+    /** The shipped network profile from the APK, for when the web app isn't unpacked into files/ yet. */
+    private fun shippedProfile(): String? = try {
+        assets.open("webapp/lez04.json").use { it.readBytes().toString(Charsets.UTF_8) }
+    } catch (_: Exception) {
+        null
+    }
 
     private fun readStorageUrl(): String? = LnsBrowserSettings.storageUrl(WalletServer.dataDir(this))
 

@@ -129,11 +129,14 @@ while read -r sum name; do
   if [ "$name" = waku-runner ]; then cp "$W/waku-runner" "$J/libwakurunner.so"; else cp "$W/$name" "$J/"; fi
 done < android/messaging.sha256
 
-N04_RUN=$(prop android/names04.properties run); N04_SHA=$(prop android/names04.properties sha256)
-gh run download "$N04_RUN" -R "$REPO_GH" -n names04-cli-android-arm64 -D "$WORK/n04dl"
-[ "$(sha256 "$WORK/n04dl/names")" = "$N04_SHA" ] || fail "names (LEZ 0.4) from run $N04_RUN doesn't match the pinned sha256"
-grep -q ', bare, ' "$WORK/n04dl/BUILD.txt" || fail "the pinned LEZ 0.4 signer is not the bare build"
-cp "$WORK/n04dl/names" "$J/libnames04.so"
+# the LEZ signers app/lez-versions.json pins, one per LEZ version that has one
+python3 tools/lez-signers.py > "$WORK/signers.txt" || fail "app/lez-versions.json's signer pins can't be read"
+while read -r ver lib run artifact sha; do
+  rm -rf "$WORK/sdl"; gh run download "$run" -R "$REPO_GH" -n "$artifact" -D "$WORK/sdl"
+  [ "$(sha256 "$WORK/sdl/names")" = "$sha" ] || fail "the $ver signer from run $run doesn't match the pinned sha256"
+  grep -q ', bare, ' "$WORK/sdl/BUILD.txt" || fail "the pinned $ver signer is not the bare build"
+  cp "$WORK/sdl/names" "$J/$lib"
+done < "$WORK/signers.txt"
 
 # ---- 4. build ------------------------------------------------------------------------------------------------------
 export GRADLE_USER_HOME=${GRADLE_USER_HOME:-${TMPDIR:-/tmp}/logos-release-gradle-home}
@@ -178,9 +181,9 @@ while read -r sum name; do
   in_apk "lib/arm64-v8a/$f" "$sum" "the pinned $name"
 done < android/messaging.sha256
 ! unzip -l "$A" | grep -q ' lib/arm64-v8a/libnames\.so$' || fail "the LEZ 0.3 signer (libnames.so) is still in the APK"
-in_apk lib/arm64-v8a/libnames04.so "$N04_SHA" "the pinned names04 build"
+while read -r ver lib run artifact sha; do in_apk "lib/arm64-v8a/$lib" "$sha" "the pinned $ver signer"; done < "$WORK/signers.txt"
 for f in server.py index.html release.json names/names.js names/lookup.js messages/messages.js qr/qrcode.js \
-         lez04.py lez04.json signer04.py net04/net04.js net04/sign04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
+         lez04.py lez04.json lez-versions.json signer04.py net04/net04.js net04/sign04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
   in_apk "assets/webapp/$f" "$(sha256 "app/$f")" "app/$f"
 done
 VERSION_NAME=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" "$WORK/badging.txt" | awk 'NR==1')

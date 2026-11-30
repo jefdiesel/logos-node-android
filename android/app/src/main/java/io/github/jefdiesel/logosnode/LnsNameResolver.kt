@@ -36,6 +36,8 @@ class LnsNameResolver(
         val rpcUrl: String,
         val lnsRegistry: String,
         val chainId: String? = null,
+        /** A pinned zone id (LEZ versions with zones): reads stop unless the RPC's `getZoneId` matches. */
+        val zoneId: String? = null,
     ) {
         val rpcHost: String
             get() = try {
@@ -167,8 +169,6 @@ class LnsNameResolver(
     }
 
     companion object {
-        const val DEFAULT_RPC_URL = "https://lez.nameswallet.app/"
-        const val DEFAULT_LNS_REGISTRY = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA"
         const val GRACE_MS = 2_592_000_000L // 30 days
         const val MAX_RECORD_SEALED = 12 * 1024
         const val MAX_PAGE_SEALED = 81_920 + 256
@@ -179,28 +179,39 @@ class LnsNameResolver(
         private const val MAX_DERIVE_CACHE = 64
 
         /**
-         * Loads LEZ 0.4 RPC URL and registry from the app's existing `lez04.json` and
-         * `wallet-net04-config.json` override, falling back to the built-in LEZ 0.4 defaults.
+         * The network profile, as app/lez04.py reads it: the shipped `lez04.json` (in [webAppDir], or
+         * [shippedJson] when the web app isn't unpacked yet), with the `wallet-net04-config.json`
+         * override from Settings → Network over it. Nothing is built in: with no profile the RPC URL is
+         * empty and lookups say the network isn't set (the profile is the only place a chain lives).
          */
-        fun loadConfig(webAppDir: File?, walletDataDir: File?): Lez04Config {
-            var rpcUrl = DEFAULT_RPC_URL
-            var registry = DEFAULT_LNS_REGISTRY
+        fun loadConfig(webAppDir: File?, walletDataDir: File?, shippedJson: String? = null): Lez04Config {
+            var rpcUrl = ""
+            var registry = ""
             var chainId: String? = null
+            var zoneId: String? = null
 
-            fun applyJson(file: File?) {
-                if (file == null || !file.isFile) return
+            // a JSON null is "not set" (org.json's optString would give the text "null" on Android)
+            fun JSONObject.text(key: String): String? =
+                if (!has(key) || isNull(key)) null else optString(key, "").trim().takeIf { it.isNotEmpty() }
+
+            fun applyJson(text: String?) {
+                if (text == null) return
                 try {
-                    val obj = JSONObject(file.readText(StandardCharsets.UTF_8))
-                    obj.optString("rpc_url", "").trim().takeIf { it.isNotEmpty() }?.let { rpcUrl = it }
-                    obj.optString("lns_registry", "").trim().takeIf { it.isNotEmpty() }?.let { registry = it }
-                    obj.optString("chain_id", "").trim().takeIf { it.isNotEmpty() }?.let { chainId = it }
+                    val obj = JSONObject(text)
+                    obj.text("rpc_url")?.let { rpcUrl = it }
+                    obj.text("lns_registry")?.let { registry = it }
+                    obj.text("chain_id")?.let { chainId = it }
+                    obj.text("zone_id")?.let { zoneId = it }
                 } catch (_: Exception) {
                 }
             }
 
-            applyJson(webAppDir?.let { File(it, "lez04.json") })
-            applyJson(walletDataDir?.let { File(it, "wallet-net04-config.json") })
-            return Lez04Config(rpcUrl = rpcUrl, lnsRegistry = registry, chainId = chainId)
+            fun read(file: File?): String? =
+                if (file != null && file.isFile) file.readText(StandardCharsets.UTF_8) else null
+
+            applyJson(read(webAppDir?.let { File(it, "lez04.json") }) ?: shippedJson)
+            applyJson(read(walletDataDir?.let { File(it, "wallet-net04-config.json") }))
+            return Lez04Config(rpcUrl = rpcUrl, lnsRegistry = registry, chainId = chainId, zoneId = zoneId)
         }
 
         /**
@@ -340,11 +351,13 @@ internal class BorshReader(private val data: ByteArray) {
 class HttpLez04AccountFetcher(
     private val rpcUrl: String,
     private val pinnedChainId: String? = null,
+    private val pinnedZoneId: String? = null,
     private val connectTimeoutMs: Int = 6_000,
     private val readTimeoutMs: Int = 15_000,
 ) : LnsNameResolver.AccountStateFetcher {
 
     @Volatile private var chainVerified = false
+    @Volatile private var zoneVerified = false
 
     override fun fetchAccountState(accountId: String, programId: String): ByteArray? {
         validateRpcUrl(rpcUrl)
@@ -355,6 +368,14 @@ class HttpLez04AccountFetcher(
                 throw IOException("LEZ RPC reports a different chain id.")
             }
             chainVerified = true
+        }
+        if (!pinnedZoneId.isNullOrBlank() && !zoneVerified) {
+            val zone = rpcCall("getZoneId", JSONArray()) as? String
+                ?: throw IOException("LEZ RPC did not return a valid zone id.")
+            if (!zone.equals(pinnedZoneId, ignoreCase = true)) {
+                throw IOException("LEZ RPC reports a different zone id.")
+            }
+            zoneVerified = true
         }
 
         val params = JSONArray().put(

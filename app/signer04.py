@@ -66,7 +66,7 @@ SHORTLIST_REDIRECT_HOSTS = (".githubusercontent.com",)
 # (tests/names04_emulator_e2e.sh), so a method the tool needs and this list lacks fails that run.
 RPC_METHODS = {"sendTransaction", "getFeeState", "checkHealth", "getBlock", "getBlockRange", "getLastBlockId",
                "getAccountBalance", "getTransaction", "getAccountsNonces", "getAccountView", "getProofsAndRoot",
-               "getAccount", "getProgramIds", "getChannelId"}
+               "getAccount", "getProgramIds", "getChannelId", "getZoneId"}
 RPC_MAX = 2 * 1048576            # one request from `names`
 RPC_REPLY_MAX = 16 * 1048576     # one answer (a program's bytecode comes in segments of 96 KiB, as JSON numbers)
 RPC_BATCH_MAX = 20               # the proxy's own cap on a batch
@@ -78,8 +78,8 @@ PACE = float(os.environ.get("LEZ04_PACE_SECONDS", "0.25"))   # at most 4 request
 JOB_TIMEOUT = {"send": 10 * 60, "nft_init": 10 * 60, "nft_send": 10 * 60, "claim": 30 * 60, "register": 60 * 60, "entries": 10 * 60}
 # The name's id prefix in `names address`, and what `names` prints for a name.
 LNS_ID_RE = re.compile(r"^id\s+([0-9a-f]{64})\s*$", re.M)
-# A public account's id from its public key (LEZ `AccountId::from(&PublicKey)`): sha256 of this 32-byte prefix and the key.
-PUBLIC_ID_PREFIX = b"/LEE/v0.3/AccountId/Public/" + b"\0" * 5
+# A public account's id from what Receive gives (a public key, or for a LEZ version with key rotation its initial key): by the
+# profile's LEZ version, lez04.public_id_raw (lez-versions.json `public_id`).
 WALLET_CONFIG = {"gas_limit": 2000000, "fee_headroom_blocks": 5, "seq_block_poll_max_amount": 100, "seq_poll_max_retries": 5,
                  "seq_poll_timeout": "12s", "seq_tx_poll_max_blocks": 5}
 
@@ -177,7 +177,17 @@ TEXT = {
     "to": "Send to an account (Public/… or its ID), a public key (64 hexadecimal characters), or an LNS name.",
     "amount": "Enter an amount above 0, in whole units (digits only).",
     "unreachable": "Can't reach LEZ 0.4 right now. Nothing was sent. Try again.",
+    "no_signer": "This app has no signer for %s yet, so it can't send there. Balances and names are still read.",
+    "no_job": "This can't be done on %s from this app yet. Nothing was sent.",
 }
+
+
+class Refused(Exception):
+    """A job refused before anything was sent; `text` says why, plainly."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.text = text
 
 
 class Pacer:
@@ -362,24 +372,33 @@ def unsure_kind(kind):
     return "send" if kind == "send" else "register" if kind in ("register", "entries") else "other"
 
 
-def public_id(pk_hex):
-    """The public account id (base58) of a 64-hex public key."""
+def public_id(key_hex, version=None):
+    """The public account id (base58) of what Receive gives for an account (a 64-hex public key, or for a LEZ
+    version with key rotation its 66-hex initial key), by `version` (a lez-versions.json entry or tag; None: the default)."""
     import lez04
-    return lez04.b58encode(hashlib.sha256(PUBLIC_ID_PREFIX + bytes.fromhex(pk_hex)).digest())
+    return lez04.b58encode(lez04.public_id_raw(key_hex, version))
 
 
-def pair_of(text):
-    """"Public/<id> <public key>" (this app's Receive gives an account and its key as one item, for a first payment):
+def key_of(text, version=None):
+    """`text` as a receive key of `version` (lowercase hex of its length), or None."""
+    import lez04
+    v = version if isinstance(version, dict) else lez04.version_entry(version)
+    t = text.strip().lower() if isinstance(text, str) else ""
+    return t if len(t) == v["receive_key_hex"] and re.fullmatch(r"[0-9a-f]+", t) else None
+
+
+def pair_of(text, version=None):
+    """"Public/<id> <key>" (this app's Receive gives an account and its key as one item, for a first payment):
     (id, key) when the key is that account's, False when it isn't, None for anything else."""
     if not isinstance(text, str):
         return None
     parts = text.strip().split()
-    if len(parts) != 2 or not HEX64_RE.fullmatch(parts[1].lower()):
+    if len(parts) != 2 or not key_of(parts[1], version):
         return None
     acct = account_of(parts[0])
     if not acct:
         return None
-    return (acct, parts[1].lower()) if public_id(parts[1].lower()) == acct else False
+    return (acct, parts[1].lower()) if public_id(parts[1].lower(), version) == acct else False
 
 
 def account_of(text):
@@ -399,28 +418,93 @@ class Signer04:
 
     def __init__(self, data_dir, bin_path, fetch, config, forward_url, pacer, event=lambda *a, **k: None, clock=time.time,
                  on_done=lambda kind: None):
-        self.data_dir, self.bin, self.fetch, self.config, self.forward_url = data_dir, bin_path, fetch, config, forward_url
+        # bin_path: the signer for the version table's default LEZ version (a file), or the folder every signer is in;
+        # the signer used is the profile's version's (`bin`)
+        self.data_dir, self.bin_hint, self.fetch, self.config, self.forward_url = data_dir, bin_path, fetch, config, forward_url
         self.pacer, self.event, self.clock, self.on_done = pacer, event, clock, on_done
-        self.home = os.path.join(data_dir, ".lez04-wallet")
-        self.state_file = os.path.join(data_dir, "wallet-lez04.json")
-        self.unsure_file = os.path.join(data_dir, "wallet-lez04-unsure.json")    # a job whose transaction went out, until it ends
-        self.shortlist = os.path.join(self.home, "cache", "shortlist-9778bed4.bin")
+        # the wallet's files (home, state_file, unsure_file, shortlist, noauto_file, earlier_dir, earlier_file) are
+        # per LEZ version (wallet_suffix): each version's signer keeps its own keys and facts, never another's
         self.secret = secrets.token_hex(16)
         self.lock = threading.Lock()                # guards self.job
         self.change = threading.Lock()              # one change at a time: a restore or a job
         self.job = {"kind": None, "state": "idle"}
         # the account made from this wallet's keys (derive): made by itself once, unless the person removed one
-        self.noauto_file = os.path.join(data_dir, "wallet-lez04-noauto")
         # earlier LEZ 0.4 wallets set aside (never deleted) when a backup replaced the keys they were made from
-        self.earlier_dir = os.path.join(data_dir, ".lez04-earlier")
-        self.earlier_file = os.path.join(data_dir, "wallet-lez04-earlier.json")
         self.auto = {"running": False, "at": 0.0, "error": ""}
         self.faucet_info_cache = {"at": 0.0, "value": None}
         self.job_after_restart()
 
+    # ---- the LEZ version of the profile in use, and its signer ----
+    def version(self):
+        """The profile's LEZ version (its lez-versions.json entry). Raises lez04.ProfileError."""
+        import lez04
+        return lez04.version_entry(self.config().get("lez_version"))
+
+    def signer_path(self, v):
+        """Where the signer of version `v` is: beside the one given at start, by the table's `signer.lib`. The given file
+        itself is the default version's (it was the only signer before versions); None if `v` has no signer."""
+        import lez04
+        lib = (v.get("signer") or {}).get("lib")
+        h = self.bin_hint
+        if not h or not lib:
+            return None
+        if os.path.isdir(h):
+            return os.path.join(h, lib)
+        if os.path.basename(h) == lib or v["tag"] == lez04.versions()["default"]:
+            return h
+        return os.path.join(os.path.dirname(h), lib)
+
+    def wallet_suffix(self):
+        """The profile's version's `wallet_suffix` (lez-versions.json): "" for the wallet of the LEZ version the app first
+        shipped with: the one it has always kept (.lez04-wallet, wallet-lez04.json: existing phones' accounts), its own for every other version, so
+        a signer of one LEZ version never opens or rewrites another's key files (their formats differ). A profile whose
+        version is unknown gets a folder of its own too (nothing in it: it can't sign anyway)."""
+        try:
+            sfx = self.version().get("wallet_suffix", "-unknown")
+        except Exception:
+            sfx = "-unknown"
+        return sfx if isinstance(sfx, str) and re.fullmatch(r"(?:-[a-z0-9.-]{1,24})?", sfx) else "-unknown"
+
+    home = property(lambda self: os.path.join(self.data_dir, ".lez04-wallet" + self.wallet_suffix()))
+    state_file = property(lambda self: os.path.join(self.data_dir, "wallet-lez04%s.json" % self.wallet_suffix()))
+    # a job whose transaction went out, until it ends
+    unsure_file = property(lambda self: os.path.join(self.data_dir, "wallet-lez04%s-unsure.json" % self.wallet_suffix()))
+    shortlist = property(lambda self: os.path.join(self.home, "cache", "shortlist-9778bed4.bin"))
+    noauto_file = property(lambda self: os.path.join(self.data_dir, "wallet-lez04%s-noauto" % self.wallet_suffix()))
+    earlier_dir = property(lambda self: os.path.join(self.data_dir, ".lez04-earlier" + self.wallet_suffix()))
+    earlier_file = property(lambda self: os.path.join(self.data_dir, "wallet-lez04%s-earlier.json" % self.wallet_suffix()))
+
+    def busy(self):
+        """Whether a change (a restore or a job) is running: the network profile mustn't move under it."""
+        if self.change.acquire(blocking=False):
+            self.change.release()
+            return False
+        return True
+
+    @property
+    def bin(self):
+        try:
+            return self.signer_path(self.version())
+        except Exception:
+            return None
+
+    def can(self, job):
+        """None if the profile's LEZ version has a signer here that does `job` (lez-versions.json `signer.jobs`), else
+        the plain reason it can't."""
+        try:
+            v = self.version()
+        except Exception as e:
+            return str(e)
+        if not self.available():
+            return TEXT["no_signer"] % v.get("label", v["tag"])
+        if job not in ((v.get("signer") or {}).get("jobs") or []):
+            return TEXT["no_job"] % v.get("label", v["tag"])
+        return None
+
     # ---- files ----
     def available(self):
-        return bool(self.bin) and os.path.isfile(self.bin) and os.access(self.bin, os.X_OK)
+        b = self.bin
+        return bool(b) and os.path.isfile(b) and os.access(b, os.X_OK)
 
     def state(self):
         try:
@@ -476,10 +560,26 @@ class Signer04:
             if os.path.isfile(p) and not os.path.islink(p):
                 os.chmod(p, 0o600)
 
-    def write_config(self):
+    def write_config(self, signing=False):
         """The wallet's config: the forwarder of this start (its secret changes each start) and the polling the
-        emulator test ran with."""
+        emulator test ran with. `signing`: a job that signs: first the network must be the profile's chain (and zone),
+        and for a LEZ version with zones the config pins the zone the app checked, so `names` signs for exactly that
+        one (never the sequencer's word alone). Raises Refused with a plain text."""
         cfg = dict(WALLET_CONFIG, sequencer={"sequencer_addr": self.forward_url() + "/"})
+        if signing:
+            import lez04
+            c = self.config()
+            try:
+                v = lez04.version_entry(c.get("lez_version"))
+                ident = lez04.identity(lambda m, p: self.rpc(m, p), c, v)
+            except lez04.Mismatch as e:
+                raise Refused(e.text + " Nothing was sent.")
+            except lez04.ProfileError as e:
+                raise Refused(str(e) + " Nothing was sent.")
+            except Exception:
+                raise Refused(TEXT["unreachable"])
+            if ident["zone"]:
+                cfg["zone_id"] = ident["zone"]
         tmp = os.path.join(self.home, "wallet_config.json.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -605,6 +705,10 @@ class Signer04:
         phrase = None                                       # (the caller's copy goes when its request ends)
         if words is None:
             return 400, {"error": TEXT["phrase"]}
+        why = self.can("restore")
+        if why:
+            words = None
+            return 409, {"error": why}
         if not held and not self.change.acquire(blocking=False):
             words = None
             return 409, {"error": TEXT["busy"]}
@@ -1074,10 +1178,13 @@ class Signer04:
                 "earlier": [{"account": a} for a in self.earlier_accounts(8)]}    # (each once, newest first)
 
     # ---- jobs ----
-    def start(self, kind, args, extra_env=None, before=None, **shown):
+    def start(self, kind, args, extra_env=None, before=None, gate=None, **shown):
         """Starts one job (refused while another runs). `before()` runs first on the job's thread (the shortlist).
         `args` is one run of `names`, or a list of steps [(args, extra_env, after)] run in turn until one fails;
         `after(ok)` runs after each step, on the job's thread."""
+        why = self.can(gate or kind)
+        if why:
+            return 409, {"error": why}
         if not self.change.acquire(blocking=False):
             return 409, {"error": TEXT["busy"]}
         job = dict(kind=kind, state="running", progress="starting", error="", started=self.clock(), finished=None,
@@ -1110,7 +1217,11 @@ class Signer04:
                 if step_args is None:                       # a step found to be done already
                     continue
                 self.lockdown()
-                self.write_config()
+                try:
+                    self.write_config(signing=True)
+                except Refused as e:
+                    final = {"state": "failed", "error": e.text}
+                    return
                 tail = []
                 proc = subprocess.Popen([self.bin] + step_args, env=self.env(step_env), cwd=self.home, stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, umask=0o077)
@@ -1181,10 +1292,14 @@ class Signer04:
             return 400, {"error": TEXT["amount"]}
         to = body.get("to")
         to = to.strip() if isinstance(to, str) else ""
-        pair = pair_of(to)
+        try:
+            v = self.version()
+        except Exception as e:
+            return 409, {"error": str(e)}
+        pair = pair_of(to, v)
         if pair is False:
             return 400, {"error": TEXT["pair"]}
-        pk = pair[1] if pair else to.lower() if HEX64_RE.fullmatch(to.lower()) else None
+        pk = pair[1] if pair else key_of(to, v)
         acct = account_of(to) if not pk else None
         name = to.lower().lstrip("@") if not pk and not acct and NAME_RE.fullmatch(to.lower().lstrip("@")) else None
         if acct == main:
@@ -1197,18 +1312,22 @@ class Signer04:
             if not seen:
                 return 409, {"error": TEXT["unused"], "unused": True}
             args = ["wallet", "auth-transfer", "send", "--from", "Public/" + main, "--to", "Public/" + acct, "--amount", amount]
-            shown_to = "Public/" + acct
+            shown_to, job = "Public/" + acct, "send"
         elif pk:
             if pair and pair[0] == main:
                 return 400, {"error": "That is this account. Send to another one."}
-            args = ["wallet", "auth-transfer", "send", "--from", "Public/" + main, "--to-pk", pk, "--amount", amount]
-            shown_to = "Public/" + pair[0] if pair else "public key " + pk[:8] + "…" + pk[-4:]
+            # the flag naming a not-yet-used account by its key is the version's (--to-pk, --to-initial-key)
+            args = ["wallet", "auth-transfer", "send", "--from", "Public/" + main, v["send_to_key_flag"], pk, "--amount", amount]
+            shown_to, job = "Public/" + pair[0] if pair else "public key " + pk[:8] + "…" + pk[-4:], "send_to_key"
         elif name:
             args = ["pay", "--public", "--from=Public/" + main, "--", name, amount]
-            shown_to = name
+            shown_to, job = name, "pay"
         else:
             return 400, {"error": TEXT["to"]}
-        return self.start("send", args, to=shown_to, amount=amount)
+        why = self.can(job)
+        if why:
+            return 409, {"error": why}
+        return self.start("send", args, to=shown_to, amount=amount, gate=job)
 
     def nft_init(self, body):
         """Receive: makes an account of this wallet ready for a collection (InitializeHolding). The main account when it
@@ -1397,7 +1516,7 @@ class Signer04:
             return 409, {"error": TEXT["not_ready"]}
         st = self.state()
         try:
-            channel = self.rpc("getChannelId", [], total=10)
+            channel = self.rpc(self.version()["chain_rpc"], [], total=10)
             channel = channel if isinstance(channel, str) and len(channel) <= 128 else None
         except Exception:
             channel = None
@@ -1409,7 +1528,8 @@ class Signer04:
             return 502, {"error": "This account's public key couldn't be read. Try again."}
         if pk != st["public_key"]:
             self.save(public_key=pk)
-        url = self.config().get("rpc_url")
+        c = self.config()
+        url = c.get("faucet_rpc_url") or c.get("rpc_url")          # the profile's faucet; by default its RPC's
         self.pacer.wait()
         try:
             code, data = self.fetch(url, {"jsonrpc": "2.0", "id": 1, "method": "bridge_faucet", "params": [pk, None, st["main"]]}, 65536, 150)

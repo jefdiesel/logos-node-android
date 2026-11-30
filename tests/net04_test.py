@@ -348,7 +348,8 @@ c.down = True
 check("an RPC that doesn't answer: refused", n.set_network("https://other.example/", CHANNEL)[0] == 503)
 c.down = False
 code, r = n.set_network(" https://other.example/rpc ", CHANNEL.upper())
-check("the right chain id (any case): switched, the URL and chain id kept", code == 200 and r == {"rpc_url": "https://other.example/rpc", "custom": True, "chain_id": CHANNEL}, r)
+check("the right chain id (any case): switched, the URL and chain id kept", code == 200 and {k: r[k] for k in ("rpc_url", "custom", "chain_id")} == {"rpc_url": "https://other.example/rpc", "custom": True, "chain_id": CHANNEL}
+      and r["lez_version"] == "v0.4.0-rc3", r)
 check("the old network's saved read is dropped (no 'reset' banner)", n.state == {} and not os.path.exists(n.state_file))
 c.urls.clear()
 n.refresh(None)

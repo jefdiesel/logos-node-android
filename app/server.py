@@ -417,7 +417,7 @@ def names04_net():
     use (app/lez04.json, or the network set in Settings → Network), in the Linux app too. ("", "") if unset."""
     try:
         import lez04
-        c = lez04.config(DATA_DIR, APP_DIR)
+        c, _ = lez04.profile(DATA_DIR, APP_DIR)        # (a profile that can't be used reads nothing)
     except Exception:
         return "", ""
     url, reg = c.get("rpc_url"), c.get("lns_registry")
@@ -3749,7 +3749,8 @@ def net04():
 
 
 # ---- the LEZ 0.4 signer (app/signer04.py): public sends on LEZ 0.4, from the accounts of the desktop's recovery phrase ----
-# Inside the Android app only, with libnames04.so bundled (NAMES04_BIN). It shares nothing with the LEZ 0.3 name account:
+# Inside the Android app only, with the signers bundled (NAMES04_BIN: the default LEZ version's; the others beside it,
+# named in lez-versions.json). It shares nothing with the LEZ 0.3 name account:
 # its own wallet folder, its own forwarder secret, its own job.
 NAMES04_BIN = os.environ.get("NAMES04_BIN", "")
 _signer04 = []
@@ -3772,7 +3773,9 @@ def signer04():
             holder.append(s4.Signer04(DATA_DIR, NAMES04_BIN, lambda url, body, cap, total: fetch_outside(url, body, cap=cap, total=total),
                                       n.config, lambda: "http://127.0.0.1:%d/lez04-rpc/%s" % (PORT, holder[0].secret),
                                       lez04_pacer(), event=lambda name, **d: event(name, None, **d), on_done=done))
-            _signer04.append(holder[0] if holder[0].available() else None)
+            # kept when the app carries a signer at all; which LEZ version it can sign for is asked per job (the
+            # network profile can move to a version without one: then each job says so plainly)
+            _signer04.append(holder[0] if os.path.isfile(NAMES04_BIN) else None)
         except Exception:
             _signer04.append(None)
     return _signer04[0]
@@ -4300,7 +4303,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
             if path.endswith("/network"):
-                code, obj = n.set_network(None if body.get("ours") else body.get("rpc_url"), body.get("chain_id"))
+                s4 = signer04()
+                if s4 is not None and s4.busy():          # (each LEZ version has its own wallet files: never switch mid-job)
+                    return self.reply(409, {"error": "Wait until the send that is running now has finished, then switch."})
+                code, obj = n.set_network(None if body.get("ours") else body.get("rpc_url"), body.get("chain_id"),
+                                          {k: body.get(k) for k in sys.modules["lez04"].PROFILE_KEYS if k in body})
                 if code == 200:
                     event("LEZ 0.4 network set", self, custom=obj.get("custom"))
                 return self.reply(code, obj)

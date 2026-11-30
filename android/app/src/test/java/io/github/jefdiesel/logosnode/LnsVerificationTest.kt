@@ -13,7 +13,8 @@ import java.nio.file.Files
 
 class LnsVerificationTest {
 
-    private val registry = LnsNameResolver.DEFAULT_LNS_REGISTRY
+    // a registry id for the fake chain below (the app's own comes from the network profile, app/lez04.json)
+    private val registry = "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA"
     private val nowMs = 1_800_000_000_000L
 
     private fun fastDerive(name: String): LnsCrypto.DerivedName = LnsCrypto.DerivedName(

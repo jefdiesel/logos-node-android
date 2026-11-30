@@ -96,8 +96,9 @@ object WalletServer {
                         // the web app's Android mode (0.7.6): no self-update or restart, the app's
                         // fingerprint check instead of passkeys, and the page's texts for the app
                         "APP_EMBEDDED" to "android",
-                        // the LEZ 0.4 signer (android/NAMES04.md); server.py offers LEZ 0.4 sends and Your name only
-                        // if it exists. No RISC0_* variable is ever set for it.
+                        // the LEZ signer of the version table's default version (android/NAMES04.md); the signers of
+                        // other LEZ versions are beside it, named in app/lez-versions.json, picked per network profile.
+                        // server.py offers LEZ sends and Your name only if one exists. No RISC0_* variable is ever set.
                         "NAMES04_BIN" to File(app.applicationInfo.nativeLibraryDir, "libnames04.so").path,
                     )
                 ).toString()

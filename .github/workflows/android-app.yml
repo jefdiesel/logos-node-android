@@ -69,21 +69,20 @@ jobs:
               cp "$W/$name" "$J/"                           # the libraries keep their names: they are loaded by name
             fi
           done < android/messaging.sha256
-      - name: LEZ 0.4 signer pinned in android/names04.properties
-        id: names04
+      - name: LEZ signers pinned in app/lez-versions.json (one per LEZ version that has one)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          prop() { sed -n "s/^$1=//p" android/names04.properties | tr -d '[:space:]'; }
-          RUN=$(prop run); SHA=$(prop sha256)
-          [ -n "$RUN" ] && [ -n "$SHA" ] || { echo "::error::android/names04.properties is incomplete"; exit 1; }
-          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n names04-cli-android-arm64 -D n04dl
-          [ "$(sha256sum n04dl/names | cut -d' ' -f1)" = "$SHA" ] \
-            || { echo "::error::names (LEZ 0.4) from run $RUN doesn't match the pinned sha256"; exit 1; }
-          cat n04dl/BUILD.txt
-          grep -q ', bare, ' n04dl/BUILD.txt || { echo "::error::the pinned LEZ 0.4 signer is not the bare build"; exit 1; }
-          cp n04dl/names android/app/src/main/jniLibs/arm64-v8a/libnames04.so   # Android installs only lib*.so files
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          python3 tools/lez-signers.py > "$RUNNER_TEMP/signers.txt"
+          cat "$RUNNER_TEMP/signers.txt"
+          while read -r ver lib run artifact sha; do
+            rm -rf sdl && gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$artifact" -D sdl
+            [ "$(sha256sum sdl/names | cut -d' ' -f1)" = "$sha" ] \
+              || { echo "::error::the $ver signer from run $run doesn't match the sha256 pinned in app/lez-versions.json"; exit 1; }
+            cat sdl/BUILD.txt
+            grep -q ', bare, ' sdl/BUILD.txt || { echo "::error::the pinned $ver signer is not the bare build"; exit 1; }
+            cp sdl/names "android/app/src/main/jniLibs/arm64-v8a/$lib"   # Android installs only lib*.so files
+          done < "$RUNNER_TEMP/signers.txt"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -140,13 +139,17 @@ jobs:
             [ "$(unzip -p "$A" "lib/arm64-v8a/$in_apk" | sha256sum | cut -d' ' -f1)" = "$sum" ] \
               || fail "lib/arm64-v8a/$in_apk is missing or differs from the pinned $name"
           done < android/messaging.sha256
-          # the LEZ 0.4 signer, byte for byte as pinned in android/names04.properties; no LEZ 0.3 one any more
+          # the LEZ signers, byte for byte as pinned in app/lez-versions.json, and no other; no LEZ 0.3 one any more
           ! unzip -l "$A" | grep -q ' lib/arm64-v8a/libnames\.so$' || fail "the LEZ 0.3 signer (libnames.so) is still in the APK"
-          [ "$(unzip -p "$A" lib/arm64-v8a/libnames04.so | sha256sum | cut -d' ' -f1)" = "${{ steps.names04.outputs.sha }}" ] \
-            || fail "lib/arm64-v8a/libnames04.so is missing or differs from the pinned names04 build"
+          while read -r ver lib run artifact sha; do
+            [ "$(unzip -p "$A" "lib/arm64-v8a/$lib" | sha256sum | cut -d' ' -f1)" = "$sha" ] \
+              || fail "lib/arm64-v8a/$lib is missing or differs from the $ver signer pinned in app/lez-versions.json"
+          done < "$RUNNER_TEMP/signers.txt"
+          [ "$(unzip -l "$A" | grep -cE ' lib/arm64-v8a/libnames0[0-9]*\.so$')" = "$(wc -l < "$RUNNER_TEMP/signers.txt" | tr -d ' ')" ] \
+            || fail "the APK carries a LEZ signer app/lez-versions.json doesn't pin"
           # the wallet: the repository's own app/ files, unchanged, and Python to run them
           for f in server.py index.html release.json names/names.js names/lookup.js messages/messages.js qr/qrcode.js \
-                   lez04.py lez04.json signer04.py net04/net04.js net04/sign04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
+                   lez04.py lez04.json lez-versions.json signer04.py net04/net04.js net04/sign04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
             [ "$(unzip -p "$A" "assets/webapp/$f" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "app/$f" | cut -d' ' -f1)" ] \
               || fail "assets/webapp/$f is missing or differs from app/$f"
           done

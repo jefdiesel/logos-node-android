@@ -1,0 +1,163 @@
+name: signer-build
+# Builds the LEZ signers app/lez-versions.json lists but doesn't pin yet (run and sha256 null): `names` from the
+# version's logos-names commit, its LEZ crates moved to the version's tag when they differ, for Android arm64, bare
+# (no r0vm, no in-process executor), as names04-build.yml builds the rc3 one. To support a new LEZ version: add its
+# entry to app/lez-versions.json (signer run/sha256 null), push; then pin this run's id and the artifact's sha256 there.
+# Results are workflow artifacts with their sha256; nothing is published. No emulator test yet: a version's signer
+# is pinned only after it has run against a chain of that version.
+on:
+  push:
+    paths: [app/lez-versions.json, .github/workflows/signer-build.yml, tools/lez-signers.py]
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+env:
+  ANDROID_API: "28"
+  NDK_VERSION: "30.0.16248370"
+  CARGO_TERM_COLOR: never
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: m
+        run: |
+          python3 tools/lez-signers.py --unpinned | python3 -c 'import json,sys
+          rows=[l.split() for l in sys.stdin if l.strip()]
+          print("matrix="+json.dumps([dict(zip(["version","names_rev","source_tag","lez_tag","artifact","lib"],r)) for r in rows]))' >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  android-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    needs: plan
+    if: ${{ needs.plan.outputs.matrix != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        signer: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      NAMES_REV: ${{ matrix.signer.names_rev }}
+      SOURCE_LEZ_TAG: ${{ matrix.signer.source_tag }}
+      LEZ_TAG: ${{ matrix.signer.lez_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          df -h /
+      - name: Names source at the version's commit, its LEZ crates moved to the version's tag
+        run: |
+          git init -q names && cd names
+          git fetch -q --depth 1 https://github.com/jefdiesel/logos-names.git "$NAMES_REV"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$NAMES_REV" ] || { echo "::error::wrong commit"; exit 1; }
+          git log -1 --format='names %H %cd %s'
+          if [ "$SOURCE_LEZ_TAG" != "$LEZ_TAG" ]; then
+            # the one change: every LEZ crate from the source's tag to this version's (lez-versions.json lez_tag)
+            grep -rl --include=Cargo.toml "logos-execution-zone.git\", tag = \"$SOURCE_LEZ_TAG\"" . \
+              | xargs sed -i "s/logos-execution-zone.git\", tag = \"$SOURCE_LEZ_TAG\"/logos-execution-zone.git\", tag = \"$LEZ_TAG\"/g"
+            ! grep -rn --include=Cargo.toml "tag = \"$SOURCE_LEZ_TAG\"" . || { echo "::error::a LEZ crate is left on $SOURCE_LEZ_TAG"; exit 1; }
+            cargo update -p lee_core -p wallet
+          fi
+          git diff --stat
+      - name: Versions from the names Cargo.lock
+        id: v
+        run: |
+          LBC_TAG=$(grep -m1 -oE 'logos-blockchain-circuits\.git\?tag=[^#"]+' names/Cargo.lock | sed 's/.*tag=//')
+          RS_REV=$(grep -m1 -oE 'logos-blockchain-rust-rapidsnark\.git\?rev=[0-9a-f]+' names/Cargo.lock | sed 's/.*rev=//')
+          [ -n "$LBC_TAG" ] && [ -n "$RS_REV" ] || { echo "::error::circuits tag or rapidsnark rev not found in Cargo.lock"; exit 1; }
+          mkdir -p lock-versions
+          printf 'lbc-pol-sys = { git = "https://github.com/logos-blockchain/logos-blockchain-circuits.git", tag = "%s" }\n' "$LBC_TAG" > lock-versions/Cargo.toml
+          printf 'rust-rapidsnark = { git = "https://github.com/logos-blockchain/logos-blockchain-rust-rapidsnark.git", rev = "%s" }\n' "$RS_REV" >> lock-versions/Cargo.toml
+          cat lock-versions/Cargo.toml
+          sudo apt-get update -qq && sudo apt-get install -y -qq nlohmann-json3-dev m4 unzip >/dev/null
+          NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
+          if [ ! -f "$NDK/source.properties" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          fi
+          printf 'ANDROID_NDK_HOME=%s\nANDROID_NDK_ROOT=%s\n' "$NDK" "$NDK" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/lbc-ci.yml" "https://raw.githubusercontent.com/logos-blockchain/logos-blockchain-circuits/$LBC_TAG/.github/workflows/ci.yml"
+          CIRCOM_TAG=$(grep -m1 'CIRCOM_TAG:' "$RUNNER_TEMP/lbc-ci.yml" | awk '{print $2}')
+          echo "lbc=$LBC_TAG" >> "$GITHUB_OUTPUT"
+          echo "circom=$CIRCOM_TAG" >> "$GITHUB_OUTPUT"
+          echo "ndk=$(basename "$NDK")" >> "$GITHUB_OUTPUT"
+      - name: Cache circuits folder
+        id: lbc
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: lbc-android
+          key: names-lbc-android-${{ steps.v.outputs.lbc }}-${{ steps.v.outputs.ndk }}-api${{ env.ANDROID_API }}-${{ hashFiles('native/build-circuits.sh', 'lock-versions/Cargo.toml') }}
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.lbc.outputs.cache-hit != 'true'
+        with:
+          path: ~/.cargo/bin/circom
+          key: circom-bin-${{ steps.v.outputs.circom }}
+      - name: Circuits libraries for Android
+        if: steps.lbc.outputs.cache-hit != 'true'
+        run: WORK="$RUNNER_TEMP/lbc-work" native/build-circuits.sh lock-versions "$GITHUB_WORKSPACE/lbc-android"
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.lbc.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: lbc-android
+          key: ${{ steps.lbc.outputs.cache-primary-key }}
+      - name: PC/SC stand-in
+        run: |
+          TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          mkdir -p pcsc-stub
+          "$TC/bin/aarch64-linux-android$ANDROID_API-clang" -O2 -fPIC -Wall -Werror -c names-cli/pcsc-stub.c -o pcsc-stub/pcsc-stub.o
+          "$TC/bin/llvm-ar" rcs pcsc-stub/libpcscstub.a pcsc-stub/pcsc-stub.o
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: names
+          key: names-signer-android-${{ env.NAMES_REV }}-${{ env.LEZ_TAG }}
+          cache-on-failure: true
+      - name: Build names (LEZ ${{ matrix.signer.version }}) for Android, bare
+        working-directory: names
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+          rustc -V; cargo -V
+          TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          T=aarch64-linux-android; CLANG="$TC/bin/$T$ANDROID_API-clang"
+          export CC_aarch64_linux_android="$CLANG" CXX_aarch64_linux_android="$CLANG++"
+          export AR_aarch64_linux_android="$TC/bin/llvm-ar" RANLIB_aarch64_linux_android="$TC/bin/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CLANG"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_AR="$TC/bin/llvm-ar"
+          export CXXSTDLIB_aarch64_linux_android=c++
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=$T$ANDROID_API --sysroot=$TC/sysroot"
+          export LBC_ROOT_DIR="$GITHUB_WORKSPACE/lbc-android"
+          export PCSC_LIB_DIR="$GITHUB_WORKSPACE/pcsc-stub" PCSC_LIB_NAME=static=pcscstub
+          export RISC0_SKIP_BUILD=1
+          cargo build --locked --release --target $T -p names_cli 2>&1 | tee "$RUNNER_TEMP/build.log"
+          df -h /
+      - name: Build log tail (what failed, if it did)
+        if: failure()
+        run: |
+          grep -nE "^error|error:|warning: .*failed|cargo:warning" "$RUNNER_TEMP/build.log" | tail -60 || true
+      - name: Describe and package the result
+        run: |
+          TC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          B=names/target/aarch64-linux-android/release/names
+          file "$B"; ls -la "$B"
+          mkdir out && cp "$B" out/names && "$TC/bin/llvm-strip" out/names
+          "$TC/bin/llvm-readelf" -d out/names | tee "$RUNNER_TEMP/dynamic.txt" | grep -E "NEEDED|RUNPATH|RPATH" || true
+          bad=$(grep NEEDED "$RUNNER_TEMP/dynamic.txt" | grep -vE '\[(libc|libm|libdl|liblog)\.so\]' || true)
+          [ -z "$bad" ] || { echo "::error::unexpected shared libraries: $bad"; exit 1; }
+          if "$TC/bin/llvm-nm" -D --undefined-only out/names | grep -q SCard; then
+            echo "::error::PC/SC symbols are still undefined"; exit 1
+          fi
+          { echo "names (jefdiesel/logos-names $NAMES_REV, LEZ crates $SOURCE_LEZ_TAG -> $LEZ_TAG) LEZ ${{ matrix.signer.version }}, bare, for aarch64-linux-android API $ANDROID_API, NDK $NDK_VERSION"
+            echo "built by $GITHUB_REPOSITORY run $GITHUB_RUN_ID from $GITHUB_SHA"; } > out/BUILD.txt
+          (cd out && sha256sum names > SHA256SUMS)
+          cat out/SHA256SUMS out/BUILD.txt; ls -la out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.signer.artifact }}
+          path: out/

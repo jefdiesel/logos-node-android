@@ -11,7 +11,8 @@ actions stay off on the phone: they need a RISC Zero proof, and a phone has no p
 
 ## The binary
 
-- `lib/arm64-v8a/libnames04.so`, pinned in `android/names04.properties` (run and sha256), built by
+- `lib/arm64-v8a/libnames04.so` (the LEZ v0.4.0-rc3 signer; other LEZ versions have their own `libnames0<n>.so`
+  beside it, see `app/lez-versions.json`), pinned in `app/lez-versions.json` (`signer.run`, `signer.sha256`), built by
   `.github/workflows/names04-build.yml` from jefdiesel/logos-names `wallet-1121` (78b5896: LNS name NFTs,
   `names deed claim/show`, version 7 records) with `names04-cli/patches/0001` (public NFT calls sent unchecked).
 - **Bare**: no `r0vm`, no in-process executor. Before a public send the 0.4 tool normally runs the call's programs to

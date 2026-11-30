@@ -15,11 +15,14 @@ getAccountView of each account under each NFT program the person listed for the 
 definition; an LNS name's NFT from the name's record (read_deed). Still reads only, fail-closed, and nothing of it is
 sent anywhere but the endpoint.
 
-The endpoint is lez04.json's, or one entered by RPC URL and chain id (set_network: it switches only if the RPC reports
-that chain id, and reads stop if it later reports another).
+The network is a profile: lez04.json's (shipped), or one entered in Settings → Network (set_network: RPC URL, chain id,
+and optionally the LEZ version, zone id, program ids and faucet; it switches only if the RPC reports that chain id, and
+that zone id for a LEZ version with zones, and reads stop with a plain message if it later reports another). What
+differs between LEZ versions (identity RPCs, id and signing rules, the signer) is in lez-versions.json, by the
+profile's `lez_version`; nothing here names a version.
 
 Settings come from a config file (lez04.json beside this file, overridden by wallet-net04-config.json in the data
-folder), not constants: the chain is re-genesised now and then. The Config's address is derived from bridge_program;
+folder), not constants: the chain is re-genesised now and then, and LEZ versions keep coming. The Config's address is derived from bridge_program;
 a "config_account" key in either file overrides that (for a bridge whose Config lives elsewhere), and is not set by
 default, so a new bridge program id moves the Config with it.
 """
@@ -46,6 +49,122 @@ RESET_TEXT = "LEZ 0.4 was reset. Balances there start again."
 UNREACHABLE_TEXT = "Can't reach LEZ 0.4 now."
 TOKENS_ERROR_TEXT = "Bridged tokens can't be listed right now."
 PRIVATE_TEXT = "Private balances on LEZ 0.4 are not shown yet."
+MISMATCH_CHAIN_TEXT = ("This network's RPC reports another chain than the one set in Settings → Network, so the wallet "
+                       "reads and sends nothing there. Check the network settings.")
+MISMATCH_ZONE_TEXT = ("This network's RPC reports another zone than the one set in Settings → Network, so the wallet "
+                      "reads and sends nothing there. Check the network settings.")
+
+
+# ---- LEZ versions (app/lez-versions.json): everything that differs between LEZ versions -------------------------------
+# The network profile (lez04.json, or Settings → Network) names its version by `lez_version`. Nothing else in the app
+# names a LEZ version: a new one is a new entry there (with its golden vectors, tests/vectors/), not new code.
+
+VERSIONS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lez-versions.json")
+HEX64 = frozenset("0123456789abcdef")
+_versions = {}
+
+
+class ProfileError(ValueError):
+    """The network profile can't be used as it is (an unknown LEZ version, a malformed id): the text says what to fix."""
+
+
+def versions():
+    """The version table, read once: {"default": tag, "versions": {tag: entry}}. Raises ProfileError if it's missing."""
+    if not _versions:
+        try:
+            with open(VERSIONS_FILE) as f:
+                t = json.load(f)
+            if not isinstance(t.get("versions"), dict) or t.get("default") not in t["versions"]:
+                raise ValueError("no default")
+        except Exception:
+            raise ProfileError("This app's list of LEZ versions (lez-versions.json) is missing or damaged.")
+        _versions.update(t)
+    return _versions
+
+
+def version_entry(tag=None):
+    """The table's entry for `tag` (None: the table's default), with its tag as "tag". Raises ProfileError."""
+    t = versions()
+    tag = t["default"] if tag is None else tag
+    v = t["versions"].get(tag) if isinstance(tag, str) else None
+    if not isinstance(v, dict):
+        raise ProfileError("This app doesn't know LEZ version %s. It knows: %s." % (str(tag)[:20], ", ".join(sorted(t["versions"]))))
+    return dict(v, tag=tag)
+
+
+def prefix32(text):
+    """A LEE domain prefix as the crates write it: the ASCII text, zero-padded to 32 bytes."""
+    raw = text.encode("ascii")
+    if len(raw) > 32:
+        raise ValueError("prefix longer than 32 bytes")
+    return raw + b"\0" * (32 - len(raw))
+
+
+def is_hex64(text):
+    return isinstance(text, str) and len(text) == 64 and set(text.lower()) <= HEX64
+
+
+def public_id_raw(key_hex, version=None):
+    """A public account's id (32 bytes) from what its owner's Receive gives, by the version's rule
+    (lez-versions.json `public_id`):
+    - "public_key" (the older LEZ 0.4 release candidates): Sha256(public_id_prefix || 32-byte public key), key = 64 hex;
+    - "initial_key" (later ones, with key rotation): Sha256(public_id_prefix || Sha256(public_id_key_prefix || commitment)), key = the
+      nonce-0 key state as the wallet prints it: 66 hex, its type byte (00, Schnorr) then the 32-byte commitment.
+    Raises ValueError for a key of the wrong form."""
+    v = version if isinstance(version, dict) else version_entry(version)
+    k = key_hex.lower() if isinstance(key_hex, str) else ""
+    if len(k) != v["receive_key_hex"] or set(k) - HEX64:
+        raise ValueError("not a key of this LEZ version")
+    if v["public_id"] == "public_key":
+        return hashlib.sha256(prefix32(v["public_id_prefix"]) + bytes.fromhex(k)).digest()
+    if v["public_id"] == "initial_key":
+        raw = bytes.fromhex(k)
+        if raw[0] != 0:                                       # KeyType::Schnorr, the only initial key type
+            raise ValueError("not a Schnorr key")
+        key_hash = hashlib.sha256(prefix32(v["public_id_key_prefix"]) + raw[1:]).digest()
+        return hashlib.sha256(prefix32(v["public_id_prefix"]) + key_hash).digest()
+    raise ProfileError("This app can't make account ids for LEZ version %s." % v["tag"])
+
+
+def keyed_message(message_bytes, zone, next_keys, version=None):
+    """What each signer signs, by the version's rule (lez-versions.json `signing`); `next_keys` are 33-byte key states
+    (type byte, commitment). The app signs nothing by hand (`names` does): this exists so the table's prefixes are
+    checked against the crates' own answers (tests/vectors/)."""
+    v = version if isinstance(version, dict) else version_entry(version)
+    h = hashlib.sha256(prefix32(v["message_prefix_public"]) + bytes(message_bytes)).digest()
+    if v["signing"] == "message_hash":
+        return h
+    if v["signing"] == "keyed":
+        if any(len(k) != 33 for k in next_keys):
+            raise ValueError("bad key")
+        return hashlib.sha256(prefix32(v["keyed_prefix_public"]) + h + b"".join(bytes(k) for k in next_keys)).digest()
+    if v["signing"] == "keyed_with_zone":
+        if len(zone) != 32 or any(len(k) != 33 for k in next_keys):
+            raise ValueError("bad zone or key")
+        return hashlib.sha256(prefix32(v["keyed_prefix_public"]) + bytes(zone) + h + b"".join(bytes(k) for k in next_keys)).digest()
+    raise ProfileError("This app can't sign for LEZ version %s." % v["tag"])
+
+
+def identity(rpc, c, v):
+    """Who the network at the profile's RPC is: {"channel", "zone"} (zone None for a LEZ version without zones). `rpc`
+    is (method, params) -> result. Raises Unreachable for no answer or an odd one, Mismatch when it answers but is not
+    the chain (chain_id) or zone (zone_id) the profile pins. getZoneId is asked only of a version that has zones."""
+    channel = rpc(v["chain_rpc"], [])
+    if not isinstance(channel, str) or not channel or len(channel) > 128:
+        raise Unreachable("odd chain identity")
+    pinned = c.get("chain_id")
+    if isinstance(pinned, str) and pinned and pinned.lower() != channel.lower():
+        raise Mismatch(MISMATCH_CHAIN_TEXT, channel)
+    zone = None
+    if v.get("zone_rpc"):
+        zone = rpc(v["zone_rpc"], [])
+        if not is_hex64(zone):
+            raise Unreachable("odd zone")
+        zone = zone.lower()
+        pz = c.get("zone_id")
+        if isinstance(pz, str) and pz and pz.lower() != zone:
+            raise Mismatch(MISMATCH_ZONE_TEXT, zone)
+    return {"channel": channel, "zone": zone}
 
 
 # ---- base58 and ids --------------------------------------------------------------------------------------------------
@@ -93,11 +212,7 @@ def short(i):
 
 def config_address(program):
     """The bridge's Config: a public PDA of the bridge program with its config seed."""
-    prefix = b"/LEE/v0.2/AccountId/PDA/" + b"\0" * 8
-    raw = b58decode(program)
-    if len(raw) != 32:
-        raise ValueError("bridge program id isn't 32 bytes")
-    return b58encode(hashlib.sha256(prefix + raw + b"/RFP022/bridge/config/v1/000000/").digest())
+    return pda(program, b"/RFP022/bridge/config/v1/000000/")
 
 
 # ---- decoding, fail-closed --------------------------------------------------------------------------------------------
@@ -247,7 +362,7 @@ NFT_LABEL_MAX = 40
 NFT_NAMES_MAX = 10                # LNS names the person asked to see, besides the phone's own
 NFT_COLLECTIONS_MAX = 64          # collection definitions read in one refresh
 RECORD_SEALED_MAX = 12 * 1024     # names_core MAX_SEALED_RECORD_LEN
-# lez.nameswallet.app allows 50 requests per 10 s per IP address, and a phone on home wifi shares its address with the
+# Our LEZ RPC proxy allows 50 requests per 10 s per IP address, and a phone on home wifi shares its address with the
 # desktop wallet: Collectibles asks at most one request per NFT_GAP seconds (25 per 10 s), and a whole read may take
 # NFT_DEADLINE (16 programs x 11 accounts is about 75 s at that pace).
 NFT_GAP = float(os.environ.get("NET04_NFT_GAP_SECONDS", "0.4"))
@@ -317,12 +432,15 @@ def collection_of(s):
             "uri": clean(s["uri"], NFT_MAX_URI), "creators": clean(s["creators"], NFT_MAX_CREATORS)}
 
 
-def pda(program, seed):
-    """A public PDA: SHA-256 of the LEE prefix, the program's 32 bytes and the 32-byte seed (lee core for_public_pda)."""
+def pda(program, seed, version=None):
+    """A public PDA: SHA-256 of the version's PDA prefix (lez-versions.json), the program's 32 bytes and the 32-byte seed
+    (lee core for_public_pda). Every version so far has the same prefix (tests/lez_versions_test.py says so if one
+    doesn't: then pass the profile's version here)."""
     raw = b58decode(program)
     if len(raw) != 32 or len(seed) != 32:
         raise ValueError("not 32 bytes")
-    return b58encode(hashlib.sha256(b"/LEE/v0.2/AccountId/PDA/" + b"\0" * 8 + raw + seed).digest())
+    v = version if isinstance(version, dict) else version_entry(version)
+    return b58encode(hashlib.sha256(prefix32(v["pda_prefix"]) + raw + seed).digest())
 
 
 def sha(*parts):
@@ -434,16 +552,57 @@ def lns_name(text):
     return t
 
 
+# What Settings → Network (advanced) may set over the shipped profile, each with its check. Anything else in the override
+# file is ignored. The shipped profile (lez04.json) is the app's; this is the person's.
+PROFILE_IDS = ("lns_registry", "deed_nft_program", "bridge_program", "native_program")
+
+
+def check_profile(c):
+    """Raises ProfileError if the profile can't be used: its LEZ version unknown, a pinned chain or zone id or a
+    program id of the wrong form. Returns the version's table entry."""
+    v = version_entry(c.get("lez_version"))
+    for key in ("chain_id", "zone_id"):
+        x = c.get(key)
+        if x is not None and not is_hex64(x):
+            raise ProfileError("The %s is 64 hexadecimal characters (0-9, a-f)." % key.replace("_", " "))
+    if c.get("zone_id") and not v.get("zone_rpc"):
+        raise ProfileError("LEZ %s has no zone id: leave it empty for this version." % v["tag"])
+    for key in PROFILE_IDS:
+        x = c.get(key)
+        if x is not None:
+            try:
+                account_id(x)
+            except ValueError:
+                raise ProfileError("The %s is a program's account ID (base58 of 32 bytes)." % key.replace("_", " "))
+    for key in ("rpc_url", "faucet_rpc_url"):
+        x = c.get(key)
+        if x is not None and not (isinstance(x, str) and url_ok(x)):
+            raise ProfileError("The %s starts with https:// and names a host." % key.replace("_", " ").replace("rpc url", "RPC URL"))
+    return v
+
+
 def config(data_dir, app_dir):
-    """The LEZ 0.4 network the wallet uses: app/lez04.json, with what the person set in Settings → Network over it
-    (<data>/wallet-net04-config.json). The reader, the signer and the LNS name lookups all read it from here."""
+    """The LEZ network profile the wallet uses: app/lez04.json, with what the person set in Settings → Network over it
+    (<data>/wallet-net04-config.json). The reader, the signer and the LNS name lookups all read it from here. A profile
+    without `lez_version` (an override saved before versions existed) is the table's default version."""
     c = Net04._load(os.path.join(app_dir, "lez04.json"), {})
     over = Net04._load(os.path.join(data_dir, "wallet-net04-config.json"), {})
     if isinstance(c, dict) and isinstance(over, dict):
-        c = dict(c, **over)
+        c = dict(c, **{k: v for k, v in over.items() if not k.startswith("_")})
     if not isinstance(c, dict):
         c = {}
+    if not c.get("lez_version"):
+        try:
+            c["lez_version"] = versions()["default"]
+        except ProfileError:
+            pass
     return c
+
+
+def profile(data_dir, app_dir):
+    """(config, version entry), or raises ProfileError with what to fix."""
+    c = config(data_dir, app_dir)
+    return c, check_profile(c)
 
 
 # ---- the reader --------------------------------------------------------------------------------------------------------
@@ -584,18 +743,17 @@ class Net04:
         try:
             if not url:
                 raise Unreachable("no endpoint set")
-            channel = rpc("getChannelId", [])
+            # the profile's chain (and zone, for a LEZ version with zones): read only while it is that one
+            ident = identity(rpc, c, check_profile(c))
+            channel = ident["channel"]
             height = rpc("getLastBlockId", [])
-            if not isinstance(channel, str) or len(channel) > 128 or type(height) is not int or height < 0:
+            if type(height) is not int or height < 0:
                 raise Unreachable("odd chain identity")
-            pinned = c.get("chain_id")             # a network entered by URL and chain id is read only while it is that chain
-            if isinstance(pinned, str) and pinned and pinned.lower() != channel.lower():
-                raise Unreachable("another chain")
-            reset = (old.get("channel") and old["channel"] != channel) or \
+            reset = (old.get("channel") and old["channel"] != channel) or (old.get("zone") and old["zone"] != ident["zone"]) or \
                     (old.get("channel") == channel and isinstance(old.get("height"), int) and height < old["height"])
             if reset:
                 new = {"reset_at": now}
-            new.update(channel=channel, height=height)
+            new.update(channel=channel, zone=ident["zone"], height=height)
             # the bridged tokens: on a new channel, after an hour, or if not read yet
             if reset or new.get("tokens") is None or now - self.tokens_at > TOKENS_EVERY or new.get("tokens_channel") != channel:
                 cfg_id = c.get("config_account") if isinstance(c.get("config_account"), str) else (config_address(bridge) if bridge else "")
@@ -643,9 +801,14 @@ class Net04:
             new["accounts"] = {k: v for k, v in accts.items() if k in ids}
             new["read_at"] = now
             new.pop("unreachable", None)
-        except Unreachable as e:
+            new.pop("mismatch", None)
+        except (Unreachable, ProfileError) as e:
             new["unreachable"] = str(e)[:80]
             new["tried_at"] = now
+            if isinstance(e, (Mismatch, ProfileError)):
+                new["mismatch"] = getattr(e, "text", None) or str(e)
+            else:
+                new.pop("mismatch", None)
         if new != old:
             self.state = new
             self._save(self.state_file, {k: v for k, v in new.items()})
@@ -677,7 +840,8 @@ class Net04:
         # a read that has run past its own deadline (an answer trickling in, or none) counts as "can't reach" now
         slow = self.reading and self.clock() - self.last_try > REFRESH_DEADLINE + 5
         out = {"network": NETWORK, "short": "LEZ 0.4", "private": PRIVATE_TEXT, "tokens_error": s.get("tokens_error"),
-               "reset": RESET_TEXT if s.get("reset_at") and self.clock() - s["reset_at"] < 86400 else None, "unreachable": UNREACHABLE_TEXT if s.get("unreachable") or slow else None,
+               "reset": RESET_TEXT if s.get("reset_at") and self.clock() - s["reset_at"] < 86400 else None, "unreachable": s.get("mismatch") or (UNREACHABLE_TEXT if s.get("unreachable") or slow else None),
+               "mismatch": bool(s.get("mismatch")), "lez_version": self.config().get("lez_version"),
                "height": s.get("height") if type(s.get("height")) is int else None,
                "read_at": s.get("read_at"), "accounts": []}
         # `earlier`: this phone's earlier LEZ accounts, set aside when a backup replaced the keys they were made from
@@ -744,10 +908,11 @@ class Net04:
             return self.state["channel"]
         c = self.config()
         url = c.get("rpc_url") if isinstance(c.get("rpc_url"), str) else ""
-        ch = self.rpc(url, "getChannelId", [])
-        if not isinstance(ch, str) or len(ch) > 128:
-            raise Unreachable("odd chain identity")
-        return ch
+        try:
+            v = check_profile(c)
+        except ProfileError as e:
+            raise Mismatch(str(e))
+        return identity(lambda m, p: self.rpc(url, m, p), c, v)["channel"]
 
     def nft_change(self, body, own_name, derive):
         """Add or remove an NFT program, or a name to look for. (200, {"said"}) or (4xx/503, {"error"})."""
@@ -761,8 +926,8 @@ class Net04:
                 return 400, {"error": "That is the native token, not an NFT program."}
             try:
                 ch = self.channel_now()             # programs are listed per network: by its channel
-            except Unreachable:
-                return 503, {"error": UNREACHABLE_TEXT}
+            except Unreachable as e:
+                return 503, {"error": e.text if isinstance(e, Mismatch) else UNREACHABLE_TEXT}
         with self.lock:
             d = self.nft_file_load()
             if ch is not None:
@@ -847,12 +1012,11 @@ class Net04:
         try:
             if not url:
                 raise Unreachable("no endpoint set")
-            channel = self.rpc(url, "getChannelId", [], end)
-            if not isinstance(channel, str) or len(channel) > 128:
-                raise Unreachable("odd chain identity")
-            pinned = c.get("chain_id")
-            if isinstance(pinned, str) and pinned and pinned.lower() != channel.lower():
-                raise Unreachable("another chain")
+            try:
+                v = check_profile(c)
+            except ProfileError as e:
+                raise Mismatch(str(e))
+            channel = identity(lambda m, p: self.rpc(url, m, p, end), c, v)["channel"]
             new["channel"] = channel
             defs = {}
             for p in self.nft_programs(channel):
@@ -884,7 +1048,7 @@ class Net04:
             new.pop("unreachable", None)
         except Unreachable as e:
             old = self.nft or {}
-            new = dict(old, unreachable=str(e)[:80], tried_at=now)
+            new = dict(old, unreachable=str(e)[:80], tried_at=now, mismatch=e.text if isinstance(e, Mismatch) else None)
         self.nft = new
         return new
 
@@ -917,7 +1081,7 @@ class Net04:
         listed = self.nft_programs(ch)
         read = {e["program"]: e for e in s.get("programs", [])} if s.get("channel") == ch else {}
         slow = self.nft_reading and self.clock() - self.nft_last_try > NFT_DEADLINE + 5
-        out = {"network": NETWORK, "read_at": s.get("read_at"), "unreachable": UNREACHABLE_TEXT if s.get("unreachable") or slow else None,
+        out = {"network": NETWORK, "read_at": s.get("read_at"), "unreachable": s.get("mismatch") or (UNREACHABLE_TEXT if s.get("unreachable") or slow else None),
                "note": None if s.get("read_at") or s.get("unreachable") else "Reading your NFTs… this updates in a moment.",
                "programs": [], "collections": [], "groups": [], "ready": [], "names": []}
         groups = {}
@@ -961,39 +1125,66 @@ class Net04:
             out["names"].append(row)
         return out
 
-    # -- the network: our LEZ 0.4, or one entered by RPC URL and chain id --
+    # -- the network profile: the shipped one (lez04.json), or one entered in Settings → Network --
     def network(self):
+        """The profile in use, for Settings → Network: where it reads, what it pins, its LEZ version, its program ids,
+        and the LEZ versions this app knows (to pick from)."""
         c = self.config()
         over = self._load(os.path.join(self.data_dir, "wallet-net04-config.json"), {})
         custom = isinstance(over, dict) and isinstance(over.get("rpc_url"), str) and isinstance(over.get("chain_id"), str)
-        return {"rpc_url": c.get("rpc_url") if isinstance(c.get("rpc_url"), str) else "", "custom": custom,
-                "chain_id": over.get("chain_id") if custom else None}
+        s = lambda k: c.get(k) if isinstance(c.get(k), str) else None
+        try:
+            known = [{"tag": t, "label": e.get("label", t), "zones": bool(e.get("zone_rpc")),
+                      "signer": bool((e.get("signer") or {}).get("sha256"))} for t, e in versions()["versions"].items()]
+        except ProfileError:
+            known = []
+        try:
+            check_profile(c)
+            problem = None
+        except ProfileError as e:
+            problem = str(e)
+        return {"rpc_url": s("rpc_url") or "", "custom": custom, "chain_id": over.get("chain_id") if custom else None,
+                "lez_version": s("lez_version"), "zone_id": s("zone_id"), "zone_read": self.state.get("zone"),
+                "programs": {k: s(k) for k in PROFILE_IDS}, "faucet_rpc_url": s("faucet_rpc_url"),
+                "network": s("network"), "versions": known, "problem": problem,
+                "presets": [x for x in c.get("presets", []) if isinstance(x, dict)][:8] if isinstance(c.get("presets"), list) else []}
 
-    def set_network(self, url, chain_id):
-        """Switch to the network at `url`, only if it reports `chain_id` (getChannelId): (200, {...}) or (4xx/503,
-        {"error"}). url None: back to our LEZ 0.4 (lez04.json). The saved state of the network left is dropped, so
-        nothing of it shows as a reset of the new one."""
+    def set_network(self, url, chain_id, extra=None):
+        """Switch to the profile at `url`, only if its RPC reports `chain_id` (getChannelId) and, for a LEZ version with
+        zones, the pinned `zone_id` if one is given (getZoneId): (200, {...}) or (4xx/503, {"error"}). `extra` sets the
+        rest of the profile (PROFILE_KEYS: the LEZ version, the zone id, program ids, the faucet's RPC URL); a key left
+        out keeps the shipped value. url None: back to the shipped profile (lez04.json). The saved state of the network
+        left is dropped, so nothing of it shows as a reset of the new one."""
         path = os.path.join(self.data_dir, "wallet-net04-config.json")
-        over = self._load(path, {})
-        if not isinstance(over, dict):
-            over = {}
         if url is None:
-            over.pop("rpc_url", None)
-            over.pop("chain_id", None)
+            over = {}
         else:
             if not isinstance(url, str) or not url_ok(url.strip()):
                 return 400, {"error": "The RPC URL starts with https:// and names a host."}
-            if not isinstance(chain_id, str) or len(chain_id.strip()) != 64 or any(ch not in "0123456789abcdefABCDEF" for ch in chain_id.strip()):
+            if not is_hex64((chain_id or "").strip() if isinstance(chain_id, str) else None):
                 return 400, {"error": "The chain id is 64 hexadecimal characters (0-9, a-f)."}
-            url, chain_id = url.strip(), chain_id.strip().lower()
+            over = {"rpc_url": url.strip(), "chain_id": chain_id.strip().lower()}
+            for k, x in (extra or {}).items():
+                if k not in PROFILE_KEYS or x is None or (isinstance(x, str) and not x.strip()):
+                    continue
+                if not isinstance(x, str):
+                    return 400, {"error": "Each network setting is text."}
+                over[k] = x.strip().lower() if k == "zone_id" else x.strip()
+            shipped = self._load(os.path.join(self.app_dir, "lez04.json"), {})
+            merged = dict(shipped if isinstance(shipped, dict) else {}, **over)
             try:
-                got = self.rpc(url, "getChannelId", [])
+                v = check_profile(merged)
+            except ProfileError as e:
+                return 400, {"error": str(e) + " Nothing was changed."}
+            try:
+                identity(lambda m, p: self.rpc(over["rpc_url"], m, p), merged, v)
+            except Mismatch as e:
+                return 409, {"error": ("That RPC reports another chain id" if e.text == MISMATCH_CHAIN_TEXT else "That RPC reports another zone id")
+                             + ", so the wallet didn't switch. Nothing was changed.",
+                             "reported": e.reported[:128] if isinstance(e.reported, str) else None}
             except Unreachable:
-                return 503, {"error": "That RPC URL isn't answering. Nothing was changed."}
-            if not isinstance(got, str) or got.lower() != chain_id:
-                return 409, {"error": "That RPC reports another chain id, so the wallet didn't switch. Nothing was changed.",
-                             "reported": got[:128] if isinstance(got, str) else None}
-            over.update(rpc_url=url, chain_id=chain_id)
+                return 503, {"error": "That RPC URL isn't answering%s. Nothing was changed." % (
+                    "" if not v.get("zone_rpc") else " as LEZ " + v["tag"] + " does (chain id and zone id)")}
         with self.lock:
             if over:
                 self._save(path, over)
@@ -1011,6 +1202,10 @@ class Net04:
         return 200, self.network()
 
 
+# The keys of a profile Settings → Network may set besides the RPC URL and chain id.
+PROFILE_KEYS = ("lez_version", "zone_id", "faucet_rpc_url") + PROFILE_IDS
+
+
 def url_ok(url):
     """An RPC URL the wallet may be pointed at: https with a host (plain http only to this machine, for tests), as the
     wallet's outside fetch allows."""
@@ -1023,3 +1218,11 @@ def url_ok(url):
 
 class Unreachable(Exception):
     pass
+
+
+class Mismatch(Unreachable):
+    """The RPC answers, but for another chain or zone than the profile pins: `text` says so plainly."""
+
+    def __init__(self, text, reported=None):
+        super().__init__(text)
+        self.text, self.reported = text, reported

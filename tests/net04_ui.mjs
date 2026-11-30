@@ -163,7 +163,7 @@ await netPage();
 check("no choice of network: only LEZ 0.4's", !(await js(`!!document.querySelector("#s-net .seg")`)));
 await waitFor("what LEZ 0.4 tells its endpoint (the stand-in's host here)",
   `/^The wallet asks 127\\.0\\.0\\.1:\\d+ about this phone's LEZ 0\\.4 account, the addresses you watch, their NFTs and the LNS names it looks up; it sees them and your IP address\\.$/.test(document.getElementById("nw-asks").innerText)`);
-check("the network in use is said", /^In use: our LEZ 0\.4 \(127\.0\.0\.1:\d+\)\.$/.test(await text("#n4-net-now")), await text("#n4-net-now"));
+check("the network in use is said", /^In use: our LEZ network \(127\.0\.0\.1:\d+, LEZ 0\.4\.0-rc3\)\.$/.test(await text("#n4-net-now")), await text("#n4-net-now"));
 check("the watch field is there", await shown("#n4-watch"));
 await toWallet();
 await js(`openSettings(); true`);

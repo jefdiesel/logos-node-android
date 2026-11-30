@@ -24,6 +24,9 @@ import kotlin.concurrent.thread
 class NodeService : Service() {
 
     companion object {
+        /** The signers' file names in the app's native library folder (lez-versions.json `signer.lib`). */
+        private val SIGNER_LIB = Regex("/libnames0[0-9]*\\.so$")
+
         /** The TCP guard counts strikes from the node's "Running chain" line, or after this long without it. */
         const val SERVICES_START_LIMIT_MS = 10 * 60_000L
         const val ACTION_START = "io.github.jefdiesel.logosnode.START"
@@ -104,12 +107,12 @@ class NodeService : Service() {
 
     private fun readOrNull(f: File): String? = try { if (f.isFile) f.readText() else null } catch (_: Exception) { null }
 
-    /** The `names` signer (libnames04.so, LEZ 0.4) runs while a change is made. */
+    /** A `names` signer (one per LEZ version: libnames04.so, libnames040.so, … per app/lez-versions.json) runs while a change is made. */
     private fun namesRunning(): Boolean =
         File("/proc").listFiles { f -> f.name.all(Char::isDigit) }.orEmpty().any { dir ->
             try {
                 val cmd = File(dir, "cmdline").readText().substringBefore('\u0000')
-                cmd.endsWith("/libnames04.so")
+                SIGNER_LIB.containsMatchIn(cmd)
             } catch (_: Exception) { false }
         }
 
