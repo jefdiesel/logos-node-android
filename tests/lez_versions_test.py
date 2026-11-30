@@ -249,6 +249,21 @@ check("not busy when idle", s.busy() is False)
 s.change.acquire()
 check("busy while a change runs (Settings can't switch networks then)", s.busy() is True)
 s.change.release()
+# the faucet: both its calls go to the profile's faucet URL
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "faucet_rpc_url": "https://faucet.example/"})
+urls = []
+s.fetch = lambda url, body, cap, total: (urls.append(url), (200, b'{"jsonrpc":"2.0","id":1,"result":{"amount":"5","available":true}}'))[1]
+check("faucet info asks the profile's faucet URL", s.faucet_info()["amount"] == "5" and urls == ["https://faucet.example/"], urls)
+# a backup's LEZ wallet goes back only into the same LEZ version's folder
+part = {"storage": "{}", "names": None, "accounts": ["1" * 32], "main": "1" * 32, "public_key": None}
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.1"}, ("libnames04.so", "libnames041.so"))
+out, msg = s.restore_part(dict(part))
+check("a backup part from before versions (rc3) isn't put into the v0.4.1 folder", out == "kept" and "LEZ 0.4.0-rc3" in msg
+      and not os.path.exists(os.path.join(s.home, "storage.json")), (out, msg))
+out, msg = s.restore_part(dict(part, lez_version="v0.4.1"))
+check("a v0.4.1 part goes into the v0.4.1 folder", out == "added" and os.path.isfile(os.path.join(s.home, "storage.json"))
+      and os.path.basename(s.home) == ".lez04-wallet-v0.4.1", (out, msg))
+check("its backup says which version it is", (s.backup_part() or {}).get("lez_version") == "v0.4.1")
 check("every version names its wallet suffix, the default one ''", all("wallet_suffix" in v for v in T["versions"].values())
       and T["versions"][T["default"]]["wallet_suffix"] == ""
       and len({v["wallet_suffix"] for v in T["versions"].values()}) == len(T["versions"]))

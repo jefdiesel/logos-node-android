@@ -357,7 +357,8 @@ def backup_part_ok(part):
     """Whether a backup's LEZ 0.4 part has the expected form: the wallet file and names.json as JSON objects of at most
     1 MB, account ids, the first of them, and a public key or none."""
     try:
-        return (isinstance(part, dict) and isinstance(part.get("storage"), str) and 0 < len(part["storage"]) <= Signer04.BACKUP_MAX
+        return (isinstance(part, dict) and (part.get("lez_version") is None or isinstance(part["lez_version"], str) and len(part["lez_version"]) <= 24)
+                and isinstance(part.get("storage"), str) and 0 < len(part["storage"]) <= Signer04.BACKUP_MAX
                 and isinstance(json.loads(part["storage"]), dict)
                 and (part.get("names") is None or (isinstance(part["names"], str) and len(part["names"]) <= Signer04.BACKUP_MAX
                                                    and isinstance(json.loads(part["names"]), dict)))
@@ -685,9 +686,9 @@ class Signer04:
         self.job = dict(shown, kind=kind, state="failed", progress="", unsure=True, restarted=True, started=float(u["at"]),
                         finished=float(u["at"]), said="", error=UNSURE_RESTARTED + UNSURE[unsure_kind(kind)])
 
-    def rpc(self, method, params, total=15):
-        """One read of the 0.4 network (paced), its result, or raises."""
-        url = self.config().get("rpc_url")
+    def rpc(self, method, params, total=15, url=None):
+        """One read of the 0.4 network (paced; `url`: another endpoint of the profile, the faucet's), its result, or raises."""
+        url = url or self.config().get("rpc_url")
         self.pacer.wait()
         code, data = self.fetch(url, {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, 1048576, total)
         reply = json.loads(data)
@@ -1033,7 +1034,8 @@ class Signer04:
             if os.path.isfile(names_file):
                 with open(names_file, "rb") as f:
                     names = f.read().decode("utf-8")
-            part = {"storage": storage, "names": names, "accounts": st["accounts"], "main": st["main"],
+            # which LEZ version's wallet this is (its key files' format is that version's): restored only into the same one
+            part = {"lez_version": self.version()["tag"], "storage": storage, "names": names, "accounts": st["accounts"], "main": st["main"],
                     "public_key": st["public_key"], "name": st["name"], "derived": st["derived"], "derived_from": st["derived_from"]}
             return part if backup_part_ok(part) else None
         except Exception:
@@ -1047,6 +1049,15 @@ class Signer04:
         "kept" (other LEZ 0.4 accounts are here: nothing changed), "busy", or "unchecked" (the part is damaged)."""
         if not backup_part_ok(part):
             return "unchecked", "The LEZ 0.4 wallet in this backup couldn't be read, so it wasn't restored."
+        import lez04
+        try:
+            here = self.version()
+            theirs = lez04.version_entry(part.get("lez_version"))       # (a part from before versions: the default one)
+        except Exception:
+            return "kept", "The LEZ wallet in this backup is for a LEZ version this app doesn't know, so it wasn't restored."
+        if theirs["tag"] != here["tag"]:
+            return "kept", ("The LEZ wallet in this backup is for %s, and the network in use is %s, so it wasn't restored. "
+                            "Switch Settings → Network to %s, then restore again." % (theirs["label"], here["label"], theirs["label"]))
         if not held and not self.change.acquire(blocking=False):
             return "busy", "The LEZ 0.4 wallet wasn't restored: a change to it is running. Restore again when it has finished."
         try:
@@ -1509,7 +1520,8 @@ class Signer04:
         if self.clock() - c["at"] < 60 and c["value"] is not None:
             return c["value"]
         try:
-            r = self.rpc("bridge_faucetInfo", [], total=10)
+            c = self.config()
+            r = self.rpc("bridge_faucetInfo", [], total=10, url=c.get("faucet_rpc_url") or c.get("rpc_url"))   # as faucet()
             v = {"amount": str(r.get("amount")) if isinstance(r, dict) and str(r.get("amount", "")).isdigit() else None,
                  "available": bool(r.get("available")) if isinstance(r, dict) else False}
         except Exception:
