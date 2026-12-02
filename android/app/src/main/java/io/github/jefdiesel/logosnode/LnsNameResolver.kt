@@ -96,23 +96,29 @@ class LnsNameResolver(
         } catch (e: Exception) {
             return Resolution.RpcError("Could not derive name address: ${e.message ?: "error"}")
         }
-        val recAddr = try {
-            LnsCrypto.recordAddress(registry, d.id)
+        // LNS v7/v8 (the official testnet's registry): the record and page live at the name's tiered slot. A registry
+        // from before tiers keeps them at the bare id (and its version-7 records carry a deed): read there if the slot is empty.
+        val slotId = LnsCrypto.tieredId(d.id, LnsCrypto.priceTierForLen(name.length))
+        val (recAddr, legacyAddr) = try {
+            LnsCrypto.recordAddress(registry, slotId) to LnsCrypto.recordAddress(registry, d.id)
         } catch (e: Exception) {
             return Resolution.RpcError("Invalid registry configuration.")
         }
 
+        var legacy = false
         val rawRecord = try {
-            fetcher.fetchAccountState(recAddr, registry)
+            fetcher.fetchAccountState(recAddr, registry)?.takeIf { it.isNotEmpty() }
+                ?: fetcher.fetchAccountState(legacyAddr, registry).also { legacy = true }
         } catch (e: IOException) {
             return Resolution.RpcError(e.message ?: "Can't reach the LEZ RPC ($rpcHost).")
         }
         if (rawRecord == null || rawRecord.isEmpty()) {
             return Resolution.NotFound(name)
         }
+        val pageId = if (legacy) d.id else slotId
 
         val rec = try {
-            decodeNameRecord(rawRecord)
+            decodeNameRecord(rawRecord, legacy)
         } catch (_: IllegalArgumentException) {
             return Resolution.NotFound(name)
         }
@@ -138,7 +144,7 @@ class LnsNameResolver(
         }
 
         val fetchPage: () -> OnChainPage? = {
-            val pageAddr = LnsCrypto.pageAddress(registry, d.id)
+            val pageAddr = LnsCrypto.pageAddress(registry, pageId)
             val rawPage = fetcher.fetchAccountState(pageAddr, registry)
             if (rawPage == null || rawPage.isEmpty()) {
                 null
@@ -228,8 +234,13 @@ class LnsNameResolver(
             return nowMs.coerceAtLeast(0L).toULong() >= deadlineU
         }
 
-        /** Decodes a Borsh LNS NameRecord (versions 3..7, matching app/lez04.py and app/names/names.js). */
-        fun decodeNameRecord(bytes: ByteArray): RawNameRecord {
+        /**
+         * Decodes a Borsh LNS NameRecord, versions 3..8. [legacy]: read at the bare id (a registry from before tiers), where
+         * version 7 carries a deed (app/lez04.py decode_record); otherwise the names project's layout (app/names/names.js
+         * decodeNameRecord): v7 adds the price tier, generation and subname sale, v8 the NFT token id, shielded flag,
+         * listing, listing nonce and site listing.
+         */
+        fun decodeNameRecord(bytes: ByteArray, legacy: Boolean = true): RawNameRecord {
             val r = BorshReader(bytes)
             val version = r.u8()
             if (version < 3) throw IllegalArgumentException("Record version $version is unsupported.")
@@ -240,7 +251,18 @@ class LnsNameResolver(
                 val claimed = r.u8()
                 if (claimed > 1) throw IllegalArgumentException("Invalid claimed flag.")
             }
-            if (version >= 7) {
+            if (version >= 7 && !legacy) {
+                r.u8()                               // price tier
+                r.take(32)                           // generation
+                r.option { r.take(16); r.take(32) }  // subname sale: price (u128), payout
+                if (version >= 8) {
+                    r.take(32)                       // NFT token id
+                    if (r.u8() > 1) throw IllegalArgumentException("Invalid shielded flag.")
+                    r.option { r.take(16); r.take(32); r.option { r.u64() }; r.u64(); r.u8() }   // listing
+                    r.u64()                          // listing nonce
+                    r.option { r.take(2) }           // site listed (u16)
+                }
+            } else if (version >= 7) {
                 when (r.u8()) {
                     0 -> Unit
                     1 -> {

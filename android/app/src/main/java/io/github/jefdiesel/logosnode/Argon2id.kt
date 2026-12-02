@@ -573,6 +573,15 @@ object LnsCrypto {
         return base58Encode(sha256(PDA_PREFIX, programBytes, seed))
     }
 
+    /** LNS v7/v8: a top-level name's slot id, bound to its price tier (names.js tieredId). */
+    fun tieredId(baseId: ByteArray, priceTier: Int): ByteArray {
+        require(baseId.size == 32) { "Name ID must be 32 bytes" }
+        return sha256("logos-names/v7/tier/".toByteArray(StandardCharsets.UTF_8), byteArrayOf((priceTier and 0xff).toByte()), baseId)
+    }
+
+    /** Length-based price tier of a top-level name: 0 (up to 5), 1 (6-7), 2 (8 and more), as names.js priceTierForLen. */
+    fun priceTierForLen(len: Int): Int = if (len <= 5) 0 else if (len <= 7) 1 else 2
+
     fun recordAddress(registry: String, nameId: ByteArray): String {
         require(nameId.size == 32) { "Name ID must be 32 bytes" }
         return pda(registry, sha256(NAME_SEED_DOMAIN, nameId))

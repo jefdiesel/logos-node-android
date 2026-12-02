@@ -16,8 +16,10 @@
   stays where it was.
 - An override in Settings → Network for another RPC no longer inherits the shipped chain's chain id and zone pins;
   wallets and backups from before LEZ versions existed are the first version's (rc3), not the new default's.
-- Known limits: the NFTs tab's LNS name card and the LNS Browser still read the rc3 (v7) record layout, so on the
-  official network a name's card and the Browser say a v8 name isn't registered. Next: port both to v8.
+- **The LNS Browser reads LNS v8**: a name's record and page at its tiered slot, the v8 record layout (falling back to
+  the bare id for registries from before tiers). `lns://helloworld` and `lns://web` open from the official testnet.
+- Known limit: the NFTs tab's LNS name card still reads the rc3 (v7 deed) record layout, so on the official network a
+  name's card says it isn't registered. Next: port it to v8.
 
 ## Android 0.5.38 (versionCode 49), web app 0.9.38
 
