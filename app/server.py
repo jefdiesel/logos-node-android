@@ -996,9 +996,17 @@ def xfer_age(s):
 
 
 def xfer_hash(mantle_tx):
-    """The node's hash of an unsigned transfer: blake2b-256 of "MANTLE_TXHASH_V1" and xfer_encode (only transfer ops).
-    Checked against the node's own test vectors and against hashes the real node gave (tests/xfer_test.py)."""
-    return hashlib.blake2b(b"MANTLE_TXHASH_V1" + xfer_encode(mantle_tx), digest_size=32).hexdigest()
+    """The node's hash of an unsigned transfer: blake2b-256 of "MANTLE_TXHASH_V1", the transaction's fork digest when
+    it carries one (node 0.4.0 on, the eras after the legacy one: its 32 bytes, as the JSON's `fork_digest` hex), and
+    xfer_encode (only transfer ops). Checked against the node's own test vectors and against hashes the real node gave
+    (tests/xfer_test.py)."""
+    fd = mantle_tx.get("fork_digest")
+    digest = b""
+    if fd is not None:
+        if not (isinstance(fd, str) and HEX64_RE.fullmatch(fd.lower())):
+            raise ValueError("bad fork digest")
+        digest = bytes.fromhex(fd)
+    return hashlib.blake2b(b"MANTLE_TXHASH_V1" + digest + xfer_encode(mantle_tx), digest_size=32).hexdigest()
 
 
 def xfer_encode(mantle_tx):

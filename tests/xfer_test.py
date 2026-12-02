@@ -14,7 +14,7 @@ blocks and the node now and then kept from the network, checking after every ste
 (b) nothing reads "confirmed" unless 2 blocks deep, (c) nothing reads "not in a block" or "nothing was sent", (d)
 every hold ends within the depth plus the exit time (counted while the node sees the network).
 """
-import json, os, random, shutil, sys, tempfile, time as _time, types
+import hashlib, json, os, random, shutil, sys, tempfile, time as _time, types
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -141,6 +141,16 @@ real = op(["f08aaa6388c8aa77e71fbc3a2a2b3edea5684e3b80bd7e778b8755bc893c0b0f"],
           [(1000, "cce9796339efd968df9cd463bc2248e4b29c86409496e8b2599da8c4c1074d22"),
            (98166, "e3635f207984ae779cf76b5f20714b514373f61ff96260879fe0a6d71f2dce07")])
 check("hash: the one the real node gave (CI run 43494895877)", server.xfer_hash(real) == "825ba155ca022c81ba4b79b145d2b7fb51d90933569916dc9eccd9398d57edae")
+# node 0.4.0 (eras): a transaction carries the fork digest of the chain's era, hashed between the domain and the ops
+forked = dict(real, fork_digest="22" * 32)
+check("hash: with a fork digest (node 0.4.0), it is hashed before the ops",
+      server.xfer_hash(forked) == hashlib.blake2b(b"MANTLE_TXHASH_V1" + bytes([0x22] * 32) + server.xfer_encode(real), digest_size=32).hexdigest()
+      and server.xfer_hash(forked) != server.xfer_hash(real))
+try:
+    server.xfer_hash(dict(real, fork_digest="zz"))
+    check("a malformed fork digest is refused", False)
+except ValueError:
+    check("a malformed fork digest is refused", True)
 
 # ---- part 2: fixed cases ----------------------------------------------------------------------------------------------
 world()

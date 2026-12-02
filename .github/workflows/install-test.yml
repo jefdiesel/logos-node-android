@@ -224,7 +224,7 @@ jobs:
         run: NODE_API=http://127.0.0.1:8080 APP_PIN=135790 python3 tests/local_api_probe.py
       - name: Logs, if something failed
         if: failure()
-        run: tail -40 chain/node.log; cat chain/app.log
+        run: grep -iE "mempool|transaction|invalid|reject|fork" chain/node.log | grep -v NoPeersSubscribed | tail -40; tail -40 chain/node.log; cat chain/app.log
   node-socket:
     # The real node with patch 0002 (the app's "api" variant, built for Linux arm64 from the same commit in the
     # native-build run pinned in android/node.properties): its API on a Unix socket and on no TCP port, a bad socket
