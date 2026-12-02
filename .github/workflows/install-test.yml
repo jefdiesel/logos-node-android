@@ -3,7 +3,7 @@ name: install-test
 # These are not Android phones: they test the scripts and the app (same CPU type, same node binary).
 on:
   push:
-    paths: [install.sh, install-termux.sh, 'app/**', 'tests/**', .github/workflows/install-test.yml]
+    paths: [install.sh, install-termux.sh, 'app/**', 'tests/**', android/node.properties, .github/workflows/install-test.yml]   # (node-socket runs the pinned node)
   workflow_dispatch:
 permissions:
   contents: read
