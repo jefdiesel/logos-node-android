@@ -1,5 +1,20 @@
 # Changes
 
+## Android 0.5.41 (versionCode 52), web app 0.9.41
+
+- **Get LEZ from your Logos node** (Jef: "from logos to lez bridge"): a card under LEZ moves Logos coins from this
+  phone's node wallet into this wallet's LEZ v0.4.1 account, made exactly as `names bridge <amount> --to <account>
+  --from-key <key> --node <url>` makes it (`app/bridge04.py`): whole notes of the key (the least that covers the
+  amount; at most 30 per deposit, so ~46M at a time with ~1.6M notes), `POST /channel/deposit` on the phone's own
+  node to the channel the profile's RPC reports (zone checked), the account named by its initial key (checked to give
+  the account before anything is sent), fee cap 100,000 from the key's other coins.
+- Amount and key, then "Show the plan" (notes, what moves, the fee cap, the account; nothing sent), then Deposit.
+  Every press says at once what it is doing. Deposits stay listed until LEZ shows them (the deposit's receipt
+  account, or the balance rising by what was deposited): "On its way", then "Arrived". A deposit whose answer was lost
+  says it may still arrive, and the key's notes stay spoken for, so it is never sent twice.
+- The deposit rules are per LEZ version in `lez-versions.json` (`bridge_deposit`; none on rc3). The ETH bridge stays
+  hidden.
+
 ## Android 0.5.40 (versionCode 51), web app 0.9.40
 
 - **Logos blockchain node 0.4.0** (the Eras hard fork activates at epoch 17, 2026-12-07 15:10 UTC; 0.3.x nodes stop
