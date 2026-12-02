@@ -8,7 +8,7 @@
 // Three apps on a fake messaging network: the browser shows alice's; bob and carol write from Node with the
 // page's own chat model. Checks what the screen shows; with SHOTS, saves a PNG of each state.
 import { spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { noGreenOrBlue } from "./hue_check.mjs";
 import { join } from "node:path";
@@ -1042,7 +1042,14 @@ await shot("messages-home");
 const signerDir = mkdtempSync(join(tmpdir(), "signer-"));
 process.on("exit", () => { try { rmSync(signerDir, { recursive: true, force: true }); } catch {} });
 copyFileSync(join(here, "fake_names04_bin.py"), join(signerDir, "libnames04.so")); chmodSync(join(signerDir, "libnames04.so"), 0o755);
-const E = await app(w, 8115 + PS, w.NODES[4], { APP_EMBEDDED: "android", NAMES04_BIN: join(signerDir, "libnames04.so") });
+// on the rc3 bridge test network (a test-only profile, as tests/fixture_app.py makes): the stand-in signer is rc3's
+const rc3App = join(signerDir, "app");
+cpSync(join(here, "..", "app"), rc3App, { recursive: true, filter: (f) => !f.includes("__pycache__") });
+const rc3Profile = JSON.parse(readFileSync(join(here, "fixtures", "profiles", "rc3-bridge.json")));
+writeFileSync(join(rc3App, "lez04.json"), JSON.stringify(rc3Profile));
+const rc3Table = JSON.parse(readFileSync(join(rc3App, "lez-versions.json")));
+writeFileSync(join(rc3App, "lez-versions.json"), JSON.stringify({ ...rc3Table, default: rc3Profile.lez_version }));
+const E = await app(w, 8115 + PS, w.NODES[4], { APP_EMBEDDED: "android", NAMES04_BIN: join(signerDir, "libnames04.so") }, null, join(rc3App, "server.py"));
 const ERIN04 = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
 mkdirSync(join(E.data, ".lez04-wallet"), { recursive: true, mode: 0o700 });
 writeFileSync(join(E.data, ".lez04-wallet", "storage.json"), "{}");
