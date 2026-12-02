@@ -388,8 +388,8 @@ def sync_behind():
     """The testnet node in CI, which starts from nothing: the status must say it is behind, with a
     sensible idea of where the chain is, and never that it is up to date."""
     seen = None
-    for _ in range(30):
-        code, st = call("/api/status")
+    for _ in range(120):          # (node 0.4.0 logs its first peer tip, where the app learns the chain's height, later
+        code, st = call("/api/status")       # than 0.3.4 did: up to 4 minutes into its start)
         sy, node = st.get("sync") or {}, st.get("node") or {}
         check("a node far behind is never called up to date", sy.get("stage") != "uptodate", (node, sy))
         if sy.get("stage") == "behind" and sy.get("chain_height"):
