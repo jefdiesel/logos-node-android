@@ -20,7 +20,17 @@ class LnsProfileTest {
         assertEquals(json.getString("rpc_url"), c.rpcUrl)
         assertEquals(json.getString("lns_registry"), c.lnsRegistry)
         assertNull("a JSON null chain_id is not the text \"null\"", c.chainId)
+        assertEquals(json.getString("zone_id"), c.zoneId)
+    }
+
+    @Test
+    fun anOverrideForAnotherRpcDropsTheShippedPins() {
+        val data = Files.createTempDirectory("data").toFile()
+        File(data, "wallet-net04-config.json").writeText("""{"rpc_url":"https://lez.example/"}""")
+        val c = LnsNameResolver.loadConfig(null, data, shipped.readText())
+        assertEquals("https://lez.example/", c.rpcUrl)
         assertNull(c.zoneId)
+        assertNull(c.chainId)
     }
 
     @Test

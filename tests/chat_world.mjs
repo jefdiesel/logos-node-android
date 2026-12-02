@@ -62,9 +62,13 @@ export async function world(base, nodes) {
     async register(name, texts) {
       const d = await N.deriveName(name);
       const body = await N.seal(d.key, N.encodeProfile({ name, texts }), "record");
-      const rec = new Uint8Array(47 + body.length), v = new DataView(rec.buffer);   // a LEZ 0.4 record: version 7, no claim, no deed
-      rec[0] = 7; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(Date.UTC(2100, 0, 1)), true); v.setUint32(41, body.length, true); rec.set(body, 45);
-      shards.set(await N.recordAddress(PROGRAM, d.id), Array.from(rec));
+      // an LNS v8 record (the official testnet's registry) at the name's tiered slot: version 8, not claimed, its price tier,
+      // generation 0, no subname sale, NFT token id 0, not shielded, no listing, listing nonce 0, no site listing
+      const tier = N.priceTierForLen(name.length);
+      const rec = new Uint8Array(45 + body.length + 78), v = new DataView(rec.buffer);
+      rec[0] = 8; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(Date.UTC(2100, 0, 1)), true); v.setUint32(41, body.length, true); rec.set(body, 45);
+      rec[45 + body.length + 1] = tier;
+      shards.set(await N.recordAddress(PROGRAM, await N.tieredId(d.id, tier)), Array.from(rec));
     },
     resolve: (name) => N.resolveName(`http://127.0.0.1:${SEQ}`, PROGRAM, name),
     control: async (what, body = {}) => (await fetch(`http://127.0.0.1:${CTL}/${what}`, { method: "POST", body: JSON.stringify(body) })).text(),

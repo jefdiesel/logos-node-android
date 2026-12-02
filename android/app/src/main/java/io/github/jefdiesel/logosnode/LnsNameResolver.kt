@@ -198,6 +198,8 @@ class LnsNameResolver(
                 if (text == null) return
                 try {
                     val obj = JSONObject(text)
+                    // another RPC than the one so far: that chain's pins say nothing about it (as lez04.config)
+                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null } }
                     obj.text("rpc_url")?.let { rpcUrl = it }
                     obj.text("lns_registry")?.let { registry = it }
                     obj.text("chain_id")?.let { chainId = it }
