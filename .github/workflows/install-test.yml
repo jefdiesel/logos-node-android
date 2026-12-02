@@ -277,9 +277,10 @@ jobs:
         working-directory: chain
         run: |
           mkdir -m 700 api
+          # (node 0.4.0 answers only a Host that is an IP, localhost or listed in allowed_hosts: the app sends localhost)
           LOGOS_API_UNIX_SOCKET="$PWD/api/api.sock" nohup ./logos-blockchain-node --deployment standalone-deployment-config.yaml standalone-node-config.yaml > node.log 2>&1 &
-          for i in $(seq 1 120); do [ -S api/api.sock ] && curl -fsS --unix-socket api/api.sock http://node/cryptarchia/info >/dev/null 2>&1 && break; sleep 1; done
-          curl -fsS --unix-socket api/api.sock http://node/cryptarchia/info; echo
+          for i in $(seq 1 120); do [ -S api/api.sock ] && curl -fsS --unix-socket api/api.sock http://localhost/cryptarchia/info >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS --unix-socket api/api.sock http://localhost/cryptarchia/info; echo
           [ "$(stat -c %a api/api.sock)" = 600 ] || { echo "::error::the socket isn't 0600"; exit 1; }
           if ss -ltn | grep -q "127.0.0.1:8080 "; then echo "::error::the API is also on TCP"; exit 1; fi
           grep -h "listens on this Unix socket only" node.log logs/* 2>/dev/null | tail -1 || true
