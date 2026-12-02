@@ -196,8 +196,8 @@ jobs:
           V=0.4.0
           mkdir chain && cd chain
           curl -fsSL "https://github.com/logos-blockchain/logos-blockchain/releases/download/$V/logos-blockchain-node-linux-aarch64-$V.tar.gz" | tar xz
-          for f in standalone-node-config.yaml standalone-deployment-config.yaml; do
-            curl -fsSL -o $f "https://raw.githubusercontent.com/logos-blockchain/logos-blockchain/$V/nodes/node/$f"
+          for f in standalone-node-config.yaml standalone-deployment-config.yaml era/schedule/0.yaml; do   # (0.4.0: the deployment includes its era schedule)
+            mkdir -p "$(dirname "$f")"; curl -fsSL -o $f "https://raw.githubusercontent.com/logos-blockchain/logos-blockchain/$V/nodes/node/$f"
           done
           # cors_origins in the shape the Android app writes (NodeFiles.writeConfig), for this job's app origin
           grep -q '^    cors_origins: \[ \]$' standalone-node-config.yaml
@@ -245,8 +245,8 @@ jobs:
           cat nd/SOURCE.txt nd/PATCHES.txt
           grep -q " commit $COMMIT, variant api," nd/SOURCE.txt
           mkdir chain && cp nd/logos-blockchain-node chain/ && chmod +x chain/logos-blockchain-node
-          for f in standalone-node-config.yaml standalone-deployment-config.yaml; do
-            curl -fsSL -o chain/$f "https://raw.githubusercontent.com/logos-blockchain/logos-blockchain/$V/nodes/node/$f"
+          for f in standalone-node-config.yaml standalone-deployment-config.yaml era/schedule/0.yaml; do   # (0.4.0: the deployment includes its era schedule)
+            mkdir -p "chain/$(dirname "$f")"; curl -fsSL -o chain/$f "https://raw.githubusercontent.com/logos-blockchain/logos-blockchain/$V/nodes/node/$f"
           done
           grep -q "listen_address: 127.0.0.1:8080" chain/standalone-node-config.yaml
       - name: A bad socket setting stops the node; it never opens its API on TCP
