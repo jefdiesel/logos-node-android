@@ -1,5 +1,24 @@
 # Changes
 
+## Android 0.5.39 (versionCode 50), web app 0.9.39
+
+- **The official Logos LEZ v0.4.1 testnet is the one network the app ships with** (Jef): `https://testnet.lez.logos.co/`,
+  its zone pinned (`52a0e231…1bcb`), the LNS v8 registry (`7UDc3BkL…TB3U`) and its NFT program (`7vU4ESwY…3po`).
+  Our rc3 bridge test network is no longer offered (it stays reachable by entering its RPC in Settings → Network);
+  the tests keep its coverage on a test-only profile (`tests/fixtures/profiles/rc3-bridge.json`, `tests/fixture_app.py`).
+- **No bridge on this network, so no bridged-token list and no message about one.** A profile without
+  `bridge_program` reads balances only.
+- **LNS v8 names:** the vendored resolver (`app/names/names.js`, logos-names c16c1ef) reads tiered slot ids and one-level
+  subnames (`alice.eth` is now a name, not an error) for Messages and sending to a name.
+- **The LEZ v0.4.1 signer is pinned** (signer-build run 46513814336, `libnames041.so`): restore, send, send to a key and
+  pay on v0.4.1, signed with the zone. Its NFT and name jobs (NFT send, the name NFT claim, Your name) say plainly
+  that they can't be done on LEZ 0.4.1. A v0.4.1 wallet has its own folder (`.lez04-wallet-v0.4.1`); the rc3 wallet
+  stays where it was.
+- An override in Settings → Network for another RPC no longer inherits the shipped chain's chain id and zone pins;
+  wallets and backups from before LEZ versions existed are the first version's (rc3), not the new default's.
+- Known limits: the NFTs tab's LNS name card and the LNS Browser still read the rc3 (v7) record layout, so on the
+  official network a name's card and the Browser say a v8 name isn't registered. Next: port both to v8.
+
 ## Android 0.5.38 (versionCode 49), web app 0.9.38
 
 - **The last balance shows at once after an update or a restart** (Jef): each row's last-read balance is kept with its

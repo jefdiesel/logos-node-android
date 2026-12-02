@@ -92,6 +92,15 @@ def version_entry(tag=None):
     return dict(v, tag=tag)
 
 
+def first_version():
+    """The LEZ version the app first shipped with (its `wallet_suffix` is ""): the version of the signer file given before
+    versions existed, of wallets and backups made then. Raises ProfileError."""
+    for tag, v in versions()["versions"].items():
+        if v.get("wallet_suffix") == "":
+            return tag
+    raise ProfileError("This app's list of LEZ versions (lez-versions.json) is missing or damaged.")
+
+
 def prefix32(text):
     """A LEE domain prefix as the crates write it: the ASCII text, zero-padded to 32 bytes."""
     raw = text.encode("ascii")
@@ -588,6 +597,8 @@ def config(data_dir, app_dir):
     c = Net04._load(os.path.join(app_dir, "lez04.json"), {})
     over = Net04._load(os.path.join(data_dir, "wallet-net04-config.json"), {})
     if isinstance(c, dict) and isinstance(over, dict):
+        if over.get("rpc_url") and over.get("rpc_url") != c.get("rpc_url"):
+            c = dict(c, chain_id=None, zone_id=None)      # the shipped chain's pins say nothing about another RPC's chain
         c = dict(c, **{k: v for k, v in over.items() if not k.startswith("_")})
     if not isinstance(c, dict):
         c = {}
@@ -758,7 +769,9 @@ class Net04:
             if reset or new.get("tokens") is None or now - self.tokens_at > TOKENS_EVERY or new.get("tokens_channel") != channel:
                 cfg_id = c.get("config_account") if isinstance(c.get("config_account"), str) else (config_address(bridge) if bridge else "")
                 cfg = rpc("getAccount", [cfg_id]) if cfg_id else None
-                if cfg is None:                   # no Config to read: say the list can't be read, never show none
+                if not cfg_id:                    # a network without a bridge (the profile names none): no bridged
+                    new.update(tokens=[], token_program=None, tokens_error=None, tokens_channel=channel)   # tokens, nothing to say
+                elif cfg is None:                 # no Config to read: say the list can't be read, never show none
                     if old.get("tokens") and old.get("tokens_channel") == channel:
                         new = {"reset_at": now, "channel": channel, "height": height}    # the Config is gone: a reset
                     new.update(tokens=[], token_program=None, tokens_error=TOKENS_ERROR_TEXT, tokens_channel=channel)

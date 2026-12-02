@@ -444,7 +444,7 @@ class Signer04:
 
     def signer_path(self, v):
         """Where the signer of version `v` is: beside the one given at start, by the table's `signer.lib`. The given file
-        itself is the default version's (it was the only signer before versions); None if `v` has no signer."""
+        itself is the first version's (it was the only signer before versions: lez04.first_version); None if `v` has no signer."""
         import lez04
         lib = (v.get("signer") or {}).get("lib")
         h = self.bin_hint
@@ -452,7 +452,7 @@ class Signer04:
             return None
         if os.path.isdir(h):
             return os.path.join(h, lib)
-        if os.path.basename(h) == lib or v["tag"] == lez04.versions()["default"]:
+        if os.path.basename(h) == lib or v["tag"] == lez04.first_version():
             return h
         return os.path.join(os.path.dirname(h), lib)
 
@@ -1052,7 +1052,7 @@ class Signer04:
         import lez04
         try:
             here = self.version()
-            theirs = lez04.version_entry(part.get("lez_version"))       # (a part from before versions: the default one)
+            theirs = lez04.version_entry(part.get("lez_version") or lez04.first_version())   # (a part from before versions: the first one)
         except Exception:
             return "kept", "The LEZ wallet in this backup is for a LEZ version this app doesn't know, so it wasn't restored."
         if theirs["tag"] != here["tag"]:

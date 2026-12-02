@@ -1,6 +1,6 @@
 {
   "about": "The one table of LEZ versions this app knows. A network profile (lez04.json, or Settings > Network) names one of these by 'lez_version'; everything that differs between LEZ versions is read from here: which RPC gives the chain's identity, how account ids and signed messages are made (each checked against golden vectors from the real crates, tests/vectors/, made by tools/lez-vectors/gen.sh), and which signer binary (`names`, built for Android) signs, with what it can do. To support a new LEZ version: add an entry, run gen.sh for it, build its signer (signer-build workflow), pin run + sha256 here. Nothing else in the app names a LEZ version. The default stays the version of the chain the app's shipped profile (lez04.json) points at.",
-  "default": "v0.4.0-rc3",
+  "default": "v0.4.1",
   "versions": {
     "v0.4.0-rc3": {
       "label": "LEZ 0.4.0-rc3",
@@ -112,9 +112,9 @@
         "names_source_lez_tag": "v0.4.0",
         "names_patches": null,
         "artifact": "names041-cli-android-arm64",
-        "run": null,
-        "sha256": null,
-        "expires": null,
+        "run": 46513814336,
+        "sha256": "ff9eddb25aaa9d3f9ba37f5c70b2f9daabf10de40d7721fd82dbb226afe2e86c",
+        "expires": "2027-02-28",
         "deed_nft_program": null,
         "jobs": [
           "restore",

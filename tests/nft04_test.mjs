@@ -84,7 +84,9 @@ check("names.js: alice's record under 6Yxj… is 7zjvesfs… (as lez04.record_ad
   (await N.recordAddress("6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA", ALICE)) === "7zjvesfsRuXjx5b1a7bYjQvtFvGxNtH66cLgAPZ6m3MW");
 check("names.js: the owner tag of alice for the phone's account is lez04.owner_tag's",
   (await N.ownerTag(ALICE, "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin")) === "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2");
-const rec = N.decodeNameRecord(Uint8Array.from(Buffer.from("07" + "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2" + "15cd5b0700000000" + "06000000" + Buffer.from("sealed").toString("hex") + "00" + "00", "hex")));
-check("names.js reads a record's version, owner tag, expiry and sealed bytes where lez04.decode_record does", rec.version === 7 && rec.ownerTag === "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2" && String(rec.expires) === "123456789" && Buffer.from(rec.sealed).toString() === "sealed", rec);
+// a version-6 record: the layout both read the same (from 7 on the names project's records (v8 on the official testnet)
+// and our rc3 registry's deed records went separate ways; names.js reads the former, lez04.decode_record the latter)
+const rec = N.decodeNameRecord(Uint8Array.from(Buffer.from("06" + "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2" + "15cd5b0700000000" + "06000000" + Buffer.from("sealed").toString("hex") + "00", "hex")));
+check("names.js reads a record's version, owner tag, expiry and sealed bytes where lez04.decode_record does", rec.version === 6 && rec.ownerTag === "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2" && String(rec.expires) === "123456789" && Buffer.from(rec.sealed).toString() === "sealed", rec);
 console.log(fails ? fails + " FAILED" : "all checks passed");
 process.exit(fails ? 1 : 0);

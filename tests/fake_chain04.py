@@ -7,10 +7,12 @@ stand-in tool (fake_names04_bin.py) sends {"fake": <change>} in sendTransaction;
 import hashlib, json, os, sys, threading
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "app"))
+sys.path.insert(0, HERE)
+import fixture_app  # noqa: E402  (the rc3 bridge test network: a test-only profile)
+APP = fixture_app.app_dir()
 import lez04  # noqa: E402
 
-CFG = json.load(open(os.path.join(HERE, "..", "app", "lez04.json")))
+CFG = json.load(open(os.path.join(APP, "lez04.json")))
 REGISTRY, DEEDS, NATIVE = CFG["lns_registry"], CFG["deed_nft_program"], CFG["native_program"]
 CHANNEL = "2da7f7dfb6e51a28c942ea80391aa518253ec515e98d28cb4d83cc9e16ff5374"
 FEE = 3000

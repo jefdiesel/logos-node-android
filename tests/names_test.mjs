@@ -75,7 +75,8 @@ check("the sealed page of jef (SPEC 10)", hex(page) === "000102030405060708090a0
 const A = "ab".repeat(32);
 check("a 64-character address is taken as an address", L.parseTo(" " + A.toUpperCase() + " ").address === A);
 for (const typed of ["alice", "@alice", "Alice", "alice.lez", "lns:alice"]) check(`"${typed}" is the name alice`, L.parseTo(typed).name === "alice");
-for (const typed of ["al ice", "-alice", "alice.eth", "", "x".repeat(33)]) check(`"${typed}" is refused`, !!L.parseTo(typed).error);
+for (const typed of ["al ice", "-alice", "alice..eth", "a.b.c", "", "x".repeat(33)]) check(`"${typed}" is refused`, !!L.parseTo(typed).error);
+check('"alice.eth" is the one-level subname alice.eth (LNS v8)', L.parseTo("alice.eth").name === "alice.eth", L.parseTo("alice.eth"));
 
 // ---- end to end through the app ---------------------------------------------------------------
 const BASE = process.env.APP_BASE;
@@ -93,10 +94,15 @@ const shards = new Map();                    // account id -> record bytes, what
 async function register(name, texts, expires = Date.UTC(2100, 0, 1)) {
   const d = await N.deriveName(name);
   const body = await N.seal(d.key, N.encodeProfile({ name, texts }), "record");
-  const rec = new Uint8Array(1 + 32 + 8 + 4 + body.length + 2);   // a LEZ 0.4 record, version 7: ends "not claimed, no deed"
+  // an LNS v8 record (the official testnet's registry): version, owner tag, expiry, sealed, claimed, then v7's price tier,
+  // generation and no subname sale, and v8's NFT token id, not shielded, no listing, listing nonce 0, no site listing
+  const tier = N.priceTierForLen(name.length);
+  const tail = 1 + 1 + 32 + 1 + 32 + 1 + 1 + 8 + 1;
+  const rec = new Uint8Array(1 + 32 + 8 + 4 + body.length + tail);
   const v = new DataView(rec.buffer);
-  rec[0] = 7; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(expires), true); v.setUint32(41, body.length, true); rec.set(body, 45);
-  shards.set(await N.recordAddress(PROGRAM, d.id), Array.from(rec));
+  rec[0] = 8; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(expires), true); v.setUint32(41, body.length, true); rec.set(body, 45);
+  rec[45 + body.length + 1] = tier;                                    // after `claimed` (0)
+  shards.set(await N.recordAddress(PROGRAM, await N.tieredId(d.id, tier)), Array.from(rec));
 }
 const asked = [];
 const fake = createServer((req, res) => {

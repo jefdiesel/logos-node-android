@@ -11,8 +11,9 @@ app's routes, the forwarder's secret, the claim from Collectibles' read of the n
 import atexit, hashlib, http.server, json, os, re, shutil, sys, tempfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "app"))
 sys.path.insert(0, HERE)
+import fixture_app  # noqa: E402  (the rc3 bridge test network: a test-only profile, tests/fixtures/profiles)
+APP = fixture_app.app_dir()
 import signer04  # noqa: E402
 import lez04  # noqa: E402
 from fake_chain04 import Chain04, name_id  # noqa: E402

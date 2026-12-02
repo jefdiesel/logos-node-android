@@ -12,6 +12,8 @@ import http.server, json, os, shutil, signal, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import fixture_app  # noqa: E402  (the rc3 bridge test network: a test-only profile, tests/fixtures/profiles)
+APP = fixture_app.app_dir()
 from fake_chain import tx_hash  # noqa: E402
 port = sys.argv[1]
 
@@ -114,7 +116,7 @@ NET04_ACCOUNTS.update(REC["accounts"])
 # Collectibles (tests/nft04_ui.mjs): NFT states read with getAccountView, {account: {program: bytes}}. Under the test's
 # NFT program: the phone's account holds the master of "Harbour at dawn" (2 print rights), the recorded Basecamp account
 # a copy. The LNS name "alice" (its id as the stand-in signer prints it) is held by the phone's account and has its NFT.
-sys.path.insert(0, os.path.join(HERE, "..", "app"))
+sys.path.insert(0, APP)
 import hashlib, lez04  # noqa: E402
 NFT_PROGRAM, NFT_ART = "ErycMYqXUUtducaYmpHZjRgdbLXchrMiV4NZRnmRDNmu", "HA47ERcmfSbDChGcYfBcC4SKaPQ8pJJnv4wxCLu1ejL5"
 _txt = lambda t: len(t.encode()).to_bytes(4, "little") + t.encode()      # noqa: E731
@@ -125,7 +127,7 @@ NFT_STATES = {
     OWN04: {NFT_PROGRAM: b"\1" + lez04.b58decode(NFT_ART) + _u128(2)},
     "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk": {NFT_PROGRAM: b"\2" + lez04.b58decode(NFT_ART) + b"\1"},
 }
-_cfg = json.load(open(os.path.join(HERE, "..", "app", "lez04.json")))
+_cfg = json.load(open(os.path.join(APP, "lez04.json")))
 _reg, _deeds = _cfg["lns_registry"], _cfg["deed_nft_program"]
 _alice = hashlib.sha256(b"fake-id/alice").digest()                            # what fake_names04_bin.py prints for `address alice`
 _tag, _nonce = lez04.owner_tag(_alice, OWN04), bytes(range(32))
@@ -238,7 +240,7 @@ os.environ.update(APP_EMBEDDED="android", APP_PORT=port, APP_DATA=data, NODE_BIN
                   NODE_CFG=os.path.join(node, "user_config.yaml"), UPDATE_URL="", NODE_RESTART_CMD="",
                   NODE_API="http://127.0.0.1:%d" % node_api.server_address[1], HISTORY_POLL="1",
                   XFER_RESCAN_SECONDS="0.5", NET04_POLL_SECONDS="1", LEZ04_PACE_SECONDS="0.01")
-sys.path.insert(0, os.path.join(HERE, "..", "app"))
+sys.path.insert(0, APP)
 lez04.POLL = float(os.environ["NET04_POLL_SECONDS"])     # (lez04 was imported above, for the fixtures, before this was set)
 lez04.NFT_GAP = 0.0                                      # no pacing against the stand-in
 import server  # noqa: E402

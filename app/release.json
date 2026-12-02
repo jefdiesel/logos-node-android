@@ -3,9 +3,9 @@
   "bip39/LICENSE": "3e5a99dd01eaf19bdbbc4146245dab4a7791569467adc03a1790d91a7163d04f",
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
   "index.html": "a88ef258b79421b12e66f55c38f7cf4c4e51d5eab9177a811b51fa8946b2d1db",
-  "lez-versions.json": "71acaf2f00e04f3b4d790ff9ba30490829bcedb38d7357f4f5576a1ad384f82a",
-  "lez04.json": "9e86067e68500cd6bab53d372697b554987cd1f04757b5a5039e95c1f926927f",
-  "lez04.py": "c3ec078c561f523e5123b550eb840ae0d78aa065e52e90edd56e31f4e740ef20",
+  "lez-versions.json": "78cf11560f419cd9e6c1dd52fa215f2d02ab48b6b50a4300035b472831575410",
+  "lez04.json": "4e9875421a6e965d45a06ca8324c7f7930cf27c598f492d353bfb5cc3e0d8cc0",
+  "lez04.py": "22ef81189405560a9ed7c003c66d0b214450eb4d911eb17f2f24069cb0349fe4",
   "messages/VENDORED.txt": "6fbf95fc9f8f846e65996ac4c9e2179002b631af229d8c222ab19a4a756d98e0",
   "messages/chat-core.js": "b0c42d5a21d1f3a07812cc97204cab28319bf24660e9c058abf2a17e3673e62e",
   "messages/icon.js": "22fcd81680dffc58b3a3c21346c2498cc6864679fe6c40af31457320a6c13592",
@@ -27,7 +27,7 @@
   "names/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
   "names/LICENSE-MIT": "f6fb0855df1560d57cacae6ed5b6dfe65c0cfbe03beba374c0a2d490ce726bcd",
   "names/lookup.js": "e40e15b3dcf3b16da456c11f56368902031eab0a8a163bc4e542f6ea837f60bd",
-  "names/names.js": "177ac25cf7a8e46fcd3a920780b68ee0aceac884571bae65a8983d92399448a4",
+  "names/names.js": "a5f3571e1b8768a441d906e723ba11e1495ce8030f0d06fb95babbc7b7c76970",
   "names/noble-hashes/LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
   "names/noble-hashes/_blake.js": "cabbff61d1f373bac45594ad758df7c42e176464ddbb94b44f5533fa977a4f56",
   "names/noble-hashes/_md.js": "60cf3010fda89e3e4d3f0e7ff1ce249e9c467f34b4fd41b6fd6101d9f69be763",
@@ -57,8 +57,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "5391a17d57d927ef0c0d75c32f011051f62f22858e0bc02b06e6ba085ea424ef",
-  "signer04.py": "54caf7cc42b8c2ecbfe3cff8cbae264bfa5a10751ebc6754813c1dd91090f58b"
+  "server.py": "96fe279ea8fd11db4f2dd4ea29837faceec246461d0a5067472b59e39c4be6e4",
+  "signer04.py": "ac8e7826fcf132b53f51a2f3d9f6c75e180f7c319df9cbee63c184da6ba22dec"
  },
- "version": "0.9.38"
+ "version": "0.9.39"
 }

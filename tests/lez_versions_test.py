@@ -31,9 +31,12 @@ def check(what, ok, detail=""):
 
 T = json.load(open(os.path.join(APP, "lez-versions.json")))
 SHIPPED = json.load(open(os.path.join(APP, "lez04.json")))
+# our rc3 bridge test network, no longer shipped: a test-only profile (tests/fixtures/profiles), for the rc3 checks
+RC3 = json.load(open(os.path.join(HERE, "fixtures", "profiles", "rc3-bridge.json")))
 
 # ---- the table ----
-check("the table's default is the shipped profile's version (our rc3 chain)", T["default"] == SHIPPED["lez_version"] == "v0.4.0-rc3")
+check("the table's default is the shipped profile's version (the official v0.4.1 testnet)", T["default"] == SHIPPED["lez_version"] == "v0.4.1")
+check("the rc3 test profile names its version itself", RC3["lez_version"] == "v0.4.0-rc3")
 check("no profile defaults to a version without a pinned signer",
       (T["versions"][T["default"]]["signer"] or {}).get("sha256") is not None)
 for tag, v in T["versions"].items():
@@ -133,9 +136,23 @@ def net(over=None, chain=None):
 
 
 n, c, d = net()
-check("the shipped profile: rc3, our RPC", n.config()["lez_version"] == "v0.4.0-rc3" and n.config()["rpc_url"] == SHIPPED["rpc_url"])
+check("the shipped profile: the official v0.4.1 testnet, its zone pinned, no bridge", n.config()["lez_version"] == "v0.4.1"
+      and n.config()["rpc_url"] == SHIPPED["rpc_url"] and lez04.is_hex64(n.config()["zone_id"]) and not n.config().get("bridge_program"))
+n, c, d = net(chain=Chain(zone=SHIPPED["zone_id"]))
+n.refresh(None)
+v = n.view(None)
+check("the shipped profile reads with no bridge: its zone checked, no token list asked, nothing said about tokens",
+      not v.get("unreachable") and not v.get("tokens_error") and not v.get("mismatch") and "getZoneId" in c.calls
+      and "getAccount" not in c.calls, (v, c.calls))
+n, c, d = net(chain=Chain(zone="99" * 32))
+n.refresh(None)
+check("the shipped profile on an RPC reporting another zone: plain message, nothing read", n.view(None)["unreachable"] == lez04.MISMATCH_ZONE_TEXT
+      and "getLastBlockId" not in c.calls, (n.view(None), c.calls))
 n, c, d = net({"rpc_url": "https://lez.example/", "chain_id": "ab" * 32})
 check("an override saved before versions loads as the default version", n.config()["lez_version"] == T["default"] and n.network()["custom"])
+check("another RPC: the shipped zone pin doesn't carry over to it", n.config()["zone_id"] is None and n.config()["chain_id"] == "ab" * 32)
+n, c, d = net({"rpc_url": "https://lez.example/", "chain_id": "ab" * 32, "lez_version": "v0.4.0-rc3"})
+check("an rc3 network over the shipped v0.4.1 profile: usable (no zone id carried over)", not n.network()["problem"], n.network()["problem"])
 n.refresh(None)
 check("rc3 reads: getZoneId is never asked", "getZoneId" not in c.calls and n.state.get("channel") == "ab" * 32, c.calls)
 n, c, d = net({"rpc_url": "https://lez.example/", "chain_id": "ef" * 32})
@@ -172,9 +189,10 @@ check("a malformed program id: refused plainly", code == 400 and "program's acco
 code, r = n.set_network(None, None)
 check("back to the shipped profile", code == 200 and not r["custom"] and r["lez_version"] == T["default"]
       and not os.path.exists(os.path.join(d, "wallet-net04-config.json")), r)
-check("the official preset carries no version, zone or program ids until Logos publishes them",
-      all(p.get(k) is None for p in SHIPPED["presets"] if p["id"] == "official"
-          for k in ("lez_version", "chain_id", "zone_id", "lns_registry", "deed_nft_program")))
+check("the official preset is the shipped network: its version, zone and program ids",
+      [all(p.get(k) == SHIPPED.get(k) for k in ("rpc_url", "lez_version", "chain_id", "zone_id", "lns_registry", "deed_nft_program", "bridge_program"))
+       for p in SHIPPED["presets"] if p["id"] == "official"] == [True])
+check("the official network ships with no bridge and no token symbols", SHIPPED["bridge_program"] is None and SHIPPED["symbols"] == {})
 
 
 # ---- the signer per version ----
@@ -196,7 +214,7 @@ def signer(conf, files=("libnames04.so",)):
     return s, ch, libdir
 
 
-s, ch, libdir = signer({"rpc_url": "https://lez.example/"})
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3"})
 check("rc3 profile: the given signer file", s.bin == os.path.join(libdir, "libnames04.so") and s.can("nft_send") is None)
 s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.1"})
 check("v0.4.1 profile: its own signer beside the given one", s.bin == os.path.join(libdir, "libnames041.so"))
@@ -214,12 +232,12 @@ try:
     check("v0.4.1, the wrong zone: nothing is signed", False)
 except signer04.Refused as e:
     check("v0.4.1, the wrong zone: nothing is signed, plain message", e.text.startswith(lez04.MISMATCH_ZONE_TEXT), e.text)
-s, ch, libdir = signer({"rpc_url": "https://lez.example/"})
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3"})
 os.makedirs(s.home, exist_ok=True)
 s.write_config(signing=True)
 cfg = json.load(open(os.path.join(s.home, "wallet_config.json")))
 check("rc3, nothing pinned: no zone in the wallet config, nothing asked first", "zone_id" not in cfg and ch.calls == [], (cfg, ch.calls))
-s, ch, libdir = signer({"rpc_url": "https://lez.example/", "chain_id": "ef" * 32})
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3", "chain_id": "ef" * 32})
 os.makedirs(s.home, exist_ok=True)
 try:
     s.write_config(signing=True)
@@ -228,15 +246,17 @@ except signer04.Refused as e:
     check("rc3, a pinned chain the RPC doesn't report: nothing is signed, plain message", e.text.startswith(lez04.MISMATCH_CHAIN_TEXT)
           and ch.calls == ["getChannelId"], (e.text, ch.calls))
 check("the forwarder passes getZoneId", "getZoneId" in signer04.RPC_METHODS)
-s, ch, libdir = signer({"rpc_url": "https://lez.example/", "deed_nft_program": SHIPPED["deed_nft_program"]})
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3", "deed_nft_program": RC3["deed_nft_program"]})
 check("rc3: a name's NFT claim on the signer's built-in NFT program", s.can("claim") is None)
-s, ch, libdir = signer({"rpc_url": "https://lez.example/", "deed_nft_program": "1" * 32})
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3", "deed_nft_program": "1" * 32})
 check("rc3: another NFT program in the profile: the claim is refused plainly", s.can("claim") == signer04.TEXT["deed_program"]
       and s.can("nft_send") is None)
-check("the shipped profile's NFT program is the rc3 signer's built-in one",
-      SHIPPED["deed_nft_program"] == T["versions"]["v0.4.0-rc3"]["signer"]["deed_nft_program"])
+check("the rc3 test profile's NFT program is the rc3 signer's built-in one",
+      RC3["deed_nft_program"] == T["versions"]["v0.4.0-rc3"]["signer"]["deed_nft_program"])
+check("the shipped (v0.4.1) signer does no NFT or name job, so its profile's NFT program is never minted on by it",
+      not {"claim", "register", "nft_send", "nft_init"} & set(T["versions"][SHIPPED["lez_version"]]["signer"]["jobs"]))
 # each LEZ version keeps its own wallet files; the rc3 one keeps the names existing phones have
-s, ch, libdir = signer({"rpc_url": "https://lez.example/"})
+s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3"})
 check("rc3: the wallet files existing phones have", os.path.basename(s.home) == ".lez04-wallet"
       and os.path.basename(s.state_file) == "wallet-lez04.json" and os.path.basename(s.earlier_dir) == ".lez04-earlier")
 conf = {"rpc_url": "https://lez.example/", "lez_version": "v0.4.1"}
@@ -264,8 +284,8 @@ out, msg = s.restore_part(dict(part, lez_version="v0.4.1"))
 check("a v0.4.1 part goes into the v0.4.1 folder", out == "added" and os.path.isfile(os.path.join(s.home, "storage.json"))
       and os.path.basename(s.home) == ".lez04-wallet-v0.4.1", (out, msg))
 check("its backup says which version it is", (s.backup_part() or {}).get("lez_version") == "v0.4.1")
-check("every version names its wallet suffix, the default one ''", all("wallet_suffix" in v for v in T["versions"].values())
-      and T["versions"][T["default"]]["wallet_suffix"] == ""
+check("every version names its wallet suffix; rc3's (the wallet existing phones have) is ''", all("wallet_suffix" in v for v in T["versions"].values())
+      and T["versions"]["v0.4.0-rc3"]["wallet_suffix"] == ""
       and len({v["wallet_suffix"] for v in T["versions"].values()}) == len(T["versions"]))
 
 # ---- nothing else names a chain, a version or a program id ----

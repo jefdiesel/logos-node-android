@@ -14,8 +14,9 @@ the app as the Android app does.
 import atexit, copy, hashlib, http.server, json, os, shutil, sys, tempfile, threading, time, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-APP = os.path.join(HERE, "..", "app")
-sys.path.insert(0, APP)
+sys.path.insert(0, HERE)
+import fixture_app  # noqa: E402  (the rc3 bridge test network: a test-only profile, tests/fixtures/profiles)
+APP = fixture_app.app_dir()
 import lez04  # noqa: E402
 
 FAILS = []
