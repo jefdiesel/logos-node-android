@@ -111,6 +111,10 @@ CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headles
   own build (CI downloads it; see `install-test.yml`).
 - Some steps need the real node or old app folders (`wallet_test.py`, `update_test.py`, `upgrade_test.py`):
   run them as `install-test.yml` does.
+- The shipped profile (`app/lez04.json`) is the official LEZ v0.4.1 testnet only. Tests of rc3 behaviour (the bridge
+  test network's tokens, the rc3 signer's NFT and name jobs) run on a copy of `app/` with a test-only profile:
+  `tests/fixture_app.py` with `tests/fixtures/profiles/rc3-bridge.json` (net04, nft04, sign04, `ui_app.py`,
+  `fake_chain04.py`). `tests/lez_versions_test.py` checks the shipped profile itself.
 - A change to any file in `app/` needs `python3 tools/release.py write` (or `bump <version>` for a release),
   and `python3 tools/release.py check` must pass.
 
