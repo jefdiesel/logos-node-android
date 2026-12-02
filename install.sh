@@ -11,7 +11,7 @@
 #                 The node's own API listens on port 880: the Terminal app asks about every port from
 #                 1024 up, so a port below that keeps it from being offered at all.
 set -e
-V=${NODE_VERSION:-0.3.4}
+V=${NODE_VERSION:-0.4.0}
 API_PORT=880
 # swap: with a start from a synced database the node needs about 1.5 GB of memory, so 2 GB of swap is a
 # safety margin. Syncing from the first block needs several GB more and doesn't finish on a phone anyway.

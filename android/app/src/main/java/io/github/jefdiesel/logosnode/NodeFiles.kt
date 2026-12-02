@@ -120,7 +120,7 @@ class NodeFiles(context: Context) {
      * (prolonged_bootstrap_period), and how long it may be off and still come back Online at once
      * (offline_grace_period.grace_period). Values like 60s, 20m, 24h. From PROLONGED_BOOTSTRAP_PERIOD
      * and GRACE_PERIOD, or from bootstrap.txt (lines `prolonged_bootstrap_period=60s`, `grace_period=24h`);
-     * where neither sets one, the node's own default applies (1 h and 20 min in node 0.3.4).
+     * where neither sets one, the node's own default applies (1 h and 20 min in node 0.3.4 and 0.4.0).
      */
     private fun bootstrapLines(): List<String> {
         val override = try {

@@ -5,7 +5,7 @@
 # Termux can't run the Logos blockchain node directly (it is built for normal Linux), so this installs
 # a small Ubuntu inside Termux (proot-distro) and runs the node there. No root needed.
 set -e
-V=${NODE_VERSION:-0.3.4}
+V=${NODE_VERSION:-0.4.0}
 [ "$(uname -m)" = aarch64 ] || { echo "this needs a 64-bit ARM phone"; exit 1; }
 export DEBIAN_FRONTEND=noninteractive
 
