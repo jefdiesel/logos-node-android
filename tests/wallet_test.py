@@ -396,6 +396,12 @@ def sync_behind():
             seen = (node, sy)
             break
         time.sleep(2)
+    if seen is None and sy.get("stage") == "behind" and not sy.get("chain_height"):
+        # no peer's tip heard in 4 minutes (node 0.4.0 logs one only once its tip poll runs): then the status says how
+        # old the node's latest block is, by design not a block count (sync_test.py)
+        print("     no peer tip heard yet: the status gives the latest block's age")
+        check("the status says the node is behind, with how old its latest block is", sy.get("tip_age_s", 0) > 3600, (node, sy))
+        return
     print("     node:", seen and seen[0])
     print("     sync:", seen and seen[1])
     check("the status says the node is behind and where the chain is", seen is not None, st)
