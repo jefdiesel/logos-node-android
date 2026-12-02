@@ -38,7 +38,7 @@ class Unix(http.client.HTTPConnection):
 
 
 def node(method, path, body=None):
-    c = Unix("node", timeout=60)
+    c = Unix("localhost", timeout=60)
     c.request(method, path, body=json.dumps(body).encode() if body is not None else None,
               headers={"Content-Type": "application/json"} if body is not None else {})
     r = c.getresponse()
@@ -114,7 +114,7 @@ check("after the restart: the same transfer submitted, found in a block by its h
 check("  Activity: in block, with the fee the funded transfer names", e and e.get("fee") == str(r.get("fee")), e)
 found = False
 code, raw = None, b""
-c = Unix("node", timeout=60)
+c = Unix("localhost", timeout=60)
 c.request("GET", "/cryptarchia/blocks_range?slot_from=%d&order=ascending&blocks_limit=500" % r["slot_from"])
 resp = c.getresponse()
 raw = resp.read()
@@ -171,7 +171,7 @@ def node_hash_of(inputs, timeout=120):
     """The hash the node itself gives the transaction that spends exactly `inputs`, from its block stream."""
     end = time.time() + timeout
     while time.time() < end:
-        c = Unix("node", timeout=60)
+        c = Unix("localhost", timeout=60)
         c.request("GET", "/cryptarchia/blocks_range?slot_from=0&order=ascending&blocks_limit=1000")
         raw = c.getresponse().read()
         for line in raw.decode().splitlines():
