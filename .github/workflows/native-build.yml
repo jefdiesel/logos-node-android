@@ -1,6 +1,6 @@
 name: native-build
-# Compiles the official Logos node for Android (arm64) with the NDK, three times: unpatched, with
-# the patches in native/patches applied, and with patch 0002 (API on a Unix socket) alone ("api").
+# Compiles the official Logos node for Android (arm64) with the NDK: unpatched, and with patch 0002 (API on a
+# Unix socket) alone ("api"; patch 0001 is not rebased for 0.4.0, native/patches/not-rebased).
 # Also runs upstream's tests of the patched crates (with the patches' own tests), and
 # builds both variants for Linux arm64 (for replay measurements on a Linux arm64 machine).
 # To build a newer node, change NODE_VERSION below; the circuits tag, rapidsnark and circom
@@ -12,10 +12,10 @@ on:
     inputs:
       node_version:
         description: Node release tag to build
-        default: "0.3.4"
+        default: "0.4.0"
       node_commit:
         description: The commit that tag must point at (the build fails otherwise)
-        default: "f7ab0323346d36840660908be049d5a62c905516"
+        default: "445493b010c45601f4f38fb99e4b124f0668aa1c"
 permissions:
   contents: read
 # "shell: bash" runs every step with -eo pipefail (the default is -e only), so a failing command
@@ -24,9 +24,9 @@ defaults:
   run:
     shell: bash
 env:
-  NODE_VERSION: ${{ inputs.node_version || '0.3.4' }}
+  NODE_VERSION: ${{ inputs.node_version || '0.4.0' }}
   # the commit tag NODE_VERSION must resolve to: a tag can be moved, a commit can't (native/check-source.sh)
-  NODE_COMMIT: ${{ inputs.node_commit || 'f7ab0323346d36840660908be049d5a62c905516' }}
+  NODE_COMMIT: ${{ inputs.node_commit || '445493b010c45601f4f38fb99e4b124f0668aa1c' }}
   ANDROID_API: "28"
   # pinned NDK; installed with sdkmanager if the runner image does not have it
   NDK_VERSION: "30.0.16248370"
@@ -37,7 +37,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [upstream, patched, api]
+        # 0.4.0: patch 0001 (fast replay) isn't rebased (native/patches/not-rebased), so "patched" is 0002 alone too:
+        # only upstream and api are built
+        variant: [upstream, api]
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -192,7 +194,7 @@ jobs:
         working-directory: node
         run: |
           # the job runs bash with pipefail (see defaults), so a failing test fails the step
-          cargo test --locked -p logos-blockchain-chain-service -p logos-blockchain-ledger -p logos-blockchain-node --no-fail-fast 2>&1 | tee ../test.log
+          cargo test --locked -p logos-blockchain-node --no-fail-fast 2>&1 | tee ../test.log
       - name: Test summary
         if: always()
         run: |
@@ -207,7 +209,7 @@ jobs:
       matrix:
         # profile = patched + the bench-only timing patch in native/bench-patches (never shipped)
         # api = patch 0002 alone, as the app ships it: install-test runs it with its socket (review S6)
-        variant: [upstream, patched, profile, api]
+        variant: [upstream, api]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:

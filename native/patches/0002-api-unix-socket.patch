@@ -1,8 +1,8 @@
 From: logos-node-android
 Subject: [PATCH 0002] The HTTP API on a Unix socket instead of TCP, when asked for
 
-Against logos-blockchain/logos-blockchain tag 0.3.4 (commit
-f7ab0323346d36840660908be049d5a62c905516). Applied with `git apply -p1` by
+Against logos-blockchain/logos-blockchain tag 0.4.0 (commit
+445493b010c45601f4f38fb99e4b124f0668aa1c). Applied with `git apply -p1` by
 native/apply-patches.sh. See native/patches/README.md.
 
 On Android any installed app may connect to 127.0.0.1, so the node API's
@@ -17,14 +17,13 @@ directory, a live socket, any other file there, a bind error), the node
 stops instead of opening TCP. Unset: upstream behaviour. Routes, handlers,
 wallet logic, config format and wire format are unchanged. Independent of
 patch 0001.
-
 diff --git a/nodes/node/binary/src/api/backend.rs b/nodes/node/binary/src/api/backend.rs
-index daec592..0855292 100644
+index be4204a..b47c76c 100644
 --- a/nodes/node/binary/src/api/backend.rs
 +++ b/nodes/node/binary/src/api/backend.rs
-@@ -258,6 +258,14 @@ where
-             app.merge(pprof_routes)
-         };
+@@ -227,6 +227,14 @@ where
+         let app =
+             restrict_browser_access(app, self.settings.cors_origins, self.settings.allowed_hosts);
  
 +        // logos-node-android patch 0002-api-unix-socket: with LOGOS_API_UNIX_SOCKET set,
 +        // the API listens on that Unix socket and on no TCP port; if the socket can't be
@@ -38,10 +37,10 @@ index daec592..0855292 100644
              .await
              .map_err(|e| {
 diff --git a/nodes/node/binary/src/api/mod.rs b/nodes/node/binary/src/api/mod.rs
-index 39016a8..f7083e3 100644
+index a9b2f2d..622fbfc 100644
 --- a/nodes/node/binary/src/api/mod.rs
 +++ b/nodes/node/binary/src/api/mod.rs
-@@ -7,3 +7,5 @@ mod responses;
+@@ -8,3 +8,5 @@ mod responses;
  mod routes;
  pub mod serializers;
  mod tracing;
