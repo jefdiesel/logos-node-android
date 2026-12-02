@@ -259,11 +259,12 @@ def fetch_outside(url, body=None, cap=65536, timeout=8):
 # ---- LNS names: the page resolves names itself; this only forwards the one read it needs -----
 # The page runs the names project's reference resolver (names/names.js). The name never leaves
 # the device: the page derives the name's record account and asks the sequencer for that account,
-# through here so the page can keep talking to this app only. Only getAccount of one account id
-# is forwarded. Defaults are the names project's own public testnet ones (mcp/server.js).
+# through here so the page can keep talking to this app only. Only getAccountView of one account
+# id for the configured registry program is forwarded. Defaults are the names project's public
+# LEZ v0.4.1 testnet ones (networks/lez-testnet.json).
 
 NAMES_RPC_URL = os.environ.get("NAMES_RPC_URL", "https://testnet.lez.logos.co")
-NAMES_PROGRAM = os.environ.get("NAMES_PROGRAM", "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq")
+NAMES_PROGRAM = os.environ.get("NAMES_PROGRAM", "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U")
 ACCOUNT_ID_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 NAME_RE = re.compile(r"^(?!-)[a-z0-9-]{1,32}(?<!-)$")
 NAMES_DIR = os.path.join(APP_DIR, "names")
@@ -273,14 +274,25 @@ QR_FILE = "/qr/qrcode.js"                 # the QR code drawer (vendored, see ap
 
 
 def names_rpc(body):
-    """(http status, reply bytes or object) for one getAccount read, forwarded to the sequencer."""
+    """(http status, reply bytes or object) for one getAccountView read, forwarded to the sequencer."""
     params = body.get("params")
-    if body.get("method") != "getAccount" or not isinstance(params, list) or len(params) != 1 \
-            or not ACCOUNT_ID_RE.match(str(params[0])):
-        return 400, {"error": "Only getAccount of one account id is forwarded."}
+    if body.get("method") != "getAccountView" or not isinstance(params, list) or len(params) != 1 \
+            or not isinstance(params[0], dict):
+        return 400, {"error": "Only getAccountView of one account id is forwarded."}
+    acct = params[0].get("account_id")
+    prog = params[0].get("program_account_id")
+    if not isinstance(acct, str) or not ACCOUNT_ID_RE.match(acct) \
+            or not isinstance(prog, str) or not ACCOUNT_ID_RE.match(prog) \
+            or prog != NAMES_PROGRAM:
+        return 400, {"error": "Only getAccountView of one account id is forwarded."}
     try:
-        code, data = fetch_outside(NAMES_RPC_URL, {"jsonrpc": "2.0", "id": body.get("id", 1) if isinstance(body.get("id"), int) else 1,
-                                                   "method": "getAccount", "params": [str(params[0])]}, cap=262144, timeout=8)
+        code, data = fetch_outside(
+            NAMES_RPC_URL,
+            {"jsonrpc": "2.0", "id": body.get("id", 1) if isinstance(body.get("id"), int) else 1,
+             "method": "getAccountView", "params": [{"account_id": acct, "program_account_id": prog}]},
+            cap=262144,
+            timeout=8,
+        )
         reply = json.loads(data)
     except Exception:
         return 502, {"error": "The name service isn't answering."}

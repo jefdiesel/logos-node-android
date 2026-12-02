@@ -22,7 +22,7 @@
   "names/LICENSE-APACHE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
   "names/LICENSE-MIT": "f6fb0855df1560d57cacae6ed5b6dfe65c0cfbe03beba374c0a2d490ce726bcd",
   "names/lookup.js": "e40e15b3dcf3b16da456c11f56368902031eab0a8a163bc4e542f6ea837f60bd",
-  "names/names.js": "29c5db49f2a5225297311a7a1d79c278743b3857e13d9b88a2caaf5aa0823e12",
+  "names/names.js": "dc85e5a942e4553fa477f8d52933cf2b01a7d09fa43431738f10e1d48d1cd70d",
   "names/noble-hashes/LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
   "names/noble-hashes/_blake.js": "cabbff61d1f373bac45594ad758df7c42e176464ddbb94b44f5533fa977a4f56",
   "names/noble-hashes/_md.js": "60cf3010fda89e3e4d3f0e7ff1ce249e9c467f34b4fd41b6fd6101d9f69be763",
@@ -43,7 +43,7 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "48aa4885e9f72be7a4030de9fcf286ce9837239f05dfdb4b5002fe9dced9da64"
+  "server.py": "135e6ac431602e1277ab2b1effeb01c02a4e03e21f6cd53528cfc93a679ce9c0"
  },
  "version": "0.9.8"
 }

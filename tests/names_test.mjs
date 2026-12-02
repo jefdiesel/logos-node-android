@@ -70,11 +70,57 @@ check("the sealed profile of jef (SPEC 10)", hex(sealed) ===
 const page = await N.seal(jef.key, N.encodePageContent({ contentType: "text/plain", body: new TextEncoder().encode("hi") }), "page", NONCE);
 check("the sealed page of jef (SPEC 10)", hex(page) === "000102030405060708090a0b7339f7ff79b216e10b4846b32bacf2731e06d04f8cf43af535da58e992f033cb16a471d0");
 
-// ---- what the To field accepts (SPEC 2) --------------------------------------------------------
+// ---- what the To field accepts (SPEC 2 + v7/v8 subnames) ---------------------------------------
 const A = "ab".repeat(32);
 check("a 64-character address is taken as an address", L.parseTo(" " + A.toUpperCase() + " ").address === A);
-for (const typed of ["alice", "@alice", "Alice", "alice.lez", "lns:alice"]) check(`"${typed}" is the name alice`, L.parseTo(typed).name === "alice");
-for (const typed of ["al ice", "-alice", "alice.eth", "", "x".repeat(33)]) check(`"${typed}" is refused`, !!L.parseTo(typed).error);
+for (const typed of ["alice", "@alice", "Alice", "alice.lez", "lns:alice", "lns://alice"]) check(`"${typed}" is the name alice`, L.parseTo(typed).name === "alice");
+for (const typed of ["sub.alice", "alice.eth"]) check(`"${typed}" is accepted as a v7/v8 subname`, L.parseTo(typed).name === typed);
+for (const typed of ["al ice", "-alice", "a--b", "a.b.c", "", "x".repeat(33)]) check(`"${typed}" is refused`, !!L.parseTo(typed).error);
+
+// ---- LNS v7/v8 tiered slot derivation and Borsh decoders ---------------------------------------
+check("priceTierForLen matches v7/v8 length tiers",
+  N.priceTierForLen(5) === N.PRICE_TIER_5 && N.priceTierForLen(6) === N.PRICE_TIER_6_7 &&
+  N.priceTierForLen(7) === N.PRICE_TIER_6_7 && N.priceTierForLen(8) === N.PRICE_TIER_8_PLUS);
+const cat = (...ps) => {
+  const out = new Uint8Array(ps.reduce((n, p) => n + p.length, 0));
+  let o = 0; for (const p of ps) { out.set(p, o); o += p.length; } return out;
+};
+const u16le = (n) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff);
+const u32le = (n) => Uint8Array.of(n & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff);
+const u64le = (n) => { const b = BigInt(n); return Uint8Array.from({ length: 8 }, (_, i) => Number((b >> BigInt(i * 8)) & 0xffn)); };
+const u128le = (n) => { const b = BigInt(n); return Uint8Array.from({ length: 16 }, (_, i) => Number((b >> BigInt(i * 8)) & 0xffn)); };
+const jefTier = N.priceTierForLen("jef".length);
+const jefSlot = await N.tieredId(jef.id, jefTier);
+const expectedJefSlot = new Uint8Array(await crypto.subtle.digest(
+  "SHA-256",
+  cat(new TextEncoder().encode("logos-names/v7/tier/"), Uint8Array.of(jefTier), jef.id),
+));
+check("tieredId matches SHA-256(\"logos-names/v7/tier/\" || tier || base_id)", hex(jefSlot) === hex(expectedJefSlot));
+check("subnameRecordAddress and subnamePageAddress derive distinct 32-byte accounts",
+  N.base58Decode(await N.subnameRecordAddress(PROGRAM, jefSlot, counting)).length === 32 &&
+  (await N.subnameRecordAddress(PROGRAM, jefSlot, counting)) !== (await N.subnamePageAddress(PROGRAM, jefSlot, counting)));
+const payoutBytes = new Uint8Array(32).fill(0x22);
+const payToBytes = new Uint8Array(32).fill(0x33);
+const v8Rec = N.decodeNameRecord(cat(
+  Uint8Array.of(8), new Uint8Array(32).fill(0x11), u64le(1_800_000_000_000), u32le(0),
+  Uint8Array.of(1), Uint8Array.of(N.PRICE_TIER_5), new Uint8Array(32).fill(0x44),
+  Uint8Array.of(1), u128le(1_500_000n), payoutBytes,
+  new Uint8Array(32).fill(0x55), Uint8Array.of(1),
+  Uint8Array.of(1), u128le(25_000_000n), payToBytes, Uint8Array.of(1), u64le(1_750_000_000_000), u64le(7), Uint8Array.of(1),
+  u64le(8), Uint8Array.of(1), u16le(3),
+));
+check("decodeNameRecord decodes all v8 fields",
+  v8Rec.version === 8 && v8Rec.ownerTag === "11".repeat(32) && v8Rec.expires === 1_800_000_000_000 &&
+  v8Rec.claimed === true && v8Rec.priceTier === N.PRICE_TIER_5 && v8Rec.generation === "44".repeat(32) &&
+  v8Rec.subnameSale?.price === 1_500_000n && v8Rec.subnameSale?.payout === N.base58Encode(payoutBytes) &&
+  v8Rec.nftTokenId === "55".repeat(32) && v8Rec.nftShielded === true &&
+  v8Rec.listing?.price === 25_000_000n && v8Rec.listing?.payTo === N.base58Encode(payToBytes) &&
+  v8Rec.listing?.expiresAt === 1_750_000_000_000 && v8Rec.listing?.nonce === 7 && v8Rec.listing?.inMarket === true &&
+  v8Rec.listingNonce === 8 && v8Rec.siteListed === 3);
+const permSub = N.decodeSubnameRecord(cat(Uint8Array.of(8), new Uint8Array(32).fill(0x11), Uint8Array.of(0), u32le(0)));
+const revSub = N.decodeSubnameRecord(cat(Uint8Array.of(8), new Uint8Array(32).fill(0x11), Uint8Array.of(1), new Uint8Array(32).fill(0x44), u32le(0)));
+check("decodeSubnameRecord decodes permanent and revocable subnames",
+  permSub.kind.type === "permanent" && revSub.kind.type === "revocable" && revSub.kind.parentGeneration === "44".repeat(32));
 
 // ---- end to end through the app ---------------------------------------------------------------
 const BASE = process.env.APP_BASE;
@@ -91,17 +137,22 @@ globalThis.fetch = (url, opt = {}) => String(url) === RPC  // what the page does
 const shards = new Map();                    // account id -> record bytes, what the fake sequencer holds
 async function register(name, texts, expires = Date.UTC(2100, 0, 1)) {
   const d = await N.deriveName(name);
+  const tier = N.priceTierForLen(name.length);
+  const slotId = await N.tieredId(d.id, tier);
   const body = await N.seal(d.key, N.encodeProfile({ name, texts }), "record");
-  const rec = new Uint8Array(1 + 32 + 8 + 4 + body.length);
+  const rec = new Uint8Array(123 + body.length);
   const v = new DataView(rec.buffer);
-  rec[0] = 3; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(expires), true); v.setUint32(41, body.length, true); rec.set(body, 45);
-  shards.set(await N.recordAddress(PROGRAM, d.id), Array.from(rec));
+  rec[0] = 8; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(expires), true); v.setUint32(41, body.length, true); rec.set(body, 45);
+  const p = 45 + body.length;
+  rec[p + 1] = tier; rec.fill(0x11, p + 2, p + 34);
+  shards.set(await N.recordAddress(PROGRAM, slotId), Array.from(rec));
 }
 const asked = [];
 const fake = createServer((req, res) => {
   let raw = ""; req.on("data", (c) => (raw += c)); req.on("end", () => {
     const { id, method, params } = JSON.parse(raw); asked.push({ method, params });
-    const data = shards.has(params[0]) ? { shards: { [PROGRAM]: shards.get(params[0]) } } : { shards: {} };
+    const acct = params?.[0]?.account_id;
+    const data = shards.has(acct) ? { actor_states: { [PROGRAM]: shards.get(acct) } } : { actor_states: {} };
     res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { data } }));
   });
 });
@@ -113,17 +164,22 @@ await register("no-address", { chat: "hi" });
 await register("bad-address", { blockchain: "not-an-address" });
 await register("lapsed", { blockchain: TO }, Date.now() - 86_400_000);
 
-let r = await realFetch(RPC, { method: "POST", headers: { "Content-Type": "application/json", Origin: ORIGIN }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccount", params: [PROGRAM] }) });
+const OTHER_PROGRAM = N.base58Encode(new Uint8Array(32).fill(8));
+let r = await realFetch(RPC, { method: "POST", headers: { "Content-Type": "application/json", Origin: ORIGIN }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountView", params: [{ account_id: PROGRAM, program_account_id: PROGRAM }] }) });
 check("the name forwarder needs an unlocked wallet", r.status === 401, r.status);
 r = await fetch(RPC, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "sendTransaction", params: [PROGRAM] }) });
-check("the name forwarder passes nothing but getAccount", r.status === 400, r.status);
-r = await fetch(RPC, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccount", params: ["../../etc"] }) });
-check("the name forwarder passes only an account id", r.status === 400, r.status);
+check("the name forwarder passes nothing but getAccountView", r.status === 400, r.status);
+r = await fetch(RPC, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccount", params: [PROGRAM] }) });
+check("the name forwarder refuses legacy LEZ 0.3 getAccount", r.status === 400, r.status);
+r = await fetch(RPC, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountView", params: [{ account_id: "../../etc", program_account_id: PROGRAM }] }) });
+check("the name forwarder passes only a valid account id", r.status === 400, r.status);
+r = await fetch(RPC, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getAccountView", params: [{ account_id: PROGRAM, program_account_id: OTHER_PROGRAM }] }) });
+check("the name forwarder passes only the configured registry program", r.status === 400, r.status);
 
 r = await L.lookupName("pay-me", RPC, PROGRAM);
 check("a name resolves to its blockchain address", r.address === TO && r.name === "pay-me", r);
 check("only the derived account went to the sequencer, never the name",
-  asked.length > 0 && asked.every((a) => a.method === "getAccount" && !JSON.stringify(a).includes("pay-me")), asked);
+  asked.length > 0 && asked.every((a) => a.method === "getAccountView" && a.params[0]?.program_account_id === PROGRAM && !JSON.stringify(a).includes("pay-me")), asked);
 r = await L.lookupName("nobody-here", RPC, PROGRAM);
 check("an unregistered name is refused, and says so", r.code === "unregistered", r);
 r = await L.lookupName("no-address", RPC, PROGRAM);

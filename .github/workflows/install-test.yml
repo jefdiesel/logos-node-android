@@ -21,7 +21,7 @@ jobs:
         # the app was (re)started a moment ago: give it a few seconds to open its port
         run: |
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8090/ | grep -q "<title>Logos node</title>"
-          curl -fsS http://127.0.0.1:8090/names/names.js | grep -q "27029987a81e703c88876d967c04a25f4c841681"
+          curl -fsS http://127.0.0.1:8090/names/names.js | grep -q "logos-names/v7/tier/"
           curl -fsS http://127.0.0.1:8090/names/noble-hashes/argon2.js | grep -q "argon2id"
       - name: Node joins the testnet and syncs blocks
         run: |

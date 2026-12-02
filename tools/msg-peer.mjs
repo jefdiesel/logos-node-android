@@ -13,7 +13,7 @@
 //   --key FILE       the key file (default ./msg-peer-key.json)
 //   --api URL        the node's REST API on this computer (default http://127.0.0.1:8645)
 //   --rpc URL        the LEZ sequencer the names are read from (default https://testnet.lez.logos.co)
-//   --program ID     the names registry program (default the testnet registry 38jEfVV1...)
+//   --program ID     the names registry program (default the testnet registry 7UDc3BkL...)
 //
 // The node needs its REST API on (--rest=true) and the Messaging API (--entry-layer=messaging or channels)
 // on the same network as the other side. Turning messages on for a name: put the key's public key in the
@@ -37,7 +37,7 @@ const opt = (name, fallback) => { const i = args.indexOf(name); if (i < 0) retur
 const KEY = opt("--key", "msg-peer-key.json");
 const API = opt("--api", "http://127.0.0.1:8645").replace(/\/+$/, "");
 const RPC = opt("--rpc", "https://testnet.lez.logos.co");
-const PROGRAM = opt("--program", "38jEfVV1RCyMzu1FGbYcCn5FqxCxKyY58VgzjruAh2gq");
+const PROGRAM = opt("--program", "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U");
 const TO = opt("--to", null), FROM = opt("--from-name", null);
 const [cmd, ...rest] = args;
 const die = (msg) => { console.error("error: " + msg); process.exit(1); };

@@ -74,15 +74,20 @@ const SEQ_PORT = 18547, CTL = 18659, NODE_A = 18651, NODE_B = 18652, NODE_PEER =
 const shards = new Map();
 async function register(name, texts) {
   const d = await N.deriveName(name);
+  const tier = N.priceTierForLen(name.length);
+  const slotId = await N.tieredId(d.id, tier);
   const body = await N.seal(d.key, N.encodeProfile({ name, texts }), "record");
-  const rec = new Uint8Array(45 + body.length), v = new DataView(rec.buffer);
-  rec[0] = 3; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(Date.UTC(2100, 0, 1)), true); v.setUint32(41, body.length, true); rec.set(body, 45);
-  shards.set(await N.recordAddress(PROGRAM, d.id), Array.from(rec));
+  const rec = new Uint8Array(123 + body.length), v = new DataView(rec.buffer);
+  rec[0] = 8; rec.fill(9, 1, 33); v.setBigUint64(33, BigInt(Date.UTC(2100, 0, 1)), true); v.setUint32(41, body.length, true); rec.set(body, 45);
+  const p = 45 + body.length;
+  rec[p + 1] = tier; rec.fill(0x11, p + 2, p + 34);
+  shards.set(await N.recordAddress(PROGRAM, slotId), Array.from(rec));
 }
 const sequencer = createServer((req, res) => {
   let raw = ""; req.on("data", (c) => (raw += c)); req.on("end", () => {
     const { id, params } = JSON.parse(raw);
-    const data = shards.has(params[0]) ? { shards: { [PROGRAM]: shards.get(params[0]) } } : { shards: {} };
+    const acct = params?.[0]?.account_id;
+    const data = shards.has(acct) ? { actor_states: { [PROGRAM]: shards.get(acct) } } : { actor_states: {} };
     res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { data } }));
   });
 });
