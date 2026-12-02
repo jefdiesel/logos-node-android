@@ -149,7 +149,7 @@ jobs:
             || fail "the APK carries a LEZ signer app/lez-versions.json doesn't pin"
           # the wallet: the repository's own app/ files, unchanged, and Python to run them
           for f in server.py index.html release.json names/names.js names/lookup.js messages/messages.js qr/qrcode.js \
-                   lez04.py lez04.json lez-versions.json signer04.py net04/net04.js net04/sign04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
+                   lez04.py lez04.json lez-versions.json signer04.py bridge04.py net04/net04.js net04/sign04.js net04/bridge04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
             [ "$(unzip -p "$A" "assets/webapp/$f" | sha256sum | cut -d' ' -f1)" = "$(sha256sum "app/$f" | cut -d' ' -f1)" ] \
               || fail "assets/webapp/$f is missing or differs from app/$f"
           done

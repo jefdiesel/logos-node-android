@@ -2,8 +2,9 @@
  "files": {
   "bip39/LICENSE": "3e5a99dd01eaf19bdbbc4146245dab4a7791569467adc03a1790d91a7163d04f",
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
+  "bridge04.py": "d6e149b92314a95c8b6019e90a73ccd6d11f8c31821ec6fb3572a5561d3f1335",
   "index.html": "c9c8027b3b4edfa398d8759f207bf2fd438e3587c8cc12a5bdb160cfe95a2bb4",
-  "lez-versions.json": "78cf11560f419cd9e6c1dd52fa215f2d02ab48b6b50a4300035b472831575410",
+  "lez-versions.json": "128dc0c066e99c1185eeaf6e63b3fb1e1ff19520ec77fbac4ecaccd3e34b706c",
   "lez04.json": "4e9875421a6e965d45a06ca8324c7f7930cf27c598f492d353bfb5cc3e0d8cc0",
   "lez04.py": "22ef81189405560a9ed7c003c66d0b214450eb4d911eb17f2f24069cb0349fe4",
   "messages/VENDORED.txt": "6fbf95fc9f8f846e65996ac4c9e2179002b631af229d8c222ab19a4a756d98e0",
@@ -35,6 +36,7 @@
   "names/noble-hashes/argon2.js": "f39753324bdf2f484150731d24b1d71236f26bf10bedd594f7d190fcdfdefdc9",
   "names/noble-hashes/blake2.js": "03f00237bcc0b4d822a80f7c0ac22e42632c48e246c3b6da584e6452186e32f0",
   "names/noble-hashes/utils.js": "037ad49adb78168b6b699598fd33f85f7877456b1d28b4d032e2a1a16807947c",
+  "net04/bridge04.js": "6b5f7f981aa571eeb8f9988a1b5ad4cf7e0dde3112b553ee45c9dcb8cf9b9977",
   "net04/fonts/FiraCode-VF.ttf": "9335b082b3c7850d98a64b584f3417f65355f3471278bb5eeb8c6c0e8657aeeb",
   "net04/fonts/Gloock-Regular.ttf": "c3a67e0212f7da01764796ae721cb9bab3e122d142354f97cf9c63fb763e6d77",
   "net04/fonts/OFL-FiraCode.txt": "926041dac670e6922505e35ac1661a4e8d20f1ffeabbbcb5edb5544370702369",
@@ -57,8 +59,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "aff77f650106eeb56050f5488a4b0446faef566ab82f9089dda179729ac5b96b",
-  "signer04.py": "ac8e7826fcf132b53f51a2f3d9f6c75e180f7c319df9cbee63c184da6ba22dec"
+  "server.py": "99319fef17ad89d8c2b208ff2978e3e0095948e6e90be289fc9297aa30a6350e",
+  "signer04.py": "767ddc1c40fe25514afc8b5385c93b0386638ae19097416acda591c44d9b3577"
  },
  "version": "0.9.40"
 }

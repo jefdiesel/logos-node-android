@@ -13,12 +13,16 @@ import http.server, json, os, shutil, signal, sys, tempfile, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fixture_app  # noqa: E402  (the rc3 bridge test network: a test-only profile, tests/fixtures/profiles)
-APP = fixture_app.app_dir()
+# UI_PROFILE=official-041: the official v0.4.1 testnet's profile, with "Get LEZ from your Logos node" (bridge04_ui.mjs)
+PROFILE = os.environ.get("UI_PROFILE", "rc3-bridge")
+BRIDGE04 = PROFILE == "official-041"
+APP = fixture_app.app_dir(PROFILE)
 from fake_chain import tx_hash  # noqa: E402
 port = sys.argv[1]
 
 
 NOTES = {"a1" * 32: {"%064x" % 1: 30000000, "%064x" % 2: 400000}}
+DEPOSITS = []                                  # (BRIDGE04) the deposits the node was asked for
 FUNDED, BLOCKS = {}, []                       # transfers /wallet/fund built; blocks: [{"slot", "txs"}]
 nid = [100]
 
@@ -94,6 +98,11 @@ class Node(Out):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/channel/deposit":                 # (BRIDGE04) a deposit into LEZ: its notes leave the key
+            DEPOSITS.append(body)
+            for i in body["deposit"]["inputs"]:
+                notes.pop(i, None)
+            return self.out(200, {"hash": "de" * 32})
         if self.path == "/wallet/transactions/transfer-funds":
             big = max(notes, key=notes.get)
 
@@ -189,6 +198,9 @@ class Net04(Out):
                 self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw)))
                 self.end_headers(); self.wfile.write(raw)
                 return
+        if self.path == "/ctl/bridge04/arrive":           # (BRIDGE04) LEZ credits `amount` to the phone's account
+            BRIDGE_BAL[0] += int(body.get("amount", 0))
+            return self.out(200, {"balance": BRIDGE_BAL[0]})
         if self.path.startswith("/ctl/net04/"):
             NET04["mode"] = self.path.rsplit("/", 1)[1]
             if NET04["mode"] == "reset":
@@ -197,11 +209,19 @@ class Net04(Out):
         if NET04["mode"] == "down":
             return self.out(503, {"error": "down"})
         m, p = body.get("method"), body.get("params") or [None]
+        if BRIDGE04 and m == "getZoneId":
+            return self.out(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": "5a" * 32})
+        if BRIDGE04 and m == "getAccount" and p[0] == BRIDGE_ACCOUNT:
+            st = {"nonce": 0, "data": {"actor_states": {"11111111111111111111111111111111": list(BRIDGE_BAL[0].to_bytes(16, "little"))}}}
+            return self.out(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": st})
         res = NET04["channel"] if m == "getChannelId" else REC["height"] if m == "getLastBlockId" else NET04_ACCOUNTS.get(p[0]) if m == "getAccount" \
             else account_view(p[0].get("account_id"), p[0].get("program_account_id")) if m == "getAccountView" and isinstance(p[0], dict) else None
         self.out(200, {"jsonrpc": "2.0", "id": body.get("id"), "result": res})
 
 
+_vec = json.load(open(os.path.join(HERE, "vectors", "lez-v0.4.1.json")))["specific"]["public_id"]
+BRIDGE_ACCOUNT, BRIDGE_KEY = _vec["account"], "%02x" % _vec["key_type"] + _vec["key_commitment_hex"]   # (BRIDGE04) its LEZ account
+BRIDGE_BAL = [5000]
 net04 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Net04)
 threading.Thread(target=net04.serve_forever, daemon=True).start()
 node_api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Node)
@@ -230,6 +250,17 @@ os.makedirs(os.path.join(data, ".lez04-wallet", "cache"), mode=0o700)
 with open(os.path.join(data, ".lez04-wallet", "cache", "shortlist-9778bed4.bin"), "wb") as f:
     f.write(b"stand-in list")
 os.environ["NAMES04_BIN"] = os.path.join(bins, "libnames04.so")
+if BRIDGE04:                                             # the v0.4.1 wallet, set up: the vectors' account and its key
+    shutil.copy(os.path.join(HERE, "fake_names04_bin.py"), os.path.join(bins, "libnames041.so"))
+    os.chmod(os.path.join(bins, "libnames041.so"), 0o755)
+    w41 = os.path.join(data, ".lez04-wallet-v0.4.1")
+    os.makedirs(w41, mode=0o700, exist_ok=True)
+    with open(os.path.join(w41, "storage.json"), "w") as f:
+        f.write("{}")
+    with open(os.path.join(w41, "fake-initial-keys.json"), "w") as f:
+        json.dump({BRIDGE_ACCOUNT: BRIDGE_KEY}, f)
+    with open(os.path.join(data, "wallet-lez04-v0.4.1.json"), "w") as f:
+        json.dump({"accounts": [BRIDGE_ACCOUNT], "main": BRIDGE_ACCOUNT, "public_key": None}, f)
 if not SIGNER04:                                         # the phone's LEZ 0.4 wallet, set up already: OWN04 first
     with open(os.path.join(data, ".lez04-wallet", "storage.json"), "w") as f:
         f.write("{}")

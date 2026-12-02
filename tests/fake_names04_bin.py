@@ -110,6 +110,13 @@ def main():
         print("Account " + a + "\nBalance 0")
         if "--keys" in args:
             print("pk " + pk_of(a))
+            try:                                       # (LEZ versions with key rotation also print the initial key;
+                with open("fake-initial-keys.json") as f:   # the test puts the accounts' keys beside the wallet)
+                    k = json.load(f).get(a)
+                if k:
+                    print("initial key " + k)
+            except (OSError, ValueError):
+                pass
         return
     if args[:3] == ["wallet", "auth-transfer", "send"]:
         frm, amount = opt("--from")[len("Public/"):], int(opt("--amount"))

@@ -121,6 +121,8 @@ jobs:
         run: python3 tests/lez_versions_test.py && python3 tools/lez-signers.py && python3 tools/lez-signers.py --unpinned
       - name: Collectibles on LEZ 0.4 - NFT states from a real chain's bytes, holdings per account and program, an LNS name's NFT read from its record, their routes
         run: python3 tests/nft04_test.py
+      - name: Get LEZ from your Logos node - the plan, the deposit as names bridge makes it, following it to LEZ
+        run: python3 tests/bridge04_test.py
       - name: The LNS name card - its size rule (60 px to 12 characters, 36 px from 13, scaled), line breaks, what it draws where; the desktop's NFT words
         run: node tests/nft04_test.mjs
       - name: The LEZ 0.4 signer - the desktop's accounts from its recovery phrase (on stdin, never kept), sends (an account and its key as one item too), NFT receive and send, an LNS name's free NFT, the phone's own name registered and pointed here, the faucet once per wallet, the paced forwarder; through the app's routes
@@ -181,6 +183,8 @@ jobs:
         run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/nft04_ui.mjs
       - name: Sending on LEZ 0.4 at 360 px - the recovery phrase, the faucet, Send and Receive, Claim NFT (free) to the card, an NFT's Send and Receive sheets, nothing left after a lock
         run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/sign04_ui.mjs
+      - name: Get LEZ from your Logos node in a real browser - plan, deposit, on its way, arrived
+        run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/bridge04_ui.mjs
       - name: The lock - every way it comes, one lock that reloads the page; nothing left, nothing sent after it
         run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/lock_ui.mjs
       - name: WCAG AA text contrast on every screen, light and dark (lock, Wallet Logos and LEZ, Settings, NFTs, Messages)
