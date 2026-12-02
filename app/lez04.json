@@ -1,30 +1,30 @@
 {
-  "network": "bridge test network (LEZ 0.4)",
-  "lez_version": "v0.4.0-rc3",
-  "rpc_url": "https://lez.nameswallet.app/",
+  "network": "Logos LEZ testnet (official)",
+  "lez_version": "v0.4.1",
+  "rpc_url": "https://testnet.lez.logos.co/",
   "chain_id": null,
-  "zone_id": null,
+  "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
   "faucet_rpc_url": null,
-  "bridge_program": "JECKBkvoc2e3dC18Wm6zZJEC2BGMwUwLsdZiQzYTnUx7",
+  "bridge_program": null,
   "native_program": "11111111111111111111111111111111",
-  "symbols": {
-    "0x0000000000000000000000000000000000000000": "wETH",
-    "0xac207b9bfebf3ef7c26297ea6abadeeccc4aa71e": "dUSDC"
-  },
-  "lns_registry": "6Yxj5k8AiuBSuMAYVQFGrYKjJGUSSaWWgoB9D9XXN3gA",
-  "deed_nft_program": "CjrUpegdA1RjqDN43T8P19kAkwnD1quAkNkER8k3dw9G",
+  "symbols": {},
+  "lns_registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
+  "deed_nft_program": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
   "presets": [
     {
-      "id": "official",
       "network": "Logos LEZ testnet (official)",
+      "lez_version": "v0.4.1",
       "rpc_url": "https://testnet.lez.logos.co/",
-      "lez_version": null,
       "chain_id": null,
-      "zone_id": null,
-      "lns_registry": null,
-      "deed_nft_program": null,
+      "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
       "faucet_rpc_url": null,
-      "note": "Logos hasn't published this network's LEZ version, chain id, zone id or programs yet: fill them in when they do."
+      "bridge_program": null,
+      "native_program": "11111111111111111111111111111111",
+      "symbols": {},
+      "lns_registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
+      "deed_nft_program": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
+      "id": "official",
+      "note": "Logos LEZ v0.4.1 testnet; LNS registry v8 deployed 2026-12-02."
     }
   ]
 }

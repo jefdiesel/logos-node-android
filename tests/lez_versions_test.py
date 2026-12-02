@@ -269,7 +269,7 @@ check("every version names its wallet suffix, the default one ''", all("wallet_s
       and len({v["wallet_suffix"] for v in T["versions"].values()}) == len(T["versions"]))
 
 # ---- nothing else names a chain, a version or a program id ----
-SHIPPED_IDS = {SHIPPED[k] for k in ("lns_registry", "deed_nft_program", "bridge_program")}
+SHIPPED_IDS = {SHIPPED[k] for k in ("lns_registry", "deed_nft_program", "bridge_program") if SHIPPED.get(k)}
 host = SHIPPED["rpc_url"].split("//")[1].strip("/")
 skip = {"lez04.json", "lez-versions.json", "release.json"}
 offenders = []
