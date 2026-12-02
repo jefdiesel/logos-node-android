@@ -1,5 +1,16 @@
 # Changes
 
+## Android 0.5.40 (versionCode 51), web app 0.9.40
+
+- **Logos blockchain node 0.4.0** (the Eras hard fork activates at epoch 17, 2026-12-07 15:10 UTC; 0.3.x nodes stop
+  following the chain there). The app ships 0.4.0 with patch 0002 (the API on a private Unix socket) rebased onto it;
+  the Linux and Termux installs download 0.4.0. Patch 0001 (fast replay of the node's own blocks) doesn't apply to 0.4.0
+  and is set aside (`native/patches/not-rebased`).
+- **After the update the node syncs the chain again from the start** (0.4.0 keeps its blocks in a new database,
+  `state/db-v2`, and doesn't read 0.3's `state/db`): about an hour. The Wallet says so ("The node was updated and is
+  syncing the chain again…"), not an error. Once the node is Online the earlier database is removed, which frees its
+  space.
+
 ## Android 0.5.39 (versionCode 50), web app 0.9.39
 
 - **The official Logos LEZ v0.4.1 testnet is the one network the app ships with** (Jef): `https://testnet.lez.logos.co/`,

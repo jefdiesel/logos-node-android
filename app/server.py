@@ -8,7 +8,7 @@ Python standard library only. Wallet calls need a PIN that is set on first use.
 import base64, calendar, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-APP_VERSION = "0.9.39"
+APP_VERSION = "0.9.40"
 # APP_EMBEDDED=android: this app runs inside the Android app (embedded Python, page in a WebView).
 # Then it never updates or restarts itself (the Android app brings new versions), and fingerprint
 # unlock goes through the phone's own fingerprint check instead of a passkey. Unset: nothing changes.
@@ -263,6 +263,40 @@ def sync_status(st):
     c = info.get("cryptarchia_info", info) if code == 200 and isinstance(info, dict) else {}
     return classify_sync(st.get("state"), st.get("phase"), st.get("height"), c.get("slot", st.get("slot")),
                          t.get("current_slot"), t.get("slot_duration_ms"), sync_facts(c), time.time())
+
+
+# A node release with a new database layout (0.4.0: state/db-v2) doesn't read the earlier one (state/db): it syncs the
+# chain again from the start into its own, about an hour on the testnet. While both are there the node is in that
+# first sync after the update (said on the Wallet, not an error); once it is Online the earlier database is removed,
+# which frees its space (it is never read again; the node itself says it "can be removed").
+_resync_cleaned = []
+
+
+def node_resync(st=None):
+    """True while the node syncs again after an update to a new database layout: the earlier database (state/db) is
+    still there beside the node's current one (state/db-v<n>). `st`: the node's status; when it is Online, the earlier
+    database is removed (once, in the background) and this is False."""
+    state = os.path.join(os.path.dirname(NODE_CFG), "state")
+    try:
+        names = os.listdir(state)
+    except Exception:
+        return False
+    newer = [n for n in names if re.fullmatch(r"db-v[0-9]{1,3}", n) and os.path.isdir(os.path.join(state, n))]
+    if "db" not in names or not newer or not os.path.isdir(os.path.join(state, "db")):
+        return False
+    if st and st.get("state") == "Online" and not _resync_cleaned:
+        _resync_cleaned.append(True)
+
+        def clean():
+            try:
+                shutil.rmtree(os.path.join(state, "db"))
+                event("node: earlier database removed after the resync", None, kept=",".join(newer))
+            except Exception as e:
+                event("node: couldn't remove the earlier database", None, error=str(e)[:80])
+                _resync_cleaned.clear()
+        threading.Thread(target=clean, daemon=True).start()
+        return False
+    return True
 
 
 def node_waiting():
@@ -3998,6 +4032,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/status":
             st = node_status()
             out = {"node": st, "sync": sync_status(st)} if st else {"node": None, "waiting": node_waiting()}
+            out["resync"] = node_resync(st)
             out.update(version=APP_VERSION, update={"available": update_state["latest"]})
             if EMBEDDED:
                 out["embedded"] = "android"

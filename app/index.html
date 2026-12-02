@@ -573,7 +573,7 @@ $("l-amount").textContent = "Amount, in " + UNIT;
 const short = k => k.slice(0, 10) + "…" + k.slice(-8);
 let scanHandler = null;   // where a scan started from the Android app's scanner goes (see startScan)
 let locking = false;      // set by lockedNow(): the page is on its way to a fresh, locked load
-let token = null, nodeState = null, nodeInfo = null, nodeWaiting = null, prev = null, accts = [], pending = null, txTimer = null;
+let token = null, nodeState = null, nodeInfo = null, nodeWaiting = null, nodeResync = false, prev = null, accts = [], pending = null, txTimer = null;
 try { token = sessionStorage.getItem("session"); } catch (e) {}
 
 // An answer to a request made under a session that has ended since (a lock came in between), GET or POST, is
@@ -1045,7 +1045,7 @@ async function tickStatus() {
   const r = await api("/api/status");
   if (r.stale) return;                 // (answered after a lock: says nothing, not "stopped")
   const n = r.ok ? r.data.node : null;
-  nodeState = n ? n.state : null; nodeInfo = n; nodeWaiting = r.ok ? r.data.waiting : null;
+  nodeState = n ? n.state : null; nodeInfo = n; nodeWaiting = r.ok ? r.data.waiting : null; nodeResync = !!(r.ok && r.data.resync);
   const pill = $("pill");
   if (!n) {
     const w = r.ok ? r.data.waiting : null;
@@ -1285,6 +1285,7 @@ function syncNote() {
   const online = nodeState === "Online";
   const w = nodeWaiting;
   $("m-sync").textContent = online ? ""
+    : nodeResync ? "The node was updated and is syncing the chain again from the start, about an hour. The balance shows when it's done, and sending opens once it's online."
     : nodeInfo ? "The node is catching up, so the balance can be behind. Sending opens when it's online."
     : w && w.stopped ? "The blockchain node is stopped, so the balance can't be read."
       + (window.LogosAndroid && typeof window.LogosAndroid.openNode === "function" ? " Start it in Settings → Node." : "")
