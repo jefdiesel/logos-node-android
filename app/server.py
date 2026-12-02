@@ -3823,6 +3823,27 @@ def signer04():
     return _signer04[0]
 
 
+_bridge04 = []
+
+
+def bridge04():
+    """Getting LEZ from this phone's own Logos node (app/bridge04.py): made once, inside the Android app with the LEZ
+    reader and the signer (it credits the signer's account); None otherwise."""
+    if not EMBEDDED:
+        return None
+    if not _bridge04:
+        n, s4 = net04(), signer04()
+        try:
+            if n is None or s4 is None:
+                raise ValueError("no LEZ reader or signer")
+            import bridge04 as b4
+            _bridge04.append(b4.Bridge04(DATA_DIR, node, wallet_keys, n, net04_own, s4.initial_key_of,
+                                         event=lambda name, **d: event(name, None, **d)))
+        except Exception:
+            _bridge04.append(None)
+    return _bridge04[0]
+
+
 def signer04_mine():
     """The phone's LEZ 0.4 accounts (restored from the recovery phrase, and any it made since), or none."""
     s = signer04()
@@ -3954,7 +3975,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def public_file(path):
         """The page's own files, the same for everyone (from this repository): served without the app key, so a
         resource the WebView fetches without cookies still loads. Everything else needs it."""
-        return (path in ("/", "/manifest.webmanifest", "/net04/net04.js", "/net04/sign04.js", "/net04/name04.js", "/net04/nft.js", QR_FILE,
+        return (path in ("/", "/manifest.webmanifest", "/net04/net04.js", "/net04/sign04.js", "/net04/bridge04.js", "/net04/name04.js", "/net04/nft.js", QR_FILE,
                          "/lambda-192.png", "/lambda-512.png", "/lambda-maskable-512.png")
                 or bool(MESSAGES_FILE_RE.match(path)) or bool(NAMES_FILE_RE.match(path)) or path in NET04_FONTS)
 
@@ -3968,7 +3989,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "/api/update/apply", "/api/names/rpc", "/api/wallet/native-fingerprint",
                     "/api/messages/key", "/api/messages/name", "/api/messages/send", "/api/messages/inbox/delete",
                     "/api/messages/outbox", "/api/messages/outbox/retry", "/api/messages/outbox/delete",
-                    "/api/messages/store", "/api/wallet/net04/nft", "/api/wallet/net04/network"}
+                    "/api/messages/store", "/api/wallet/net04/nft", "/api/wallet/net04/network",
+                    "/api/wallet/bridge04/plan", "/api/wallet/bridge04/deposit"}
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
@@ -3988,7 +4010,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if messaging_on():                # the Messages panel, only where a messaging node can run
                     page = page.replace(b"</body>", b'<script type="module" src="/messages/messages.js"></script>\n</body>', 1)
                 if net04():                       # the bridge test network (LEZ 0.4), in the Android app; sending there
-                    sign = b'<script src="/net04/sign04.js"></script>\n<script src="/net04/name04.js"></script>\n' if signer04() else b""   # only with the 0.4 signer
+                    sign = b'<script src="/net04/sign04.js"></script>\n<script src="/net04/bridge04.js"></script>\n<script src="/net04/name04.js"></script>\n' if signer04() else b""   # only with the 0.4 signer
                     page = page.replace(b"</body>", b'<script src="/net04/net04.js"></script>\n' + sign + b'<script src="/net04/nft.js"></script>\n</body>', 1)
                 return self.reply(200, raw=page, ctype="text/html; charset=utf-8")
             except Exception:
@@ -4007,8 +4029,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(401, {"error": "locked"})
             code, obj = messaging_get(path, self.path)
             return self.reply(code, obj)
-        if path in ("/net04/net04.js", "/net04/sign04.js", "/net04/name04.js", "/net04/nft.js") or path in NET04_FONTS:
-            if not net04() or (path in ("/net04/sign04.js", "/net04/name04.js") and not signer04()):
+        if path in ("/net04/net04.js", "/net04/sign04.js", "/net04/bridge04.js", "/net04/name04.js", "/net04/nft.js") or path in NET04_FONTS:
+            if not net04() or (path in ("/net04/sign04.js", "/net04/bridge04.js", "/net04/name04.js") and not signer04()):
                 return self.reply(404, {"error": "not found"})
             try:
                 if path in NET04_FONTS:
@@ -4077,6 +4099,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             own, name, mine, extra = net04_own(), net04_name(), signer04_mine(), signer04_extra()
             n.nft_look(own, name, lns_name_id, mine, extra)   # reads again in the background, 30 s at most
             return self.reply(200, n.nft_view(own, name, mine, extra))
+        if path == "/api/wallet/bridge04":              # getting LEZ from this phone's own Logos node: keys, deposits
+            b4 = bridge04()
+            if not b4:
+                return self.reply(404, {"error": "not found"})
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            b4.follow()
+            out = b4.view()
+            out["keys"] = accounts() if out["available"] else []
+            return self.reply(200, out)
         if path == "/api/wallet/lez04":                 # the LEZ 0.4 signer: its accounts, its job, the faucet
             s4 = signer04()
             if not s4:
@@ -4359,6 +4391,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if code == 200:
                 n.nft_look(own, name, lns_name_id, mine, extra)
                 obj["view"] = n.nft_view(own, name, mine, extra)
+            return self.reply(code, obj)
+        if path in ("/api/wallet/bridge04/plan", "/api/wallet/bridge04/deposit"):   # LEZ from this phone's Logos node
+            b4 = bridge04()
+            if not b4:
+                return self.reply(404, {"error": "not found"})
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            code, obj = b4.plan(body) if path.endswith("/plan") else b4.deposit(body)
             return self.reply(code, obj)
         if path.startswith("/api/wallet/lez04/"):      # the LEZ 0.4 signer: restore, send, NFTs, the name's NFT, the faucet, remove
             s4 = signer04()

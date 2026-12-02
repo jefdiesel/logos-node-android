@@ -23,6 +23,7 @@
       "pda_prefix": "/LEE/v0.2/AccountId/PDA/",
       "vectors": "tests/vectors/lez-v0.4.0-rc3.json",
       "vectors_feature": "plain_signed",
+      "bridge_deposit": null,
       "signer": {
         "lib": "libnames04.so",
         "names_rev": "78b5896697ffacd5802b1c1e4701e4c9b129ac38",
@@ -67,6 +68,14 @@
       "pda_prefix": "/LEE/v0.2/AccountId/PDA/",
       "vectors": "tests/vectors/lez-v0.4.0.json",
       "vectors_feature": "keyed",
+      "bridge_deposit": {
+        "metadata": "initial_key",
+        "op_id_domain": "OPERATION_ID_V1",
+        "system_name_prefix": "/LEE/SystemUpgrader/v1/Name",
+        "receipt_seed_prefix": "/LEZ/v0.3/BridgeDepositReceipt/0",
+        "max_notes": 30,
+        "max_fee": 100000
+      },
       "signer": {
         "lib": "libnames040.so",
         "names_rev": "3a9ca90930c1d758542397e7e3f86c20c9bbf983",
@@ -106,6 +115,14 @@
       "pda_prefix": "/LEE/v0.2/AccountId/PDA/",
       "vectors": "tests/vectors/lez-v0.4.1.json",
       "vectors_feature": "zone_bound",
+      "bridge_deposit": {
+        "metadata": "initial_key",
+        "op_id_domain": "OPERATION_ID_V1",
+        "system_name_prefix": "/LEE/SystemUpgrader/v1/Name",
+        "receipt_seed_prefix": "/LEZ/v0.3/BridgeDepositReceipt/0",
+        "max_notes": 30,
+        "max_fee": 100000
+      },
       "signer": {
         "lib": "libnames041.so",
         "names_rev": "3a9ca90930c1d758542397e7e3f86c20c9bbf983",

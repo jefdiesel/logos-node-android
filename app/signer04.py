@@ -1166,6 +1166,19 @@ class Signer04:
         finally:
             self.change.release()
 
+    def initial_key_of(self, account):
+        """The account's initial key (66 hex: its type byte, then the 32-byte commitment), as the LEZ wallet of versions
+        with key rotation prints it (`wallet account get --keys`: "initial key <hex>"), or None. A bridge deposit names
+        the account by it (app/bridge04.py)."""
+        if not self.available() or not isinstance(account, str) or not ID_RE.fullmatch(account):
+            return None
+        try:
+            code, out, _ = self.run(["wallet", "account", "get", "--account-id", "Public/" + account, "--keys"], timeout=60)
+        except Exception:
+            return None
+        m = re.search(rb"^initial key ([0-9a-f]{66})\s*$", out, re.M) if code == 0 else None
+        return m.group(1).decode() if m else None
+
     def public_key_of(self, account):
         """The account's public key (64 hex), as `names wallet account get --keys` prints it (pk only, for a public
         account), or None."""

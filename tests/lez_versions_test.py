@@ -293,7 +293,7 @@ SHIPPED_IDS = {SHIPPED[k] for k in ("lns_registry", "deed_nft_program", "bridge_
 host = SHIPPED["rpc_url"].split("//")[1].strip("/")
 skip = {"lez04.json", "lez-versions.json", "release.json"}
 offenders = []
-scan = [os.path.join(APP, f) for f in ("lez04.py", "signer04.py", "server.py", "index.html")] + \
+scan = [os.path.join(APP, f) for f in ("lez04.py", "signer04.py", "bridge04.py", "server.py", "index.html")] + \
        [os.path.join(APP, "net04", f) for f in os.listdir(os.path.join(APP, "net04")) if f.endswith(".js")] + \
        [os.path.join(ROOT, "android/app/src/main/java/io/github/jefdiesel/logosnode", f)
         for f in os.listdir(os.path.join(ROOT, "android/app/src/main/java/io/github/jefdiesel/logosnode"))]
