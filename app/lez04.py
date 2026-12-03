@@ -237,6 +237,7 @@ class Reader:
         return self.b[self.i - n:self.i]
 
     def u8(self): return self.take(1)[0]
+    def u16(self): return int.from_bytes(self.take(2), "little")
     def u32(self): return int.from_bytes(self.take(4), "little")
     def u64(self): return int.from_bytes(self.take(8), "little")
     def u128(self): return int.from_bytes(self.take(16), "little")
@@ -456,6 +457,26 @@ def sha(*parts):
     return hashlib.sha256(b"".join(parts)).digest()
 
 
+def price_tier_for_len(length):
+    """Length-based pricing tier for a top-level name (LNS v7/v8): 0 (<=5), 1 (6-7), 2 (8+)."""
+    if length <= 5:
+        return 0
+    if length <= 7:
+        return 1
+    return 2
+
+
+def tiered_id(base_id, price_tier):
+    """On-chain LNS v7/v8 slot identifier for a top-level name, bound to its price tier."""
+    if not isinstance(base_id, (bytes, bytearray)) or len(base_id) != 32 or not 0 <= price_tier <= 2:
+        raise ValueError("bad name id or price tier")
+    return sha(b"logos-names/v7/tier/", bytes([price_tier]), bytes(base_id))
+
+
+def settings_address(registry):
+    return pda(registry, sha(b"logos-names/v5/config"))
+
+
 def record_address(registry, name_id):
     return pda(registry, sha(b"logos-names/v5/name/", name_id))
 
@@ -472,10 +493,33 @@ def deed_holding_address(registry, definition, owner):
     return pda(registry, sha(b"lns-deed/v1/holding/", b58decode(definition), owner))
 
 
-def decode_record(b):
-    """A name record under the LNS registry: {version, owner (32 bytes), expires (ms), claimed, deed: None or
-    {definition, nonce}}, or ValueError. Versions 3-6 have no deed (6 adds `claimed`); version 7 adds the deed
-    (names_core decode_record of the names project's deeds work)."""
+def decode_settings(b):
+    """The registry's settings (LNS versions 5-8): {version, admin, treasury, mode, ..., nft_program}."""
+    r = Reader(b)
+    version = r.u8()
+    if version < 5:
+        raise ValueError("settings older than this wallet reads")
+    admin, treasury = r.id(), r.id()
+    prices = [[r.u128() for _ in range(4)] for _ in range(3)] if version >= 7 else [r.u128() for _ in range(3)]
+    mode = r.u8()
+    deposits = [r.u128(), r.u128()]
+    out = {"version": version, "admin": admin, "treasury": treasury, "prices": prices, "mode": mode, "deposits": deposits,
+           "claims_root": None, "claims_until": 0, "claims_program": None, "premium_start": 0, "nft_program": None}
+    if version >= 6:
+        out.update(claims_root=r.take(32), claims_until=r.u64(), claims_program=r.id())
+    if version >= 8:
+        out.update(premium_start=r.u128(), nft_program=r.id())
+    r.done()
+    return out
+
+
+def decode_record(b, legacy=None):
+    """A name record under the LNS registry (versions 3-8), or ValueError.
+    - Versions 3-6 have no deed (6 adds `claimed`).
+    - Version 7 on a legacy (pre-tier) registry (`legacy=True`, or `legacy=None` for v7) adds `Option<(definition, nonce)>`.
+    - Version 7 on a tiered registry (`legacy=False`) and version 8 follow names_core's layout (names/names.js):
+      v7 adds `price_tier`, `generation`, `subname_sale`; v8 adds `nft_token_id`, `nft_shielded`, `listing`,
+      `listing_nonce`, `site_listed`."""
     r = Reader(b)
     version = r.u8()
     if version < 3:
@@ -483,15 +527,54 @@ def decode_record(b):
     owner, expires = r.take(32), r.u64()
     r.take(r.count(RECORD_SEALED_MAX))
     claimed = nft_flag(r) if version >= 6 else False
-    deed = None
-    if version >= 7:
+    out = {"version": version, "owner": owner, "expires": expires, "claimed": claimed, "deed": None}
+    if version >= 8 or (version >= 7 and legacy is False):
+        price_tier = r.u8()
+        generation = r.take(32)
+        sub_tag = r.u8()
+        if sub_tag == 1:
+            subname_sale = {"price": r.u128(), "payout": r.id()}
+        elif sub_tag == 0:
+            subname_sale = None
+        else:
+            raise ValueError("bad option")
+        out.update(price_tier=price_tier, generation=generation, subname_sale=subname_sale)
+        if version >= 8:
+            nft_token_id = r.take(32)
+            nft_shielded = nft_flag(r)
+            l_tag = r.u8()
+            if l_tag == 1:
+                l_price, l_pay_to = r.u128(), r.id()
+                e_tag = r.u8()
+                if e_tag == 1:
+                    l_exp = r.u64()
+                elif e_tag == 0:
+                    l_exp = None
+                else:
+                    raise ValueError("bad option")
+                listing = {"price": l_price, "pay_to": l_pay_to, "expires_at": l_exp, "nonce": r.u64(), "in_market": nft_flag(r)}
+            elif l_tag == 0:
+                listing = None
+            else:
+                raise ValueError("bad option")
+            listing_nonce = r.u64()
+            s_tag = r.u8()
+            if s_tag == 1:
+                site_listed = r.u16()
+            elif s_tag == 0:
+                site_listed = None
+            else:
+                raise ValueError("bad option")
+            out.update(nft_token_id=nft_token_id, nft_shielded=nft_shielded, listing=listing,
+                       listing_nonce=listing_nonce, site_listed=site_listed)
+    elif version >= 7:
         tag = r.u8()
         if tag == 1:
-            deed = {"definition": r.id(), "nonce": r.take(32)}
+            out["deed"] = {"definition": r.id(), "nonce": r.take(32)}
         elif tag != 0:
             raise ValueError("bad option")
     r.done()
-    return {"version": version, "owner": owner, "expires": expires, "claimed": claimed, "deed": deed}
+    return out
 
 
 DEED_TEXT = {
@@ -505,33 +588,54 @@ DEED_TEXT = {
 
 
 def read_deed(state_of, registry, nft_program, name, name_id, accounts, now_ms):
-    """The NFT of the LNS name `name` (its 32-byte id `name_id`), read from the name's record: the one function the
-    Collectibles page reads a name's NFT through.
+    """The NFT of the LNS name `name` (its 32-byte base id `name_id`), read from the name's record.
 
-    This follows the names project's LNS name NFT ("deed") design as of 2026-11-19, live on our LEZ 0.4 since then
-    (tests/nft04_test.py reads a claimed deed there); the design itself is not yet published.
-    `state_of(account, program)` -> bytes (b"" for none) reads one account. A card is drawn only when all of these
-    hold: the record is held (not lapsed) by the owner tag of one of `accounts`; it names a deed; the deed's definition
-    is the registry's PDA for this name and the record's nonce; the holder's deed account (the registry's PDA for the
-    definition and the owner tag) holds that definition's master with a balance of 1; and the definition reads as an
-    NFT definition. Anything else is said, never drawn."""
+    Tries the LNS v7/v8 tiered slot first (`slot_id = tiered_id(name_id, price_tier_for_len(len(name)))`), falling back
+    to the pre-tier bare `name_id` for older registries. On LNS v8, the registry is the source of truth: every top-level
+    name carries its tied `lez_nft` v3 `nft_token_id` and `nft_shielded` flag in `NameRecord` (with `nft_program` bound
+    in registry `Settings`, falling back to `nft_program`). On pre-v8 deed registries, verifies the legacy deed PDAs."""
     out = {"name": name, "status": "unregistered"}
     try:
-        raw = state_of(record_address(registry, name_id), registry)
+        slot_id = tiered_id(name_id, price_tier_for_len(len(name)))
+        raw = state_of(record_address(registry, slot_id), registry)
+        legacy, owner_id = False, slot_id
+        if not raw:
+            raw = state_of(record_address(registry, name_id), registry)
+            legacy, owner_id = True, name_id
         if not raw:
             return out
-        rec = decode_record(raw)
+        rec = decode_record(raw, legacy=legacy)
     except ValueError as e:
         return dict(out, status="unreadable", why=str(e)[:80])
     if rec["expires"] < now_ms:
         return dict(out, status="lapsed")
-    holder = next((a for a in accounts if owner_tag(name_id, a) == rec["owner"]), None)
+    holder = next((a for a in accounts if owner_tag(owner_id, a) == rec["owner"]), None)
     if holder is None:
         return dict(out, status="not_yours")
+    if not legacy and rec["version"] >= 8:
+        token_id = rec["nft_token_id"]
+        if token_id == bytes(32):
+            return dict(out, status="no_nft", holder=holder, version=rec["version"])
+        bound_prog = nft_program or ""
+        try:
+            sraw = state_of(settings_address(registry), registry)
+            if sraw:
+                srec = decode_settings(sraw)
+                if srec.get("nft_program"):
+                    bound_prog = srec["nft_program"]
+        except ValueError:
+            pass
+        token_hex = token_id.hex()
+        return dict(out, status="ok", holder=holder, definition=token_hex, token_id=token_hex,
+                    program=bound_prog, shielded=bool(rec["nft_shielded"]), version=rec["version"])
+    if not legacy and rec["version"] == 7:
+        return dict(out, status="no_nft", holder=holder, version=7)
     if rec["deed"] is None:
         return dict(out, status="no_nft", holder=holder)
     d = rec["deed"]
     try:
+        if not nft_program:
+            raise ValueError("no NFT program configured")
         if deed_definition_address(registry, name_id, d["nonce"]) != d["definition"]:
             raise ValueError("the record's NFT isn't this name's")
         holding = deed_holding_address(registry, d["definition"], rec["owner"])
@@ -547,16 +651,19 @@ def read_deed(state_of, registry, nft_program, name, name_id, accounts, now_ms):
 
 
 def lns_name(text):
-    """A name as typed (any case, a leading @ or lns:, an old .lez ending), in its one form, or ValueError."""
+    """A name as typed (any case, a leading @ or lns:/lns://, an old .lez ending), in its one form, or ValueError."""
     if not isinstance(text, str):
         raise ValueError("not text")
     t = text.strip().lower()
-    for p in ("@", "lns:"):
-        if t.startswith(p):
-            t = t[len(p):]
+    if t.startswith("lns://"):
+        t = t[6:]
+    elif t.startswith("lns:"):
+        t = t[4:]
+    if t.startswith("@"):
+        t = t[1:]
     if t.endswith(".lez"):
         t = t[:-4]
-    if not 1 <= len(t) <= 32 or not set(t) <= NAME_CHARS or t.startswith("-") or t.endswith("-"):
+    if not 1 <= len(t) <= 32 or not set(t) <= NAME_CHARS or t.startswith("-") or t.endswith("-") or "--" in t:
         raise ValueError("not an LNS name")
     return t
 
@@ -1052,7 +1159,7 @@ class Net04:
                 new["programs"].append(entry)
             now_ms = int(now * 1000)
             for n in self.nft_names(own_name):
-                nid = self.name_id(n, derive) if registry and deed_program else None
+                nid = self.name_id(n, derive) if registry else None
                 if nid is None:
                     new["names"].append({"name": n, "status": "no_id"})
                     continue
@@ -1090,12 +1197,16 @@ class Net04:
         the normal tier by its length (5-32 characters; a reserved one is refused by the registry when claimed), and
         each NFT an account of `mine` holds is marked `mine` (it can be sent)."""
         s = self.nft or {}
+        c = self.config()
         ch = s.get("channel") or self.state.get("channel")
         listed = self.nft_programs(ch)
         read = {e["program"]: e for e in s.get("programs", [])} if s.get("channel") == ch else {}
         slow = self.nft_reading and self.clock() - self.nft_last_try > NFT_DEADLINE + 5
         out = {"network": NETWORK, "read_at": s.get("read_at"), "unreachable": s.get("mismatch") or (UNREACHABLE_TEXT if s.get("unreachable") or slow else None),
                "note": None if s.get("read_at") or s.get("unreachable") else "Reading your NFTs… this updates in a moment.",
+               "registry": c.get("lns_registry") if isinstance(c.get("lns_registry"), str) else None,
+               "deed_program": c.get("deed_nft_program") if isinstance(c.get("deed_nft_program"), str) else None,
+               "accounts": [], "mine": list(mine),
                "programs": [], "collections": [], "groups": [], "ready": [], "names": []}
         groups = {}
         for p in listed:
@@ -1109,19 +1220,20 @@ class Net04:
                                       "state": h["state"], "print_balance": str(h["print_balance"]) if "print_balance" in h else None,
                                       "collection": h.get("collection"), "unreadable": h.get("why")})
                     if nft_holds(h):
-                        c = next((x for x in out["collections"] if x["program"] == p["program"] and x["definition"] == h["definition"]), None)
-                        if c is None:
+                        c_ent = next((x for x in out["collections"] if x["program"] == p["program"] and x["definition"] == h["definition"]), None)
+                        if c_ent is None:
                             col = h.get("collection")
                             out["collections"].append({"program": p["program"], "definition": h["definition"], "count": 1,
                                                        "title": col["name"] if col and col["name"] else "Unreadable collection " + short(h["definition"])})
                         else:
-                            c["count"] += 1
+                            c_ent["count"] += 1
                 elif h["state"] in ("master", "copy"):
                     out["ready"].append({"program": p["program"], "account": a, "definition": h["definition"], "collection": h.get("collection")})
         order = []
         for a in ([own] if own else []) + list(extra)[:8] + self.watched():
             if a not in order:
                 order.append(a)
+        out["accounts"] = order + [m for m in mine if m and m not in order]
         out["groups"] = [groups[a] for a in order if a in groups]
         names_read = {n["name"]: n for n in s.get("names", [])} if s.get("channel") == ch else {}
         for n in self.nft_names(own_name):
@@ -1129,11 +1241,22 @@ class Net04:
             row = {"name": n, "own": n == own_name, "status": r["status"] or "not_read",
                    "text": DEED_TEXT.get(r["status"]) if r["status"] else "Not read yet."}
             if r["status"] == "ok":
-                row.update(holder=r["holder"], definition=r["definition"], holding=r["holding"], program=r["program"])
+                row.update(holder=r["holder"], definition=r["definition"], program=r["program"])
+                if r.get("holding"):
+                    row["holding"] = r["holding"]
+                if r.get("token_id"):
+                    row["token_id"] = r["token_id"]
+                if r.get("shielded"):
+                    row["shielded"] = True
+                if r.get("version") is not None:
+                    row["version"] = r["version"]
             elif r["status"] == "no_nft" and r.get("holder"):
                 row["holder"] = r["holder"]
-                row["claim"] = r["holder"] in mine and 5 <= len(n) <= 32
-                if r["holder"] in mine and len(n) < 5:
+                is_v8 = (r.get("version") or 0) >= 8
+                row["claim"] = (not is_v8) and r["holder"] in mine and 5 <= len(n) <= 32
+                if is_v8:
+                    row["text"] = "No NFT for this name."
+                elif r["holder"] in mine and len(n) < 5:
                     row["text"] = "Locked (one to four characters): it has no NFT."
             out["names"].append(row)
         return out

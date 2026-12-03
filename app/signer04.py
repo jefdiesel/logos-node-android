@@ -1427,17 +1427,23 @@ class Signer04:
 
     def held_here(self, name):
         """Whether the name's record on the network is held by this wallet's first account (True), held by someone
-        else (False), or not there / unreadable (None)."""
+        else (False), or not there / unreadable (None). Checks the LNS v7/v8 tiered slot first, then the legacy bare id."""
         import lez04
         reg, main, nid = self.config().get("lns_registry"), self.state()["main"], self.name_id(name)
         if not isinstance(reg, str) or not ID_RE.fullmatch(reg) or not main or nid is None:
             return None
         try:
-            acct = self.rpc("getAccountView", [{"account_id": lez04.record_address(reg, nid), "program_account_id": reg}])
+            slot = lez04.tiered_id(nid, lez04.price_tier_for_len(len(name)))
+            acct = self.rpc("getAccountView", [{"account_id": lez04.record_address(reg, slot), "program_account_id": reg}])
             raw = (lez04.actor_states(acct) or {}).get(reg, b"")
+            legacy, owner_id = False, slot
+            if not raw:
+                acct = self.rpc("getAccountView", [{"account_id": lez04.record_address(reg, nid), "program_account_id": reg}])
+                raw = (lez04.actor_states(acct) or {}).get(reg, b"")
+                legacy, owner_id = True, nid
             if not raw:
                 return None
-            return lez04.decode_record(raw)["owner"] == lez04.owner_tag(nid, main)
+            return lez04.decode_record(raw, legacy=legacy)["owner"] == lez04.owner_tag(owner_id, main)
         except Exception:
             return None
 

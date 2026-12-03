@@ -88,5 +88,112 @@ check("names.js: the owner tag of alice for the phone's account is lez04.owner_t
 // and our rc3 registry's deed records went separate ways; names.js reads the former, lez04.decode_record the latter)
 const rec = N.decodeNameRecord(Uint8Array.from(Buffer.from("06" + "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2" + "15cd5b0700000000" + "06000000" + Buffer.from("sealed").toString("hex") + "00", "hex")));
 check("names.js reads a record's version, owner tag, expiry and sealed bytes where lez04.decode_record does", rec.version === 6 && rec.ownerTag === "b379ab75c5db642fee925cb72c6714f4c277027c96bbe5535c90642add9fb7f2" && String(rec.expires) === "123456789" && Buffer.from(rec.sealed).toString() === "sealed", rec);
+
+// ---- LNS v8 name card reader (tiered slot ids, NameRecord v8, tied lez_nft v3 token) ----
+const u32le = v => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0, 0); return b; };
+const u64le = v => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(v), 0); return b; };
+const u128le = v => { const b = Buffer.alloc(16); let x = BigInt(v); for (let i = 0; i < 16; i++) { b[i] = Number(x & 0xffn); x >>= 8n; } return b; };
+function encodeV8Record({ ownerTagHex, expires = (1n << 64n) - 1n, sealed = Buffer.from("sealed"), claimed = false, priceTier = 0,
+  generationHex = "11".repeat(32), subnameSale = null, nftTokenIdHex = "a5".repeat(32), nftShielded = false,
+  listing = null, listingNonce = 0n, siteListed = null }) {
+  const parts = [Buffer.of(8), Buffer.from(ownerTagHex, "hex"), u64le(expires), u32le(sealed.length), sealed,
+    Buffer.of(claimed ? 1 : 0), Buffer.of(priceTier), Buffer.from(generationHex, "hex")];
+  parts.push(subnameSale ? Buffer.concat([Buffer.of(1), u128le(subnameSale.price), Buffer.from(N.base58Decode(subnameSale.payout))]) : Buffer.of(0));
+  parts.push(Buffer.from(nftTokenIdHex, "hex"), Buffer.of(nftShielded ? 1 : 0));
+  if (listing) {
+    parts.push(Buffer.of(1), u128le(listing.price), Buffer.from(N.base58Decode(listing.payTo)),
+      listing.expiresAt == null ? Buffer.of(0) : Buffer.concat([Buffer.of(1), u64le(listing.expiresAt)]),
+      u64le(listing.nonce), Buffer.of(listing.inMarket ? 1 : 0));
+  } else parts.push(Buffer.of(0));
+  parts.push(u64le(listingNonce));
+  parts.push(siteListed == null ? Buffer.of(0) : Buffer.of(1, siteListed & 0xff, (siteListed >>> 8) & 0xff));
+  return Uint8Array.from(Buffer.concat(parts));
+}
+function encodeV8Settings({ admin, treasury, nftProgram, premiumStart = 0n }) {
+  const prices = Array.from({ length: 12 }, () => u128le(1_000_000n));
+  return Uint8Array.from(Buffer.concat([Buffer.of(8), Buffer.from(N.base58Decode(admin)), Buffer.from(N.base58Decode(treasury)),
+    ...prices, Buffer.of(0), u128le(0n), u128le(0n), Buffer.alloc(32), u64le(0n), Buffer.from(N.base58Decode(admin)),
+    u128le(premiumStart), Buffer.from(N.base58Decode(nftProgram))]));
+}
+
+const V8_REG = "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U";
+const V8_NFT = "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po";
+const OWN = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+const OTHER = "CCVd76Tk3WvFb63Wbuu4exMeLRTbSuMWHqxuvysapKnk";
+const TOKEN_HEX = "a5".repeat(32);
+const NOW_MS = 1_800_000_000_000;
+const ALICE_TIER = N.priceTierForLen("alice".length);
+const ALICE_SLOT = await N.tieredId(ALICE, ALICE_TIER);
+const ALICE_V8_ADDR = await N.recordAddress(V8_REG, ALICE_SLOT);
+const ALICE_V8_OWNER = await N.ownerTag(ALICE_SLOT, OWN);
+const SETTINGS_ADDR = await N.settingsAddress(V8_REG);
+check("v8: alice (5 chars) is tier 0 and its tiered slot differs from its bare id", ALICE_TIER === 0 && Buffer.from(ALICE_SLOT).toString("hex") !== Buffer.from(ALICE).toString("hex"));
+check("v8: tiered record address differs from legacy bare-id address", ALICE_V8_ADDR !== (await N.recordAddress(V8_REG, ALICE)));
+
+const v8Full = encodeV8Record({
+  ownerTagHex: ALICE_V8_OWNER, expires: (1n << 64n) - 1n, claimed: true, priceTier: ALICE_TIER,
+  subnameSale: { price: 500_000n, payout: OWN }, nftTokenIdHex: TOKEN_HEX, nftShielded: true,
+  listing: { price: 9_000_000n, payTo: OWN, expiresAt: BigInt(NOW_MS + 86_400_000), nonce: 7n, inMarket: true },
+  listingNonce: 7n, siteListed: 3,
+});
+const decV8 = N.decodeNameRecord(v8Full);
+check("v8: decodeNameRecord decodes every v8 field (ownerTag, priceTier, nftTokenId, nftShielded, listing, siteListed)",
+  decV8.version === 8 && decV8.ownerTag === ALICE_V8_OWNER && decV8.claimed === true && decV8.priceTier === 0
+  && decV8.nftTokenId === TOKEN_HEX && decV8.nftShielded === true && decV8.listing && decV8.listing.price === 9_000_000n
+  && decV8.listing.payTo === OWN && decV8.listing.inMarket === true && decV8.listingNonce === 7 && decV8.siteListed === 3, decV8);
+const settingsRaw = encodeV8Settings({ admin: OWN, treasury: OTHER, nftProgram: V8_NFT, premiumStart: 1234n });
+const decSettings = N.decodeSettings(settingsRaw);
+check("v8: decodeSettings reads bound lez_nft v3 program id", decSettings.version === 8 && decSettings.nftProgram === V8_NFT && decSettings.premiumStart === 1234n, decSettings);
+
+const states = new Map([[ALICE_V8_ADDR, encodeV8Record({ ownerTagHex: ALICE_V8_OWNER, nftTokenIdHex: TOKEN_HEX })], [SETTINGS_ADDR, settingsRaw]]);
+const rpcCalls = [];
+let rpcFail = false;
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (url, opt) => {
+  const body = JSON.parse(opt.body);
+  rpcCalls.push(body);
+  if (rpcFail) return { ok: false, status: 502, async json() { return {}; } };
+  const q = body.params[0];
+  const bytes = q.program_account_id === V8_REG ? states.get(q.account_id) : null;
+  const result = bytes ? { nonce: 0, data: { actor_states: { [V8_REG]: Array.from(bytes) } } } : null;
+  return { ok: true, status: 200, async json() { return { jsonrpc: "2.0", id: body.id, result }; } };
+};
+try {
+  const deriveCache = new Map();
+  const settingsCache = new Map();
+  const r1 = await C.readNameCard(N, "/api/names/rpc", V8_REG, "", "Alice.lez", [OTHER, OWN], { nowMs: NOW_MS, deriveCache, settingsCache });
+  check("v8 readNameCard: active permanent v8 name resolves via names.js with Settings nftProgram",
+    r1.status === "ok" && r1.name === "alice" && r1.holder === OWN && r1.definition === TOKEN_HEX && r1.token_id === TOKEN_HEX
+    && r1.program === V8_NFT && r1.shielded === false && r1.version === 8, r1);
+  check("v8 readNameCard: deriveName cached base id matches `names address alice`",
+    deriveCache.has("alice") && Buffer.from(deriveCache.get("alice")).equals(Buffer.from(ALICE)));
+  const before = rpcCalls.length;
+  const r2 = await C.readNameCard(N, "/api/names/rpc", V8_REG, "", "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache });
+  check("v8 readNameCard: cached settings avoids re-fetching registry Settings", r2.status === "ok" && rpcCalls.length - before === 1, rpcCalls.length - before);
+  states.set(ALICE_V8_ADDR, v8Full);
+  const rShield = await C.readNameCard(N, "/api/names/rpc", V8_REG, "", "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache });
+  check("v8 readNameCard: shielded v8 name marks shielded=true", rShield.status === "ok" && rShield.shielded === true && rShield.definition === TOKEN_HEX, rShield);
+  states.set(ALICE_V8_ADDR, encodeV8Record({ ownerTagHex: ALICE_V8_OWNER, expires: BigInt(NOW_MS - 1), nftTokenIdHex: TOKEN_HEX }));
+  check("v8 readNameCard: lapsed v8 name reports lapsed", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "lapsed");
+  states.set(ALICE_V8_ADDR, encodeV8Record({ ownerTagHex: ALICE_V8_OWNER, nftTokenIdHex: TOKEN_HEX }));
+  check("v8 readNameCard: held by another account reports not_yours", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "alice", [OTHER], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "not_yours");
+  states.set(ALICE_V8_ADDR, encodeV8Record({ ownerTagHex: ALICE_V8_OWNER, nftTokenIdHex: "00".repeat(32) }));
+  check("v8 readNameCard: all-zero nftTokenId reports no_nft", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "no_nft");
+  states.set(ALICE_V8_ADDR, Uint8Array.of(8, 1, 2, 3));
+  check("v8 readNameCard: truncated v8 record reports unreadable", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "unreadable");
+  states.delete(ALICE_V8_ADDR);
+  check("v8 readNameCard: empty tiered slot reports unregistered", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "unregistered");
+  rpcFail = true;
+  check("v8 readNameCard: RPC error reports unreachable", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "unreachable");
+  rpcFail = false;
+  check("v8 readNameCard: subname is refused (no tied NFT)", (await C.readNameCard(N, "/api/names/rpc", V8_REG, V8_NFT, "blog.alice", [OWN], { nowMs: NOW_MS, deriveCache, settingsCache })).status === "unreadable");
+} finally {
+  globalThis.fetch = realFetch;
+}
+check("mergeNameRow: v8 ok replaces server unregistered/no_id and keeps own",
+  (() => { const m = C.mergeNameRow({ name: "alice", own: true, status: "unregistered" }, { name: "alice", status: "ok", holder: OWN, definition: TOKEN_HEX }); return m.status === "ok" && m.own === true; })());
+check("mergeNameRow: empty v8 slot keeps legacy rc3 server ok/no_nft row",
+  C.mergeNameRow({ name: "alice", own: false, status: "ok", holder: OWN, definition: "DEF" }, { name: "alice", status: "unregistered" }).status === "ok"
+  && C.mergeNameRow({ name: "alice", own: false, status: "no_nft", holder: OWN, claim: true }, { name: "alice", status: "unregistered" }).claim === true);
 console.log(fails ? fails + " FAILED" : "all checks passed");
 process.exit(fails ? 1 : 0);

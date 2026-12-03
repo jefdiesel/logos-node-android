@@ -9,7 +9,8 @@
 //   holds in the normal tier with no NFT yet; all public, each press followed until it ends. Print and Burn: not here.
 //   Without the signer it is view-only, as before.
 // - An LNS name's NFT sits in an account only the LNS registry controls, so it is read from the name's record
-//   (lez04.read_deed), never found by a holdings scan. Its card is drawn here, on the phone, with the holder's own
+//   via the v8 resolver (/names/names.js through /api/names/rpc, with lez04.read_deed on the server as fallback),
+//   never found by a holdings scan. Its card is drawn here, on the phone, with the holder's own
 //   name (design: LNS name card, approved 2026-11-19): forest green, Gloock for the name, λ top right, a yellow rule,
 //   the η mark and nameswallet.app bottom right. The fonts are bundled (net04/fonts, OFL); nothing loads from the web.
 // - A lock empties all of it, the drawn cards too (NFT04.lock, called by net04.js).
@@ -107,6 +108,85 @@
     ctx.restore();
     return { lines, size: sz };
   };
+
+  // ---- LNS v8 name card reader (uses the v8 helpers in /names/names.js directly; no second decoder) ----------------
+  CORE.DEED_TEXT = {
+    unregistered: "Not registered on this network.",
+    lapsed: "Its registration has run out on this network.",
+    not_yours: "Held by an account this phone doesn't show. Watch that account in Settings → Network to see its card.",
+    no_nft: "No NFT claimed for this name yet.",
+    no_nft_v8: "No NFT for this name.",
+    unreadable: "This name's NFT can't be read, so no card is shown.",
+    unreachable: "Can't reach the name service right now.",
+  };
+
+  /// Reads one top-level LNS v8 name record and its tied lez_nft v3 token metadata using `N` (/names/names.js).
+  /// `opts`: `{ nowMs, deriveCache (Map<name, Uint8Array>), settingsCache (Map<registry, string|null>) }`.
+  CORE.readNameCard = async (N, rpcUrl, registry, nftProgram, name, accounts, opts = {}) => {
+    const clean = N.normalizeName(name || "");
+    if (!N.isValidLabel(clean)) return { name: clean || String(name || ""), status: "unreadable", text: CORE.DEED_TEXT.unreadable };
+    if (!registry) return { name: clean, status: "unreachable", text: CORE.DEED_TEXT.unreachable };
+    const nowMs = opts.nowMs === undefined ? Date.now() : opts.nowMs;
+    let baseId = opts.deriveCache && opts.deriveCache.get(clean);
+    if (!baseId) {
+      const d = await N.deriveName(clean);
+      baseId = d.id;
+      if (opts.deriveCache) opts.deriveCache.set(clean, baseId);
+    }
+    const slotId = await N.tieredId(baseId, N.priceTierForLen(clean.length));
+    const addr = await N.recordAddress(registry, slotId);
+    let bytes;
+    try { bytes = await N.readActorState(rpcUrl, registry, addr); }
+    catch (e) { return { name: clean, status: "unreachable", text: CORE.DEED_TEXT.unreachable }; }
+    if (!bytes.length) return { name: clean, status: "unregistered", text: CORE.DEED_TEXT.unregistered };
+    let record;
+    try { record = N.decodeNameRecord(bytes); }
+    catch (e) { return { name: clean, status: "unreadable", why: String(e && e.message || e).slice(0, 80), text: CORE.DEED_TEXT.unreadable }; }
+    if (record.version < 3) return { name: clean, status: "unreadable", text: CORE.DEED_TEXT.unreadable };
+    const permanent = record.expires >= Number.MAX_SAFE_INTEGER;
+    if (!permanent && record.expires <= nowMs) return { name: clean, status: "lapsed", text: CORE.DEED_TEXT.lapsed };
+    let holder = null;
+    for (const acct of accounts || []) {
+      if (!acct) continue;
+      try { if ((await N.ownerTag(slotId, acct)) === record.ownerTag) { holder = acct; break; } } catch (e) {}
+    }
+    if (!holder) return { name: clean, status: "not_yours", text: CORE.DEED_TEXT.not_yours };
+    if (record.version >= 8) {
+      const tokenId = typeof record.nftTokenId === "string" ? record.nftTokenId : "";
+      if (!/^[0-9a-f]{64}$/.test(tokenId) || /^0+$/.test(tokenId)) {
+        return { name: clean, status: "no_nft", holder, version: record.version, text: CORE.DEED_TEXT.no_nft_v8 };
+      }
+      let boundProg = null;
+      if (opts.settingsCache && opts.settingsCache.has(registry)) {
+        boundProg = opts.settingsCache.get(registry);
+      } else {
+        try {
+          const sbytes = await N.readActorState(rpcUrl, registry, await N.settingsAddress(registry));
+          if (sbytes.length) {
+            const s = N.decodeSettings(sbytes);
+            if (s && typeof s.nftProgram === "string" && s.nftProgram) boundProg = s.nftProgram;
+          }
+          if (opts.settingsCache) opts.settingsCache.set(registry, boundProg);
+        } catch (e) {}
+      }
+      return {
+        name: clean, status: "ok", holder, definition: tokenId, token_id: tokenId,
+        program: boundProg || nftProgram || "", shielded: Boolean(record.nftShielded), version: record.version,
+      };
+    }
+    return { name: clean, status: "no_nft", holder, version: record.version, text: CORE.DEED_TEXT.no_nft };
+  };
+
+  /// Combines a server-side name row with a browser-read LNS v8 row (preserving legacy pre-v7 server results).
+  CORE.mergeNameRow = (serverRow, v8Row) => {
+    if (!v8Row) return serverRow;
+    const own = Boolean(serverRow && serverRow.own);
+    const st = serverRow && serverRow.status;
+    if (v8Row.status === "unregistered" && (st === "ok" || st === "no_nft" || st === "lapsed" || st === "not_yours")) return serverRow;
+    if (v8Row.status === "unreachable" && st && st !== "not_read" && st !== "no_id") return serverRow;
+    return Object.assign({}, v8Row, { own });
+  };
+
   globalThis.NFT04CORE = CORE;
   if (typeof document === "undefined" || !window.NET04) return;
 
@@ -184,7 +264,34 @@
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const fact = (label, value, full) => { const r = el("div", "n4-f"); r.append(el("span", null, label), el("span", "v", value)); if (full) r.append(copyBtn(full, "Copy")); return r; };
-  let gen = 0, busy = false, timer = null, last = null;
+  let gen = 0, busy = false, timer = null, last = null, v8Seq = 0, namesMod = null;
+  const deriveCache = new Map(), settingsCache = new Map(), v8Cache = new Map();
+  const namesLib = async () => namesMod || (namesMod = await import("/names/names.js"));
+  const registryOf = d => (d && d.registry) || (typeof namesProgram === "string" && namesProgram) || "";
+  const applyV8Cache = d => {
+    const reg = registryOf(d);
+    if (!reg || !d || !Array.isArray(d.names)) return d;
+    return Object.assign({}, d, { names: d.names.map(row => CORE.mergeNameRow(row, v8Cache.get(reg + ":" + row.name))) });
+  };
+  async function refreshNamesV8(d, g) {
+    const reg = registryOf(d);
+    if (!reg || !d || !Array.isArray(d.names) || !d.names.length) return;
+    const seq = ++v8Seq;
+    let N;
+    try { N = await namesLib(); } catch (e) { return; }
+    if (g !== gen || seq !== v8Seq || $("v-open").hidden) return;
+    const accounts = Array.isArray(d.accounts) ? d.accounts : [], deedProg = d.deed_program || "";
+    const out = [];
+    for (const row of d.names) {
+      const res = await CORE.readNameCard(N, NAMES_RPC, reg, deedProg, row.name, accounts, { deriveCache, settingsCache });
+      if (g !== gen || seq !== v8Seq || $("v-open").hidden) return;
+      v8Cache.set(reg + ":" + row.name, res);
+      out.push(CORE.mergeNameRow(row, res));
+    }
+    const updated = Object.assign({}, d, { names: out });
+    if (window.SIGN04 && window.SIGN04.running()) last = updated;
+    else if (open() || namesShown()) render(updated);
+  }
   const open = () => !view.hidden;
   const onScreen = () => open() && !$("v-open").hidden;
   // Settings > Names shows "Names you hold" (moved there when the signer is here): read for it too
@@ -238,9 +345,9 @@
     box.append(el("p", "t", n.name));
     if (n.status === "ok") {
       card(n.name).then(c => { if (box.isConnected) box.insertBefore(c, box.children[1] || null); });
-      box.append(el("p", "k", "Its NFT, held for it by the LNS registry. It moves with the name."));
-      box.append(fact("Holder", CORE.accountShown(n.holder), n.holder), fact("NFT ID", CORE.idShown(n.definition), n.definition),
-        fact("Program", CORE.idShown(n.program), n.program));
+      box.append(el("p", "k", n.shielded ? "Its NFT is shielded in a private deed. It moves with the name." : "Its NFT, held for it by the LNS registry. It moves with the name."));
+      box.append(fact("Holder", CORE.accountShown(n.holder), n.holder), fact("NFT ID", CORE.idShown(n.definition), n.definition));
+      if (n.program) box.append(fact("Program", CORE.idShown(n.program), n.program));
     } else {
       box.append(el("p", n.status === "unreadable" ? "k bad" : "k", n.text || "Not read yet."));
       if (n.claim && signs()) {
@@ -370,12 +477,12 @@
       const r = await api("/api/wallet/net04/nft");
       if (g !== gen || r.stale || !(quiet || open() || namesShown()) || $("v-open").hidden) return;
       if (r.status === 401) return lockedNow();
-      if (r.ok && window.SIGN04 && window.SIGN04.running()) last = r.data;      // (a press is followed: drawn when it ends)
+      if (r.ok && window.SIGN04 && window.SIGN04.running()) last = applyV8Cache(r.data);      // (a press is followed: drawn when it ends)
       else if (r.ok && quiet && !(open() || namesShown())) {      // (the Wallet's card asked: the list only, nothing drawn)
         namesKnown = Array.isArray(r.data.names) ? r.data.names.map(n => n.name) : null;
         if (typeof nameNudge === "function" && window.SIGN04) nameNudge(window.SIGN04.view());
       }
-      else if (r.ok) render(r.data);
+      else if (r.ok) { render(applyV8Cache(r.data)); refreshNamesV8(r.data, g); }
       else { $("n4-col-state").hidden = false; $("n4-col-state").textContent = r.data.error || "Can't read LEZ 0.4 now."; }
     } finally { busy = false; }
   }
@@ -390,7 +497,12 @@
     if (r.status === 401) return lockedNow();
     if (!r.ok) { msg.className = "msg bad"; msg.textContent = r.data.error || "That didn't work. Try again."; return; }
     msg.className = "msg ok"; msg.textContent = r.data.said || "Done.";
-    if (r.data.view) render(r.data.view);
+    if (body && body.remove_name) {
+      const rm = String(body.remove_name).trim().toLowerCase();
+      deriveCache.delete(rm);
+      for (const k of Array.from(v8Cache.keys())) if (k.endsWith(":" + rm)) v8Cache.delete(k);
+    }
+    if (r.data.view) render(applyV8Cache(r.data.view));
     load(true);
     setTimeout(() => { if (g === gen) load(true); }, 3000);
   }
@@ -404,7 +516,8 @@
 
   // a lock: nothing stays, the drawn cards neither
   function lock() {
-    gen++; last = null; namesKnown = null;
+    gen++; v8Seq++; last = null; namesKnown = null;
+    deriveCache.clear(); settingsCache.clear(); v8Cache.clear();
     for (const c of view.querySelectorAll("canvas")) { try { c.width = 0; c.height = 0; } catch (e) {} c.remove(); }
     for (const c of document.querySelectorAll("#n4-names canvas")) { try { c.width = 0; c.height = 0; } catch (e) {} c.remove(); }
     for (const id of ["n4-names", "n4-colls", "n4-groups", "n4-grid", "n4-ready", "n4-progs", "n4-name-m", "n4-prog-m", "n4-col-state", "n4-send-m"]) $(id).replaceChildren();

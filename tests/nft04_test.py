@@ -288,6 +288,107 @@ nn = reader(deed_chain())
 nn.nft_refresh(OWN, "alice", lambda name: None)
 check("no id (no names command line): said, no card", nn.nft_view(OWN, "alice")["names"][0]["status"] == "no_id")
 
+# ---- part 3b: LNS v8 records (tiered slot ids, NameRecord v8, tied lez_nft v3 tokens) --------------------------------
+V8_REG = "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U"
+V8_NFT = "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po"
+V8_TOKEN = bytes([0xa5] * 32)
+V8_GEN = bytes([0x11] * 32)
+check("v8: price_tier_for_len maps <=5 -> 0, 6-7 -> 1, 8+ -> 2",
+      [lez04.price_tier_for_len(x) for x in (1, 5, 6, 7, 8, 32)] == [0, 0, 1, 1, 2, 2])
+ALICE_SLOT = lez04.tiered_id(ALICE, lez04.price_tier_for_len(len("alice")))
+ALICE_V8_TAG = lez04.owner_tag(ALICE_SLOT, OWN)
+check("v8: tiered_id matches SHA-256('logos-names/v7/tier/' || tier || base_id) and differs from bare id",
+      ALICE_SLOT == hashlib.sha256(b"logos-names/v7/tier/\x00" + ALICE).digest() and ALICE_SLOT != ALICE)
+
+
+def _bad_lns_name(s):
+    try:
+        lez04.lns_name(s)
+        return False
+    except ValueError:
+        return True
+
+
+check("v8: lns_name accepts lns:// and rejects '--'", lez04.lns_name("lns://Alice.lez") == "alice" and _bad_lns_name("a--b"))
+
+
+def v8_record(owner=ALICE_V8_TAG, expires=2 ** 64 - 1, sealed=b"sealed!", claimed=0, price_tier=0,
+              generation=V8_GEN, subname_sale=None, nft_token_id=V8_TOKEN, nft_shielded=0,
+              listing=None, listing_nonce=0, site_listed=None):
+    b = (b"\x08" + owner + expires.to_bytes(8, "little") + len(sealed).to_bytes(4, "little") + sealed
+         + bytes([claimed, price_tier]) + generation)
+    b += (b"\x01" + subname_sale[0].to_bytes(16, "little") + unb58(subname_sale[1])) if subname_sale else b"\x00"
+    b += nft_token_id + bytes([nft_shielded])
+    if listing:
+        price, pay_to, exp_at, lnonce, in_mkt = listing
+        b += b"\x01" + price.to_bytes(16, "little") + unb58(pay_to)
+        b += (b"\x01" + exp_at.to_bytes(8, "little")) if exp_at is not None else b"\x00"
+        b += lnonce.to_bytes(8, "little") + bytes([1 if in_mkt else 0])
+    else:
+        b += b"\x00"
+    b += listing_nonce.to_bytes(8, "little")
+    b += (b"\x01" + site_listed.to_bytes(2, "little")) if site_listed is not None else b"\x00"
+    return b
+
+
+def v8_settings(admin=OWN, treasury=BASECAMP, nft_program=V8_NFT, premium_start=0):
+    return (b"\x08" + unb58(admin) + unb58(treasury) + b"".join((1_000_000).to_bytes(16, "little") for _ in range(12))
+            + b"\x00" + bytes(32) + bytes(32) + bytes(8) + unb58(admin)
+            + premium_start.to_bytes(16, "little") + unb58(nft_program))
+
+
+v8_full = v8_record(claimed=1, subname_sale=(500_000, OWN), nft_shielded=1,
+                    listing=(9_000_000, OWN, NOW_MS + 1000, 7, True), listing_nonce=7, site_listed=3)
+dec8 = lez04.decode_record(v8_full)
+check("v8: decode_record decodes every NameRecord v8 field",
+      dec8["version"] == 8 and dec8["owner"] == ALICE_V8_TAG and dec8["claimed"] is True and dec8["price_tier"] == 0
+      and dec8["generation"] == V8_GEN and dec8["subname_sale"] == {"price": 500_000, "payout": OWN}
+      and dec8["nft_token_id"] == V8_TOKEN and dec8["nft_shielded"] is True
+      and dec8["listing"] == {"price": 9_000_000, "pay_to": OWN, "expires_at": NOW_MS + 1000, "nonce": 7, "in_market": True}
+      and dec8["listing_nonce"] == 7 and dec8["site_listed"] == 3, dec8)
+ds8 = lez04.decode_settings(v8_settings(premium_start=1234))
+check("v8: decode_settings reads bound lez_nft v3 nft_program",
+      ds8["version"] == 8 and ds8["nft_program"] == V8_NFT and ds8["premium_start"] == 1234, ds8)
+
+
+def v8_chain(rec=None, with_settings=True):
+    c = Chain()
+    c.put(lez04.record_address(V8_REG, ALICE_SLOT), V8_REG, v8_record() if rec is None else rec)
+    if with_settings:
+        c.put(lez04.settings_address(V8_REG), V8_REG, v8_settings())
+    return c
+
+
+def v8_deed(c, accounts=(OWN,), nft_prog=""):
+    return lez04.read_deed(lambda a, p: (c.accounts.get(a) or {}).get(p, b""), V8_REG, nft_prog, "alice", ALICE, list(accounts), NOW_MS)
+
+
+r8 = v8_deed(v8_chain())
+check("v8 read_deed: active v8 name returns tied lez_nft v3 token id and Settings nft_program",
+      r8["status"] == "ok" and r8["holder"] == OWN and r8["definition"] == V8_TOKEN.hex() and r8["token_id"] == V8_TOKEN.hex()
+      and r8["program"] == V8_NFT and r8["shielded"] is False and r8["version"] == 8, r8)
+r8s = v8_deed(v8_chain(rec=v8_full))
+check("v8 read_deed: shielded v8 name sets shielded=True", r8s["status"] == "ok" and r8s["shielded"] is True, r8s)
+r8f = v8_deed(v8_chain(with_settings=False), nft_prog=V8_NFT)
+check("v8 read_deed: falls back to profile nft_program when Settings is absent", r8f["status"] == "ok" and r8f["program"] == V8_NFT, r8f)
+check("v8 read_deed: lapsed v8 name reports lapsed", v8_deed(v8_chain(rec=v8_record(expires=NOW_MS - 1)))["status"] == "lapsed")
+check("v8 read_deed: held by another account reports not_yours", v8_deed(v8_chain(), (BASECAMP,))["status"] == "not_yours")
+check("v8 read_deed: all-zero nft_token_id reports no_nft", v8_deed(v8_chain(rec=v8_record(nft_token_id=bytes(32))))["status"] == "no_nft")
+for what, raw in (("trailing byte", v8_record() + b"\x00"), ("bad shielded flag", v8_record(nft_shielded=2)), ("truncated", v8_record()[:-4])):
+    check("v8 read_deed: corrupt v8 record reports unreadable (" + what + ")", v8_deed(v8_chain(rec=raw))["status"] == "unreadable")
+nv8 = reader(v8_chain(), conf={"rpc_url": "https://lez.example/", "lns_registry": V8_REG, "deed_nft_program": V8_NFT})
+nv8.nft_refresh(OWN, "alice", derive)
+vv8 = nv8.nft_view(OWN, "alice", mine=[OWN])
+check("v8 Net04.nft_view: exposes registry, deed_program, accounts and v8 name card row",
+      vv8["registry"] == V8_REG and vv8["deed_program"] == V8_NFT and OWN in vv8["accounts"]
+      and vv8["names"][0]["status"] == "ok" and vv8["names"][0]["holder"] == OWN
+      and vv8["names"][0]["definition"] == V8_TOKEN.hex() and vv8["names"][0]["program"] == V8_NFT
+      and vv8["names"][0]["version"] == 8, vv8)
+nv8z = reader(v8_chain(rec=v8_record(nft_token_id=bytes(32))), conf={"rpc_url": "https://lez.example/", "lns_registry": V8_REG, "deed_nft_program": V8_NFT})
+nv8z.nft_refresh(OWN, "alice", derive)
+vv8z = nv8z.nft_view(OWN, "alice", mine=[OWN])
+check("v8 Net04.nft_view: v8 no_nft never offers legacy deed claim", vv8z["names"][0]["status"] == "no_nft" and vv8z["names"][0]["claim"] is False, vv8z["names"][0])
+
 # ---- live, read-only: the deeds on our LEZ 0.4 (skipped offline, with NFT04_LIVE=0, or once that chain is reset) ----
 def live_view(account, program):
     body = {"jsonrpc": "2.0", "id": 1, "method": "getAccountView", "params": [{"account_id": account, "program_account_id": program}]}

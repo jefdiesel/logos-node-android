@@ -78,6 +78,41 @@ for (const typed of ["alice", "@alice", "Alice", "alice.lez", "lns:alice"]) chec
 for (const typed of ["al ice", "-alice", "alice..eth", "a.b.c", "", "x".repeat(33)]) check(`"${typed}" is refused`, !!L.parseTo(typed).error);
 check('"alice.eth" is the one-level subname alice.eth (LNS v8)', L.parseTo("alice.eth").name === "alice.eth", L.parseTo("alice.eth"));
 
+// ---- LNS v8 record & settings fixture (offline) ------------------------------------------------
+check("v8 priceTierForLen: <=5 -> 0, 6-7 -> 1, 8+ -> 2",
+  N.priceTierForLen(1) === 0 && N.priceTierForLen(5) === 0 && N.priceTierForLen(6) === 1
+  && N.priceTierForLen(7) === 1 && N.priceTierForLen(8) === 2 && N.priceTierForLen(32) === 2);
+const jefAcct = N.base58Encode(new Uint8Array(32).fill(2));
+const jefSlot = await N.tieredId(jef.id, N.priceTierForLen("jef".length));
+const jefOwner = await N.ownerTag(jefSlot, jefAcct);
+check("v8 tieredId and recordAddress differ from legacy bare-id slot",
+  hex(jefSlot) !== hex(jef.id)
+  && (await N.recordAddress(PROGRAM, jefSlot)) !== (await N.recordAddress(PROGRAM, jef.id))
+  && jefOwner !== (await N.ownerTag(jef.id, jefAcct)));
+const v8Gen = "33".repeat(32), v8Token = "44".repeat(32);
+const v8Buf = Buffer.concat([
+  Buffer.of(8), Buffer.from(jefOwner, "hex"), Buffer.alloc(8, 0xff),
+  (() => { const b = Buffer.alloc(4); b.writeUInt32LE(sealed.length, 0); return b; })(), Buffer.from(sealed),
+  Buffer.of(1, 0), Buffer.from(v8Gen, "hex"), Buffer.of(0),
+  Buffer.from(v8Token, "hex"), Buffer.of(1), Buffer.of(0),
+  (() => { const b = Buffer.alloc(8); b.writeBigUInt64LE(5n, 0); return b; })(),
+  Buffer.of(1, 2, 0),
+]);
+const v8Dec = N.decodeNameRecord(Uint8Array.from(v8Buf));
+check("v8 decodeNameRecord reads ownerTag, permanent expiry, priceTier, generation, nftTokenId, nftShielded, listingNonce, siteListed",
+  v8Dec.version === 8 && v8Dec.ownerTag === jefOwner && v8Dec.expires >= Number.MAX_SAFE_INTEGER
+  && v8Dec.claimed === true && v8Dec.priceTier === 0 && v8Dec.generation === v8Gen && v8Dec.subnameSale === null
+  && v8Dec.nftTokenId === v8Token && v8Dec.nftShielded === true && v8Dec.listing === null
+  && v8Dec.listingNonce === 5 && v8Dec.siteListed === 2, v8Dec);
+const v8NftProg = N.base58Encode(new Uint8Array(32).fill(9));
+const v8SetBuf = Buffer.concat([
+  Buffer.of(8), Buffer.from(N.base58Decode(jefAcct)), Buffer.from(N.base58Decode(jefAcct)),
+  Buffer.alloc(12 * 16), Buffer.of(0), Buffer.alloc(32), Buffer.alloc(32), Buffer.alloc(8),
+  Buffer.from(N.base58Decode(jefAcct)), Buffer.alloc(16), Buffer.from(N.base58Decode(v8NftProg)),
+]);
+const v8SetDec = N.decodeSettings(Uint8Array.from(v8SetBuf));
+check("v8 decodeSettings reads version 8 and nftProgram", v8SetDec.version === 8 && v8SetDec.nftProgram === v8NftProg, v8SetDec);
+
 // ---- end to end through the app ---------------------------------------------------------------
 const BASE = process.env.APP_BASE;
 if (!BASE) { console.log("     (APP_BASE not set: end-to-end checks skipped)"); console.log("all checks passed"); process.exit(0); }
