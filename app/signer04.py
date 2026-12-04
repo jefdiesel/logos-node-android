@@ -1566,11 +1566,16 @@ class Signer04:
         f = st["faucet"] or {}
         if f.get("ok") and (not channel or not f.get("channel") or f["channel"] == channel):
             return 409, {"error": TEXT["faucet_once"], "code": "already_used"}
-        pk = st["public_key"] or self.public_key_of(st["main"])
+        # a LEZ version with key rotation names a new account by its 66-hex initial key, as the faucet takes it
+        # ("initial key <hex>" from `wallet account get --keys`); before, the 64-hex public key (0.9.44)
+        if self.version().get("public_id") == "initial_key":
+            pk = self.initial_key_of(st["main"])
+        else:
+            pk = st["public_key"] or self.public_key_of(st["main"])
+            if pk and pk != st["public_key"]:
+                self.save(public_key=pk)
         if not pk:
             return 502, {"error": "This account's public key couldn't be read. Try again."}
-        if pk != st["public_key"]:
-            self.save(public_key=pk)
         c = self.config()
         url = c.get("faucet_rpc_url") or c.get("rpc_url")          # the profile's faucet; by default its RPC's
         self.pacer.wait()

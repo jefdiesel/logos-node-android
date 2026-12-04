@@ -1,5 +1,11 @@
 # Changes
 
+## Android 0.5.44 (versionCode 55), web app 0.9.44
+
+- **Get free test LEZ works on the official testnet**: the faucet is ours (`https://lez.nameswallet.app/official`,
+  as the LNS page uses; the profile had none, so the app asked the official RPC, which has no faucet), and the phone's
+  account is named by its 66-hex initial key (`initial key <hex>`), the form LEZ 0.4.1 prints and the faucet takes.
+
 ## Android 0.5.43 (versionCode 54), web app 0.9.43
 
 - **Register and point names on the official testnet** (Jef: "register a name errors saying can't be done on 0.4.1"):
