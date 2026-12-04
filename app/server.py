@@ -8,7 +8,7 @@ Python standard library only. Wallet calls need a PIN that is set on first use.
 import base64, calendar, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-APP_VERSION = "0.9.42"
+APP_VERSION = "0.9.43"
 # APP_EMBEDDED=android: this app runs inside the Android app (embedded Python, page in a WebView).
 # Then it never updates or restarts itself (the Android app brings new versions), and fingerprint
 # unlock goes through the phone's own fingerprint check instead of a passkey. Unset: nothing changes.
@@ -4005,7 +4005,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/":
             try:
                 with open(os.path.join(APP_DIR, "index.html"), "rb") as f:
-                    page = f.read().replace(b"__APP_VERSION__", APP_VERSION.encode())
+                    page = f.read().replace(b"__APP_VERSION__", APP_VERSION.encode()).replace(b"__ANDROID_VERSION__", re.sub(r"[^0-9.]", "", os.environ.get("ANDROID_APP_VERSION", "")).encode())
                 page = page.replace(b"__APP_EMBEDDED__", b"android" if EMBEDDED else b"")
                 if messaging_on():                # the Messages panel, only where a messaging node can run
                     page = page.replace(b"</body>", b'<script type="module" src="/messages/messages.js"></script>\n</body>', 1)

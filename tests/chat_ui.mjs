@@ -1087,7 +1087,7 @@ await waitFor("unlocked with the PIN", `!document.getElementById("v-open").hidde
 E.session = await js("token");
 await click("#b-gear"); await stWait("Settings in the Android app", "home");
 await waitFor("Security says fingerprint is on", `document.querySelector("#go-sec small").textContent.startsWith("Fingerprint on · locks after")`);
-check("Updates says they come with the Android app", (await text("#go-upd small")).includes("comes with the Android app"), await text("#go-upd small"));
+check("Updates shows the version that came with the Android app", /^(App [0-9.]+ · wallet|Wallet) [0-9.]+$/.test(await text("#go-upd small")), await text("#go-upd small"));
 // (erin's Messages row comes and goes with her messages state; the order is the list's own: Your name right after Messages)
 const rowsNow = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent))`)).filter(l => l !== "Messages");
 const wantRows = JSON.stringify(GROUPS.map(g => g[1]).filter(l => l !== "Messages"));

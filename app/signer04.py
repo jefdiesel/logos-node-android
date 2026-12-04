@@ -179,6 +179,7 @@ TEXT = {
     "unreachable": "Can't reach LEZ 0.4 right now. Nothing was sent. Try again.",
     "no_signer": "This app has no signer for %s yet, so it can't send there. Balances and names are still read.",
     "no_job": "This can't be done on %s from this app yet. Nothing was sent.",
+    "taken": "%s is taken: another account holds it. Pick another name. Nothing was sent.",
     "deed_program": "This network's name NFT program isn't the one this app's signer claims on, so the claim wasn't sent.",
 }
 
@@ -1488,8 +1489,11 @@ class Signer04:
                 self.save(name=name, registering=None)
             elif not self.committed(name):              # stopped before its commitment (taken, locked, short): nothing to go on with
                 self.save(registering=None)
-        # a registration whose reveal landed before the app stopped: the name is ours already, only the entries are left
-        held = self.held_here(name) if st.get("registering") else None
+        # a name this phone's account holds already (a registration whose reveal landed before the app stopped, or a name
+        # handed to this account): only the entries are left. One held by someone else: refused, nothing sent (0.9.43)
+        held = self.held_here(name)
+        if held is False:
+            return 409, {"error": TEXT["taken"] % name}
         step = (None if held else ["register", name, "--owner", "Public/" + main, "--wait"], {"NAMES_SHORTLIST": self.shortlist}, registered)
         # kept from the press on (before the job's first send), so a registration the app's end cuts short is offered again
         self.save(registering=None if held else reg, **({"name": name} if held else {}))

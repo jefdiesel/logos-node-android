@@ -580,7 +580,7 @@ def decode_record(b, legacy=None):
 DEED_TEXT = {
     "unregistered": "Not registered on this network.",
     "lapsed": "Its registration has run out on this network.",
-    "not_yours": "Held by an account this phone doesn't show. Watch that account in Settings → Network to see its card.",
+    "not_yours": "Watching only: another account holds it, not this phone. Watch that account in Settings → Network to see its card.",
     "no_nft": "No NFT claimed for this name yet.",
     "unreadable": "This name's NFT can't be read, so no card is shown.",
     "no_id": "Can't work out where this name's record is right now. Try again later.",

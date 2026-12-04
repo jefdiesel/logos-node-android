@@ -113,7 +113,7 @@
   CORE.DEED_TEXT = {
     unregistered: "Not registered on this network.",
     lapsed: "Its registration has run out on this network.",
-    not_yours: "Held by an account this phone doesn't show. Watch that account in Settings → Network to see its card.",
+    not_yours: "Watching only: another account holds it, not this phone. Watch that account in Settings → Network to see its card.",
     no_nft: "No NFT claimed for this name yet.",
     no_nft_v8: "No NFT for this name.",
     unreadable: "This name's NFT can't be read, so no card is shown.",
@@ -260,7 +260,7 @@
   </section>`);
   // Your LNS names live in Settings > Names when that section is here (the signer; /net04/name04.js, loaded first)
   const namesHome = document.getElementById("s-lns");
-  if (namesHome) { namesHome.append($("n4-names-box")); $("h-n4-names").textContent = "Names you hold"; }
+  if (namesHome) { namesHome.append($("n4-names-box")); $("h-n4-names").textContent = "Names"; }
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const fact = (label, value, full) => { const r = el("div", "n4-f"); r.append(el("span", null, label), el("span", "v", value)); if (full) r.append(copyBtn(full, "Copy")); return r; };

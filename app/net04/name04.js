@@ -156,7 +156,7 @@ async function start(name) {
   if (g !== gen) return;
   b.disabled = false; b.textContent = "Register this name";
   if (rec === undefined) { m.className = "msg bad"; m.textContent = "Couldn't reach the name service, so nothing was sent. Try again."; return; }
-  if (rec) { m.className = "msg bad"; m.textContent = n + " is taken: someone holds it already. Pick another name."; return; }
+  // taken: the signer adopts it when this phone's account holds it (a name handed to this phone), else says it's taken
   go(n, b, m);
 }
 function go(name, b, m) {

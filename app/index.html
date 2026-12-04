@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="app-version" content="__APP_VERSION__">
+<meta name="android-version" content="__ANDROID_VERSION__">
 <meta name="app-embedded" content="__APP_EMBEDDED__">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -888,7 +889,7 @@ function secState1() {
   return (fp ? "Fingerprint on" : "PIN") + " · locks after " + m + " minute" + (m === 1 ? "" : "s");
 }
 function updState1() {
-  if (EMBEDDED) return "Version " + (PAGE_VERSION || "-") + " · comes with the Android app";
+  if (EMBEDDED) return (ANDROID_VERSION ? "App " + ANDROID_VERSION + " · wallet " : "Wallet ") + (PAGE_VERSION || "-");
   return lastAvailable ? ["Version " + lastAvailable + " is available", "warn"] : "Version " + (PAGE_VERSION || "-");
 }
 function bkState1() {
@@ -1234,6 +1235,7 @@ if (androidBrowser()) {
 
 // ---- updates: from the project's GitHub repository, applied by the app on this device ----
 const PAGE_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
+const ANDROID_VERSION = /^[0-9.]+$/.test((document.querySelector('meta[name="android-version"]') || {}).content || "") ? document.querySelector('meta[name="android-version"]').content : "";
 let lastAvailable = null;
 function aboutUpdate() {   // while locked, About says a newer version exists (the action needs the unlocked wallet)
   const locked = $("v-open").hidden;

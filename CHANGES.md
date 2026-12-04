@@ -1,5 +1,16 @@
 # Changes
 
+## Android 0.5.43 (versionCode 54), web app 0.9.43
+
+- **Register and point names on the official testnet** (Jef: "register a name errors saying can't be done on 0.4.1"):
+  the v0.4.1 signer is Names 0.19.13 (logos-names `bc1b41f`, LEZ v0.4.1, LNS registry v8), with `register` and
+  `entries` on, as rc3 had. It waits for a slow chain by blocks, not a flat 120 s.
+- **A name handed to this phone becomes its name** (Jef: "we sent android there"): Your name with a name this phone's
+  account already holds adopts it and only points it here (its account, Logos address and messaging address); one held
+  by another account is refused before anything is sent. Messages then sends under it.
+- A watched name says "Watching only: another account holds it", under "Names" (it was listed under "Names you hold").
+- Settings shows "App 0.5.43 · wallet 0.9.43" (Jef: "doesn't say 0.5.42 anywhere").
+
 ## Android 0.5.41 (versionCode 52), web app 0.9.41
 
 - **Get LEZ from your Logos node** (Jef: "from logos to lez bridge"): a card under LEZ moves Logos coins from this

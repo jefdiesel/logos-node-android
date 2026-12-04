@@ -125,19 +125,21 @@
       },
       "signer": {
         "lib": "libnames041.so",
-        "names_rev": "3a9ca90930c1d758542397e7e3f86c20c9bbf983",
-        "names_source_lez_tag": "v0.4.0",
+        "names_rev": "bc1b41f0ab1df432fc44a1593265f1b3aa7b0456",
+        "names_source_lez_tag": "v0.4.1",
         "names_patches": null,
         "artifact": "names041-cli-android-arm64",
-        "run": 46513814336,
-        "sha256": "ff9eddb25aaa9d3f9ba37f5c70b2f9daabf10de40d7721fd82dbb226afe2e86c",
+        "run": null,
+        "sha256": null,
         "expires": "2027-02-28",
         "deed_nft_program": null,
         "jobs": [
           "restore",
           "send",
           "send_to_key",
-          "pay"
+          "pay",
+          "register",
+          "entries"
         ]
       }
     }
