@@ -45,6 +45,9 @@ import urllib.parse
 B58_ID = r"[1-9A-HJ-NP-Za-km-z]{32,44}"
 ID_RE = re.compile(r"\A" + B58_ID + r"\Z")
 HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+PQ_TEXT_KEYS = ("msg.pq.1", "msg.pq.2", "msg.pq.3", "msg.pq.4")
+PQ_PIECE_LENS = (395, 395, 395, 394)
+B64U_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 NAME_RE = re.compile(r"\A(?!-)[a-z0-9-]{1,32}(?<!-)\Z")
 AMOUNT_RE = re.compile(r"\A[0-9]{1,39}\Z")
 ANSI_RE = re.compile(rb"\x1b\[[0-9;]*m")
@@ -1457,10 +1460,15 @@ class Signer04:
             return False
 
     def entry_steps(self, name, entries):
-        """The steps that point `name` at this phone: its public account, then its `blockchain` and `msg` entries (the
-        node wallet's address and the messaging address, as known), in one profile change."""
+        """The steps that point `name` at this phone: its public account, then its `blockchain`, `msg`, and (when
+        `msg` is present and all four pieces match the v2 shape) `msg.pq.1`..`msg.pq.4` entries, in one profile change."""
         main = self.state()["main"]
         sets = [x for k in ("blockchain", "msg") if entries.get(k) and HEX64_RE.fullmatch(entries[k]) for x in ("--set", k + "=" + entries[k])]
+        if entries.get("msg") and HEX64_RE.fullmatch(entries["msg"]):
+            pq_vals = [entries.get(k) for k in PQ_TEXT_KEYS]
+            if all(isinstance(v, str) and len(v) == n and B64U_RE.fullmatch(v) for v, n in zip(pq_vals, PQ_PIECE_LENS)):
+                for k, v in zip(PQ_TEXT_KEYS, pq_vals):
+                    sets.extend(("--set", k + "=" + v))
         steps = [(["set-account", name, "Public/" + main], None, None)]
         if sets:
             steps.append((["profile", name] + sets, None, None))

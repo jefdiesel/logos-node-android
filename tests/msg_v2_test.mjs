@@ -1201,6 +1201,196 @@ print(json.dumps(res))`);
     out === JSON.stringify([true, true, "refused", "QUJD", null, ["wallet-chat.json"]]).replace(/,/g, ", "), out);
 }
 
+// ---- 13. Names Messages v2: post-quantum hybrid (X25519 + ML-KEM-768) -----------------------------------
+{
+  // 13a. v1 vectors (tests/msg_vectors.json) still open (with and without dk) and reseal byte-for-byte unchanged
+  const v1 = JSON.parse(readFileSync(join(ROOT, "tests", "msg_vectors.json"), "utf8"));
+  // Fixed test value (NOT a real secret): dummy dk to ensure v2-capable openMessage still opens v1 identically.
+  const dummyDk = MC.mlkemKeysFromSeed(unhex("aa".repeat(32))).dk;
+  for (const m of v1.messages) {
+    const senderSec = unhex(v1.keys[m.from].secret), senderPub = unhex(v1.keys[m.from].public);
+    const rcptSec = unhex(v1.keys[m.to].secret), rcptPub = unhex(v1.keys[m.to].public);
+    const payload = unhex(m.payload);
+    const o1 = MC.openMessage(rcptSec, payload);
+    const o2 = MC.openMessage(rcptSec, payload, dummyDk);
+    check(`v1 vector ${m.from} -> ${m.to} opens (with and without dk) and verifies`,
+      !!o1 && !!o2 && o1.v === 1 && o2.v === 1 && o1.authentic && o2.authentic && o1.from === m.from && o1.text === m.text
+      && o1.ts === m.ts && o1.fromKey === v1.keys[m.from].public && MC.isVerified(o1, v1.keys[m.from].public)
+      && o2.from === o1.from && o2.text === o1.text && o2.id === o1.id, o1);
+    // Deterministic v1 reseal using DH symmetry (dh(rcptSec, ephPub) == dh(ephSec, rcptPub))
+    const ephPub = payload.subarray(1, 33), nonce = payload.subarray(33, 57);
+    const header = new Uint8Array([1, ...ephPub, ...nonce]);
+    const ephShared = x25519.getSharedSecret(rcptSec, ephPub);
+    const key = hkdf(sha256, ephShared, new Uint8Array([...ephPub, ...rcptPub]), enc.encode("names/msg/v1"), 32);
+    const authKey = hkdf(sha256, x25519.getSharedSecret(senderSec, rcptPub), new Uint8Array(0), enc.encode("names/msg/v1/auth"), 32);
+    const auth = hex(hmac(sha256, authKey, new Uint8Array([...header, ...enc.encode(m.from), 0, ...senderPub, ...enc.encode(String(m.ts)), 0, ...enc.encode(m.text)])));
+    const plain = enc.encode(JSON.stringify({ v: 1, from: m.from, fromKey: v1.keys[m.from].public, text: m.text, ts: m.ts, auth }));
+    const resealed = new Uint8Array([...header, ...xchacha20poly1305(key, nonce, new Uint8Array([1, ...ephPub])).encrypt(plain)]);
+    check(`v1 vector ${m.from} -> ${m.to} reseals byte-for-byte unchanged`, hex(resealed) === m.payload);
+    const fresh = MC.sealMessage({ to: rcptPub, from: m.from, fromSecret: senderSec, text: m.text, ts: m.ts });
+    const oFresh = MC.openMessage(rcptSec, fresh, dummyDk);
+    check(`v1 sealMessage ${m.from} -> ${m.to} still round-trips`, !!oFresh && oFresh.v === 1 && oFresh.authentic && oFresh.text === m.text);
+  }
+
+  // 13b. v2 key derivation, msg.pq.1..4 encoding/decoding, live sealV2/openMessage, and invalid keys
+  // Fixed test values (NOT real secrets)
+  const sFrom = unhex("11".repeat(32)), sTo = unhex("22".repeat(32));
+  const idFrom = ID.identityFromSeed(sFrom), idTo = ID.identityFromSeed(sTo);
+  const pqTo1 = MC.mlkemKeysFromSeed(sTo), pqTo2 = MC.mlkemKeysFromSeed(sTo);
+  check("mlkemKeysFromSeed is deterministic (1,184 B ek, 2,400 B dk, valid modulus)",
+    pqTo1.ek.length === 1184 && pqTo1.dk.length === 2400 && hex(pqTo1.ek) === hex(pqTo2.ek)
+    && hex(pqTo1.dk) === hex(pqTo2.dk) && MC.isValidMlkemEk(pqTo1.ek));
+  const pqE = MC.pqEntries(pqTo1.ek);
+  check("pqEntries splits base64url(ek) into 395, 395, 395, 394 chars",
+    Object.keys(pqE).join(",") === "msg.pq.1,msg.pq.2,msg.pq.3,msg.pq.4"
+    && [pqE["msg.pq.1"].length, pqE["msg.pq.2"].length, pqE["msg.pq.3"].length, pqE["msg.pq.4"].length].join(",") === "395,395,395,394"
+    && Object.values(pqE).every(s => /^[A-Za-z0-9_-]+$/.test(s)));
+  const parsedEk = MC.pqKeyFromEntries({ msg: hex(idTo.publicKey), ...pqE });
+  check("pqKeyFromEntries round-trips ek when msg is set", !!parsedEk && hex(parsedEk) === hex(pqTo1.ek));
+  check("pqKeyFromEntries rejects non-canonical trailing base64url bits and padding",
+    MC.pqKeyFromEntries({ msg: hex(idTo.publicKey), ...pqE, "msg.pq.4": pqE["msg.pq.4"].slice(0, -1) + "B" }) === null
+    && MC.pqKeyFromEntries({ msg: hex(idTo.publicKey), ...pqE, "msg.pq.4": pqE["msg.pq.4"] + "=" }) === null);
+
+  for (const [what, from, text, wantPlain] of [
+    ["name -> name", "alice", "hello post-quantum", 512],
+    ["subname sender", "blog.alice", "from a subname", 512],
+    ["nameless sender", "msg-" + hex(idFrom.publicKey).slice(0, 16), "from an address", 512],
+    ["largest padding class", "alice", "\u0001".repeat(1500), 15872],
+  ]) {
+    const wire = MC.sealV2({ to: idTo.publicKey, toEk: pqTo1.ek, from, fromSecret: idFrom.secretKey, text, ts: 1794489600000 });
+    const o = MC.openMessage(idTo.secretKey, wire, pqTo1.dk);
+    check(`v2 live ${what}: wire=${wantPlain + 1161}, opens with v=2, authentic`,
+      wire[0] === 2 && wire.length === wantPlain + 1161 && !!o && o.v === 2 && o.authentic && o.from === from && o.text === text
+      && o.fromKey === hex(idFrom.publicKey) && MC.openMessage(idTo.secretKey, wire) === null
+      && MC.openMessage(idTo.secretKey, wire, dummyDk) === null && MC.openMessage(idFrom.secretKey, wire, pqTo1.dk) === null);
+  }
+
+  // 13c. Check tests/msg_v2_vectors.json (generated by `node tools/msg-v2-vectors.mjs`)
+  const vecPath = join(ROOT, "tests", "msg_v2_vectors.json");
+  check("tests/msg_v2_vectors.json exists (run `node tools/msg-v2-vectors.mjs` first)", existsSync(vecPath), vecPath);
+  const v2 = JSON.parse(readFileSync(vecPath, "utf8"));
+  check("tests/msg_v2_vectors.json has at least 4 vectors and 4 invalid-key cases",
+    Array.isArray(v2.vectors) && v2.vectors.length >= 4 && Array.isArray(v2.invalid_keys) && v2.invalid_keys.length >= 4);
+  for (let vi = 0; vi < v2.vectors.length; vi++) {
+    const vec = v2.vectors[vi];
+    const sf = unhex(vec.seed_from), st = unhex(vec.seed_to);
+    const fId = ID.identityFromSeed(sf), tId = ID.identityFromSeed(st);
+    const tPq = MC.mlkemKeysFromSeed(st);
+    const ent = MC.pqEntries(tPq.ek);
+    check(`v2 vector ${vec.name}: derived keys and msg.pq.1..4 match`,
+      (!vec.from_x25519_pub || hex(fId.publicKey) === vec.from_x25519_pub)
+      && (!vec.to_x25519_pub || hex(tId.publicKey) === vec.to_x25519_pub)
+      && MC.toBase64Url(tPq.ek) === vec.to_ek_b64url
+      && ent["msg.pq.1"] === vec["msg.pq.1"] && ent["msg.pq.2"] === vec["msg.pq.2"]
+      && ent["msg.pq.3"] === vec["msg.pq.3"] && ent["msg.pq.4"] === vec["msg.pq.4"]);
+    const sealed = MC.sealV2({
+      to: tId.publicKey, toEk: tPq.ek, from: vec.from, fromSecret: fId.secretKey,
+      text: vec.text, ts: vec.ts, ephSecret: unhex(vec.eph_secret), kemM: unhex(vec.kem_m), nonce: unhex(vec.nonce),
+    });
+    check(`v2 vector ${vec.name}: deterministic sealV2 matches wire exactly`, hex(sealed) === vec.wire);
+    const wire = unhex(vec.wire);
+    const opened = MC.openMessage(tId.secretKey, wire, tPq.dk);
+    check(`v2 vector ${vec.name}: openMessage recovers plaintext and authenticates`,
+      !!opened && opened.v === 2 && opened.authentic && opened.from === vec.from && opened.text === vec.text
+      && opened.ts === vec.ts && opened.fromKey === hex(fId.publicKey));
+    // One-byte flip refusal: every byte of vector 0, and every region (header, eph_pub, kem_ct, nonce, ct, tag) of the others
+    const positions = vi === 0
+      ? Array.from({ length: wire.length }, (_, i) => i)
+      : [0, 1, 16, 32, 33, 500, 1120, 1121, 1132, 1144, 1145, Math.floor((1145 + wire.length) / 2), wire.length - 17, wire.length - 16, wire.length - 1];
+    let flippedOk = true, badPos = -1;
+    for (const pos of positions) {
+      const mod = wire.slice(); mod[pos] ^= 1;
+      if (MC.openMessage(tId.secretKey, mod, tPq.dk) !== null) { flippedOk = false; badPos = pos; break; }
+    }
+    check(`v2 vector ${vec.name}: one-byte flip refused (${positions.length} positions)`, flippedOk, badPos);
+  }
+  for (const inv of v2.invalid_keys) {
+    check(`v2 invalid key ${inv.name}: pqKeyFromEntries returns null`, MC.pqKeyFromEntries(inv.texts) === null, inv.name);
+  }
+
+  // 13d. End-to-end Chat v2 PQ: v2 send/open, largest padding class through server PAYLOAD_MAX,
+  //      isPostQuantum (last message each way), v1 fallback, and TOFU pinning of (msg, sha256(ek))
+  const P = await app(w, 8160 + PS, w.NODES[3]), Q = await app(w, 8161 + PS, w.NODES[4]);
+  await person(w, P, "paula", "616161"); await person(w, Q, "quinn", "626262");
+  const pqP = MC.mlkemKeysFromSeed(P.id.seed), pqQ = MC.mlkemKeysFromSeed(Q.id.seed);
+  // Publish v2 keys for paula and quinn
+  await w.register("paula", { msg: hex(P.id.publicKey), ...MC.pqEntries(pqP.ek) });
+  await w.register("quinn", { msg: hex(Q.id.publicKey), ...MC.pqEntries(pqQ.ek) });
+  const p = await chatOf(w, P), q = await chatOf(w, Q);
+  await p.startDirect("quinn");
+  check("paula pins both quinn's msg key and sha256(ek)",
+    p.pinned("quinn") === hex(Q.id.publicKey) && p.pinnedPq("quinn") === hex(sha256(pqQ.ek)));
+  await p.send("d:quinn", "pq hello quinn");
+  await until("quinn gets paula's v2 message as a request", async () => { await q.sync(); return q.requests().length === 1; });
+  const qRaw = (await Q.call("/api/messages/inbox")).d.items[0];
+  check("paula's wire message to quinn is version 2 (0x02, 512 + 1,161 = 1,673 bytes)",
+    Buffer.from(qRaw.payload, "base64")[0] === 2 && Buffer.from(qRaw.payload, "base64").length === 1673);
+  await q.checkRequests();
+  await q.acceptRequest(q.requests()[0].id);
+  check("before quinn replies: not yet Post-quantum on (only one way)", !p.isPostQuantum("d:quinn") && !q.isPostQuantum("d:paula"));
+  await q.send("d:paula", "\u0001".repeat(1500));   // largest v2 padding class: 17,033 bytes through server PAYLOAD_MAX
+  await until("paula gets quinn's largest-class v2 reply (17,033 bytes)", async () => {
+    await p.sync(); return p.messages("d:quinn").some(m => m.dir === "in" && m.text.length === 1500);
+  });
+  const pRaw = (await P.call("/api/messages/inbox")).d.items[0];
+  check("largest v2 message (17,033 bytes) passes through server and opens",
+    Buffer.from(pRaw.payload, "base64")[0] === 2 && Buffer.from(pRaw.payload, "base64").length === 17033);
+  check("both sides now report Post-quantum: on (last message each way was v2)",
+    p.isPostQuantum("d:quinn") && q.isPostQuantum("d:paula"));
+
+  // v1 fallback: bob only publishes msg (no msg.pq.*) -> paula sends v1 and isPostQuantum is false
+  await p.startDirect("bob");
+  await p.send("d:bob", "v1 fallback hi");
+  let bFallback = null;
+  await until("bob gets paula's v1 message", async () => {
+    const items = (await B.call("/api/messages/inbox")).d.items;
+    bFallback = items.find(i => { const o = MC.openMessage(B.id.secretKey, Buffer.from(i.payload, "base64")); return o && o.text === "v1 fallback hi"; });
+    return !!bFallback;
+  });
+  check("to a name without msg.pq.*, paula sends v1 (0x01) and Post-quantum is off",
+    Buffer.from(bFallback.payload, "base64")[0] === 1 && !p.isPostQuantum("d:bob"));
+
+  // TOFU pinning: changing only quinn's msg.pq.* (same msg key) blocks sending as "changed"
+  const otherPq = MC.mlkemKeysFromSeed(unhex("99".repeat(32))); // fixed test value (NOT a real secret)
+  await w.register("quinn", { msg: hex(Q.id.publicKey), ...MC.pqEntries(otherPq.ek) });
+  const blk1 = await p.sendBlocker("d:quinn", true);
+  check("changing only msg.pq.* triggers address-changed blocker",
+    !!blk1 && blk1.code === "changed" && p.keyState("quinn").changed);
+  // Downgrade: removing msg.pq.* also triggers address-changed blocker
+  await w.register("quinn", { msg: hex(Q.id.publicKey) });
+  const blk2 = await p.sendBlocker("d:quinn", true);
+  check("removing msg.pq.* (v2 -> v1 downgrade) triggers address-changed blocker",
+    !!blk2 && blk2.code === "changed" && p.keyState("quinn").changed);
+  await p.acceptKey("quinn");
+  check("after accepting the change, sending unblocks and pins the new (msg, null) pair",
+    (await p.sendBlocker("d:quinn", true)) === null && p.pinnedPq("quinn") === null);
+
+  // 13e. Server + signer04 validation of msg.pq.1..4 publishing
+  const T2 = mkdtempSync(join(tmpdir(), "pq-pub-"));
+  const pubRes = pyIn(T2, `import json, signer04
+good = {"msg.pq.1": "A" * 395, "msg.pq.2": "B" * 395, "msg.pq.3": "C" * 395, "msg.pq.4": "D" * 394}
+d1, e1 = server.name04_pq_entries({"pq": good})
+d2, e2 = server.name04_pq_entries({})
+d3, e3 = server.name04_pq_entries({"pq": dict(good, **{"msg.pq.4": "D" * 393})})
+d4, e4 = server.name04_pq_entries({"pq": dict(good, **{"msg.pq.4": "D" * 393 + "="})})
+d5, e5 = server.name04_pq_entries({"pq": {"msg.pq.1": "A" * 395}})
+class Stub(signer04.Signer04):
+    def __init__(self): pass
+    def state(self): return {"main": "1" * 32}
+s = Stub()
+steps_full = s.entry_steps("alice", dict({"blockchain": "11" * 32, "msg": "22" * 32}, **good))
+steps_nomsg = s.entry_steps("alice", dict({"blockchain": "11" * 32}, **good))
+prof_full = steps_full[1][0]
+prof_nomsg = steps_nomsg[1][0]
+print(json.dumps([e1 is None and len(d1) == 4, e2 is None and d2 == {}, e3 is not None, e4 is not None, e5 is not None,
+  len(steps_full) == 2 and prof_full[0] == "profile" and "msg.pq.4=" + "D" * 394 in prof_full and "msg=" + "22" * 32 in prof_full,
+  all(not x.startswith("msg.pq.") for x in prof_nomsg)]))`);
+  rmSync(T2, { recursive: true, force: true });
+  check("server.name04_pq_entries validates base64url/lengths and signer04.entry_steps puts msg + msg.pq.1..4 in one profile step",
+    pubRes === "[true, true, true, true, true, true, true]", pubRes);
+  P.proc.kill(); Q.proc.kill();
+}
+
 stopAll();
 console.log("all checks passed");
 process.exit(0);

@@ -38,6 +38,9 @@ class MessagingTest {
         // the one-shard relay, at the top level (rc3 ignores these in the structured shape)
         assertEquals("[7]", o.getJSONArray("shard").toString())
         assertEquals(false, o.getBoolean("filter")); assertEquals(false, o.getBoolean("lightpush"))
+        // 0.5.46: the logos.test fleet as of its 2026-11-27 key rotation, six entry nodes
+        assertEquals(6, o.getJSONArray("entry-nodes").length())
+        assertTrue(o.getJSONArray("entry-nodes").getString(0).startsWith("/dns4/node-01.do-ams3.logos.test.status.im/"))
         assertEquals("rw-------", perms(f.config))
         assertEquals("rw-------", perms(f.nodekey))
     }

@@ -40,23 +40,19 @@
 // it was checked for, and a later change of that address stops sending until it's compared again or accepted
 // on purpose.
 
-import { openMessage, inboxTopic, toHex, fromHex, parseMsgKey, MAX_TEXT } from "./msg-crypto.js";
+import { openMessage, sealV2, mlkemKeysFromSeed, pqKeyFromEntries, isValidFrom, inboxTopic, toHex, fromHex, parseMsgKey, MAX_TEXT, PAD_CLASSES, padClass } from "./msg-crypto.js";
 import { x25519 } from "../noble-curves/ed25519.js";
 import { xchacha20poly1305 } from "./noble-ciphers/chacha.js";
 import { hkdf } from "./noble-hashes/hkdf.js";
 import { hmac } from "./noble-hashes/hmac.js";
 import { sha256, sha512 } from "./noble-hashes/sha2.js";
 
-export { MAX_TEXT };
+export { MAX_TEXT, PAD_CLASSES, padClass };
 export const STORE_VERSION = 1;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
 
 // ---- padding: the names format version 1, with the plaintext padded to a size class ----
-/** Plaintext sizes in bytes. The top one plus the 73 bytes around it stays under the server's 16,384. */
-export const PAD_CLASSES = [512, 2048, 8192, 15872];
-/** The smallest class that holds `n` bytes, or null (no valid message gets there; it then goes unpadded). */
-export const padClass = n => PAD_CLASSES.find(c => c >= n) || null;
 const V1_INFO = enc.encode("names/msg/v1"), V1_AUTH = enc.encode("names/msg/v1/auth");
 /** X25519, refusing the all-zero result of a low-order key (as msg-crypto.js does). */
 function dh(secretKey, publicKey) {
@@ -71,7 +67,7 @@ function dh(secretKey, publicKey) {
  */
 export function sealPadded({ to, from, fromSecret, text, ts = Date.now() }) {
   if (!(to instanceof Uint8Array) || to.length !== 32) throw new Error("recipient key must be 32 bytes");
-  if (!NAME_RE.test(from)) throw new Error("from must be a name");
+  if (!isValidFrom(from)) throw new Error("from must be a name");
   if (typeof text !== "string" || text.length === 0 || text.length > MAX_TEXT) throw new Error("bad text");
   const fromKey = x25519.getPublicKey(fromSecret);
   const ephSecret = x25519.utils.randomSecretKey(), ephPublic = x25519.getPublicKey(ephSecret);
@@ -231,6 +227,9 @@ export class Chat {
    */
   constructor({ me, api, resolve, bgApi = null, bgResolve = null, lazy = null }) {
     this.me = me; this.api = api; this.resolveRaw = resolve; this.bgApi = bgApi || api; this.bgResolve = bgResolve;
+    const seedBytes = me && me.seed instanceof Uint8Array ? me.seed
+      : (me && typeof me.seed === "string" && /^[0-9a-fA-F]{64}$/.test(me.seed) ? fromHex(me.seed) : null);
+    this.pq = seedBytes && seedBytes.length === 32 ? mlkemKeysFromSeed(seedBytes) : null;
     this.key = storeKey(me.secret);
     this.store = this.emptyStore();
     this.rev = 0; this.storeUnreadable = false;
@@ -318,21 +317,23 @@ export class Chat {
     await this.sync();
   }
 
-  // -- the chain: a name's msg key and card entries (an address has no chain record) --
+  // -- the chain: a name's msg key, v2 ML-KEM key, and card entries (an address has no chain record) --
   async lookup(pid, fresh = false, bg = false) {
-    if (isAddressId(pid)) return { registered: false, address: true, key: pid.slice(2), avatar: null, color: null, display: "" };
+    if (isAddressId(pid)) return { registered: false, address: true, key: pid.slice(2), pqEk: null, pqHash: null, avatar: null, color: null, display: "" };
     const hit = this.chain.get(pid);
     if (hit && !fresh && Date.now() - hit.at < 60000) return hit;
     const found = await (bg && this.bgResolve ? this.bgResolve : this.resolveRaw)(pid);
     const texts = (found && found.texts) || {};
     const k = parseMsgKey(texts.msg);
+    const pqEk = k ? pqKeyFromEntries(texts) : null;
+    const pqHash = pqEk ? toHex(sha256(pqEk)) : null;
     const out = { registered: found !== null, lapsed: Boolean(found && found.lapsed), key: k ? canonKey(toHex(k)) : null,
-                  avatar: safeAvatar(texts.avatar), color: safeColor(texts.color),
+                  pqEk, pqHash, avatar: safeAvatar(texts.avatar), color: safeColor(texts.color),
                   display: typeof texts.display === "string" ? texts.display.slice(0, 64) : "", at: Date.now() };
     this.chain.set(pid, out);
     return out;
   }
-  chainOf(pid) { return isAddressId(pid) ? { registered: false, address: true, key: pid.slice(2) } : this.chain.get(pid) || null; }
+  chainOf(pid) { return isAddressId(pid) ? { registered: false, address: true, key: pid.slice(2), pqEk: null, pqHash: null } : this.chain.get(pid) || null; }
 
   // -- people --
   profile(pid) { return own(this.store.profiles, pid) || null; }
@@ -340,17 +341,22 @@ export class Chat {
     if (isAddressId(pid)) return pid.slice(2);
     const p = this.profile(pid); return p && p.keys.length ? p.keys[p.keys.length - 1].key : null;
   }
+  pinnedPq(pid) {
+    if (isAddressId(pid)) return null;
+    const p = this.profile(pid); return p && p.keys.length ? (p.keys[p.keys.length - 1].pq || null) : null;
+  }
   /** How to call someone: the nickname, else the name, else the address's short fingerprint. */
   label(pid) { const p = this.profile(pid); return (p && p.nickname) || (isAddressId(pid) ? "Unnamed contact" : pid); }
-  /** { pinned, chain, changed }: changed when the name's key on chain isn't the one pinned at first contact. */
+  /** { pinned, chain, pinnedPq, chainPq, changed }: changed when the name's msg key or v2 PQ key hash on chain differs from the pinned pair. */
   keyState(pid) {
-    const pinned = this.pinned(pid), c = this.chainOf(pid);
+    const pinned = this.pinned(pid), pinnedPq = this.pinnedPq(pid), c = this.chainOf(pid);
     const chain = c ? c.key : undefined;
-    return { pinned, chain, changed: Boolean(pinned && chain && chain !== pinned) };
+    const chainPq = c ? (c.pqHash || null) : undefined;
+    return { pinned, chain, pinnedPq, chainPq, changed: Boolean(pinned && chain && (chain !== pinned || (chainPq !== undefined && chainPq !== pinnedPq))) };
   }
-  newProfile(pid, key) {
+  newProfile(pid, key, pq = null) {
     const now = Date.now();
-    return { name: pid, keys: key ? [{ key, at: now }] : [], nickname: "", note: "", blocked: false, muted: false, created: now, updated: now };
+    return { name: pid, keys: key ? [{ key, pq: pq || null, at: now }] : [], nickname: "", note: "", blocked: false, muted: false, created: now, updated: now };
   }
   async setProfile(pid, fields) {
     const allowed = ["nickname", "note", "blocked", "muted"];
@@ -365,9 +371,9 @@ export class Chat {
     }
   }
   /**
-   * Accepts the name's current on-chain key: messages are sent to it from now on. A contact checked for the
-   * pinned key isn't moved to a new one by this unless `unchecked` (the user chose to accept without checking);
-   * accepting a new key always ends "checked" (the new key wasn't).
+   * Accepts the name's current on-chain key pair (msg, sha256(ek)): messages are sent to it from now on. A contact
+   * checked for the pinned key isn't moved to a new one by this unless `unchecked` (the user chose to accept without
+   * checking); accepting a new key always ends "checked" (the new key wasn't).
    */
   async acceptKey(name, { unchecked = false } = {}) {
     if (this.isChecked(name) && !unchecked) throw Object.assign(new Error("You checked " + name + "'s earlier messaging address. Compare codes again, or accept without checking."), { code: "checked" });
@@ -375,7 +381,11 @@ export class Chat {
     if (!c.key) throw new Error(name + " has no messaging address now.");
     await this.mutate(s => {
       const p = own(s.profiles, name) || (s.profiles[name] = this.newProfile(name, null));
-      if (!p.keys.length || p.keys[p.keys.length - 1].key !== c.key) { p.keys.push({ key: c.key, at: Date.now() }); p.checked = null; }
+      const last = p.keys[p.keys.length - 1];
+      if (!last || last.key !== c.key || (last.pq || null) !== (c.pqHash || null)) {
+        p.keys.push({ key: c.key, pq: c.pqHash || null, at: Date.now() });
+        p.checked = null;
+      }
       p.updated = Date.now();
     });
   }
@@ -384,7 +394,7 @@ export class Chat {
   /** Whether the user checked this contact's current messaging address (code compared, or scanned). */
   isChecked(pid) {
     const p = this.profile(pid), k = this.pinned(pid);
-    return Boolean(p && p.checked && k && p.checked.key === k);
+    return Boolean(p && p.checked && k && p.checked.key === k && (!("pq" in p.checked) || (p.checked.pq || null) === this.pinnedPq(pid)));
   }
   /** Whether this contact was checked for an address that is no longer the one on chain (sending stops). */
   checkedButChanged(pid) { const st = this.keyState(pid); return st.changed && this.isChecked(pid); }
@@ -403,22 +413,25 @@ export class Chat {
   async markChecked(pid, key, how = "code") {
     const cur = this.safetyFor(pid);
     if (!cur || cur.key !== key) throw new Error("That isn't " + this.label(pid) + "'s messaging address.");
+    let pq = this.pinnedPq(pid);
     if (cur.changed) {                 // the new address on chain: read it again before taking it
       const c = await this.lookup(pid, true);
       if (c.key !== key) throw new Error(this.label(pid) + "'s messaging address changed again. Look again.");
+      pq = c.pqHash || null;
     }
     await this.mutate(s => {
       const p = own(s.profiles, pid) || (s.profiles[pid] = this.newProfile(pid, isAddressId(pid) ? pid.slice(2) : null));
-      if (!p.keys.length || p.keys[p.keys.length - 1].key !== key) p.keys.push({ key, at: Date.now() });
-      p.checked = { key, at: Date.now(), how: how === "scan" ? "scan" : "code" };
+      const last = p.keys[p.keys.length - 1];
+      if (!last || last.key !== key || (last.pq || null) !== (pq || null)) p.keys.push({ key, pq: pq || null, at: Date.now() });
+      p.checked = { key, pq: pq || null, at: Date.now(), how: how === "scan" ? "scan" : "code" };
       p.updated = Date.now();
     });
   }
   async clearChecked(pid) { await this.mutate(s => { const p = own(s.profiles, pid); if (p) { p.checked = null; p.updated = Date.now(); } }); }
-  /** Pins `key` for `pid` if nothing is pinned yet (first contact). */
-  pinFirst(s, pid, key) {
+  /** Pins `(key, pq)` for `pid` if nothing is pinned yet (first contact). */
+  pinFirst(s, pid, key, pq = null) {
     const p = own(s.profiles, pid) || (s.profiles[pid] = this.newProfile(pid, null));
-    if (!p.keys.length && key) p.keys.push({ key, at: Date.now() });
+    if (!p.keys.length && key) p.keys.push({ key, pq: pq || null, at: Date.now() });
     return p;
   }
   /** The address chat whose address is `key`, if there is one (to offer merging it into a name). */
@@ -434,11 +447,13 @@ export class Chat {
     const aid = "k:" + key, id = convoIdOf(name);
     await this.mutate(s => {
       s.aliases[aid] = name;
-      const from = own(s.profiles, aid) || {}, to = this.pinFirst(s, name, key);
+      const from = own(s.profiles, aid) || {}, to = this.pinFirst(s, name, key, c.pqHash || null);
       if (!to.nickname && from.nickname) to.nickname = from.nickname;
       if (!to.note && from.note) to.note = from.note;
       if (from.blocked) to.blocked = true;
-      if (from.checked && from.checked.key === key && !to.checked && to.keys.length && to.keys[to.keys.length - 1].key === key) to.checked = from.checked;
+      if (from.checked && from.checked.key === key && !to.checked && to.keys.length && to.keys[to.keys.length - 1].key === key) {
+        to.checked = Object.assign({}, from.checked, { pq: to.keys[to.keys.length - 1].pq || null });
+      }
       delete s.profiles[aid]; delete s.convos[aid];
       if (!own(s.convos, id)) s.convos[id] = { id, kind: "direct", title: name, members: [{ name }], created: Date.now() };
     });
@@ -462,7 +477,7 @@ export class Chat {
     if (!c.key) throw Object.assign(new Error(name + " hasn't turned on messages."), { code: "nokey" });
     const id = convoIdOf(name);
     await this.mutate(s => {
-      this.pinFirst(s, name, c.key);
+      this.pinFirst(s, name, c.key, c.pqHash || null);
       if (!own(s.convos, id)) s.convos[id] = { id, kind: "direct", title: name, members: [{ name }], created: Date.now() };
     });
     try { await this.loadDropped(); } catch (e) {}    // their messages dropped earlier can come back now
@@ -575,7 +590,8 @@ export class Chat {
             this.pinFirst(s, pid, first.senderKey);
             s.convos[id] = { id, kind: "direct", title: shortFp(first.senderKey), members: [{ name: null, key: first.senderKey }], created: Date.now() };
           } else {
-            this.pinFirst(s, pid, first.authentic && c && c.key === first.senderKey ? first.senderKey : null);
+            const matched = first.authentic && c && c.key === first.senderKey;
+            this.pinFirst(s, pid, matched ? first.senderKey : null, matched ? (c.pqHash || null) : null);
             s.convos[id] = { id, kind: "direct", title: pid, members: [{ name: pid }], created: Date.now() };
           }
         } catch (e) { for (const m of all) if (m.sender === pid) this.bad.add(m.n); }
@@ -907,7 +923,7 @@ export class Chat {
       if (c.key !== g.key) throw new Error(g.name + "'s messaging address on chain isn't the one this came from.");
       cid = convoIdOf(g.name);
       await this.mutate(s => {
-        this.pinFirst(s, g.name, g.key);
+        this.pinFirst(s, g.name, g.key, c.pqHash || null);
         if (!own(s.convos, cid)) s.convos[cid] = { id: cid, kind: "direct", title: g.name, members: [{ name: g.name }], created: Date.now() };
       });
     } else if (g.proof === "address") {
@@ -958,7 +974,7 @@ export class Chat {
   openIncoming(item) {
     let raw;
     try { raw = unb64(item.payload); } catch (e) { return null; }
-    const msg = openMessage(this.me.secret, raw);
+    const msg = openMessage(this.me.secret, raw, this.pq ? this.pq.dk : null);
     if (!msg) return null;
     // a copy of something this device sent (a note to self, or a node handing back its own message)
     for (const o of this.outbox.values()) if (o.ids.includes(msg.id)) { this.own.add(item.n); return null; }
@@ -971,14 +987,28 @@ export class Chat {
     const pid = shaped ? "k:" + senderKey : msg.from;
     return { key: "i:" + item.n, n: item.n, dir: "in", kind: "direct", convo: convoIdOf(pid), sender: pid,
              senderKey, authentic: proven && (!shaped || msg.from === nameless(senderKey)), id: msg.id, text: msg.text,
-             ts: Math.min(msg.ts, received + 300000), received, source: item.source || null, size: raw.length };
+             ts: Math.min(msg.ts, received + 300000), received, source: item.source || null, size: raw.length,
+             wireV: msg.v || 1 };
   }
   openCopy(item) {
     const c = decryptBlob(this.key, "copy", item.copy);
     if (!c || c.v !== 1 || typeof c.convo !== "string") return null;
     return { key: "o:" + item.n, n: item.n, dir: "out", kind: /^[dk]:/.test(c.convo) ? "direct" : "group", convo: c.convo,
              sender: c.from, to: c.to || [], ids: c.ids || [], text: String(c.text || ""), ts: c.ts,
+             wireV: c.wireV === 2 ? 2 : 1,
              sends: item.sends.map(x => ({ state: x.state, error: x.error || "", at: x.at, resend: x.resend !== false })) };
+  }
+  /** Whether the last message each way in this conversation used Names Messages v2 (post-quantum). */
+  isPostQuantum(id) {
+    const list = this.messages(id);
+    let lastIn = null, lastOut = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (!lastIn && m.dir === "in") lastIn = m;
+      if (!lastOut && m.dir === "out") lastOut = m;
+      if (lastIn && lastOut) break;
+    }
+    return Boolean(lastIn && lastOut && lastIn.wireV === 2 && lastOut.wireV === 2);
   }
   /** Every message of a conversation, oldest first (a blocked person's are left out). */
   messages(id) {
@@ -1052,8 +1082,8 @@ export class Chat {
       try { c = await this.lookup(name, fresh, bg); } catch (e) { return { code: "offline", name, text: "Couldn't reach the name service." }; }
       if (!c.registered) return { code: "unregistered", name, text: name + " isn't a registered name any more." };
       if (!c.key) return { code: "nokey", name, text: name + " has turned off messages." };
-      const pinned = this.pinned(name);
-      if (pinned && pinned !== c.key) {
+      const pinned = this.pinned(name), pinnedPq = this.pinnedPq(name);
+      if (pinned && (pinned !== c.key || (c.pqHash || null) !== pinnedPq)) {
         if (!this.isChecked(name)) return { code: "changed", name, text: name + "'s messaging address changed." };
         // checked, and the address changed: what is still queued for the checked address doesn't go either
         if (!this.cancelledFor.has(pinned)) { let n = null; try { n = await this.cancelSendsTo([pinned], bg); } catch (e) {} if (n !== null) this.cancelledFor.add(pinned); }
@@ -1065,7 +1095,7 @@ export class Chat {
   /**
    * The address to seal to for each member, checked again synchronously right before sealing: the convo still
    * there and not blocked; for a name, its pinned address (or, at first contact, the one just read on chain),
-   * and the chain's current reading still that same address. Throws { code } like sendBlocker otherwise.
+   * and the chain's current reading still that same address (and v2 PQ key hash). Throws { code } like sendBlocker otherwise.
    * (A retry resends the payload sealed at the time; nothing is sealed again.)
    */
   sendTargets(id) {
@@ -1075,11 +1105,13 @@ export class Chat {
     if (this.isBlocked(convo)) fail("blocked", "You blocked " + this.label(this.peer(convo)) + ".");
     if (this.blockedKeyOf(convo)) fail("blocked-key", "You blocked this messaging address.");
     return convo.members.map(m => {
-      if (!m.name) return { name: null, key: m.key };
-      const c = this.chain.get(m.name), pinned = this.pinned(m.name);
+      if (!m.name) return { name: null, key: m.key, pqEk: null, pqHash: null };
+      const c = this.chain.get(m.name), pinned = this.pinned(m.name), pinnedPq = this.pinnedPq(m.name);
       if (!c || !c.registered || !c.key) fail("offline", "Couldn't read " + m.name + " from the name service.");
-      if (pinned && c.key !== pinned) fail(this.isChecked(m.name) ? "changed-checked" : "changed", m.name + "'s messaging address changed.");
-      return { name: m.name, key: pinned || c.key };
+      if (pinned && (c.key !== pinned || (c.pqHash || null) !== pinnedPq)) {
+        fail(this.isChecked(m.name) ? "changed-checked" : "changed", m.name + "'s messaging address changed.");
+      }
+      return { name: m.name, key: pinned || c.key, pqEk: c.pqEk || null, pqHash: c.pqHash || null };
     });
   }
   /** Seals `text` to every member, keeps an encrypted copy, and hands both to the server's sender. */
@@ -1092,14 +1124,19 @@ export class Chat {
     // finishing meanwhile (opening the chat, a sync) can't slip a new, unaccepted address in.
     const targets = this.sendTargets(id);
     const ts = Date.now(), to = [], ids = [], sends = [], from = this.fromName();
-    for (const { name, key } of targets) {
-      const sealed = sealPadded({ to: fromHex(key), from, fromSecret: this.me.secret, text, ts });
-      to.push({ name: name || null, key }); ids.push(toHex(sealed.subarray(1, 33)));
+    let allV2 = targets.length > 0;
+    for (const { name, key, pqEk, pqHash } of targets) {
+      const sealed = pqEk
+        ? sealV2({ to: fromHex(key), toEk: pqEk, from, fromSecret: this.me.secret, text, ts })
+        : sealPadded({ to: fromHex(key), from, fromSecret: this.me.secret, text, ts });
+      if (!pqEk) allV2 = false;
+      to.push(name ? { name, key, pq: pqHash || null } : { name: null, key });
+      ids.push(toHex(sealed.subarray(1, 33)));
       sends.push({ topic: inboxTopic(fromHex(key)), payload: b64(sealed) });
     }
     const unpinned = to.filter(t => t.name && !this.pinned(t.name));
-    if (unpinned.length) await this.mutate(s => { for (const t of unpinned) this.pinFirst(s, t.name, t.key); });
-    const copy = encryptBlob(this.key, "copy", { v: 1, convo: id, from, to, ids, text, ts });
+    if (unpinned.length) await this.mutate(s => { for (const t of unpinned) this.pinFirst(s, t.name, t.key, t.pq || null); });
+    const copy = encryptBlob(this.key, "copy", { v: 1, wireV: allV2 ? 2 : 1, convo: id, from, to, ids, text, ts });
     const r = await this.api("/api/messages/outbox", { copy, sends });
     if (!r.ok) throw Object.assign(new Error(r.data.error || "The message wasn't sent."), { status: r.status });
     await this.sync();
@@ -1140,8 +1177,9 @@ export class Chat {
         if (now - (this.guarded.get(t.name) || 0) < 15000) continue;
         this.guarded.set(t.name, now);
         let c; try { c = await this.lookup(t.name, true, true); } catch (e) { continue; }
-        // as sendBlocker: only another address on chain is a change; "not registered" or "no address" cancels nothing
-        if (c.registered && c.key && c.key !== t.key) { const n = await this.cancelSendsTo([t.key], true); if (n !== null) this.cancelledFor.add(t.key); }
+        // as sendBlocker: only another address (or v2 PQ key) on chain is a change; "not registered" or "no address" cancels nothing
+        const pqChanged = ("pq" in t) && (c.pqHash || null) !== (t.pq || null);
+        if (c.registered && c.key && (c.key !== t.key || pqChanged)) { const n = await this.cancelSendsTo([t.key], true); if (n !== null) this.cancelledFor.add(t.key); }
       }
     }
   }

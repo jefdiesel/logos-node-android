@@ -162,11 +162,43 @@ or the message comes from a messaging address one of your contacts uses.
 
 From 0.9.22 every message is padded before it is sealed, so the network sees one of four sizes, not the
 length of what you wrote: the sealed text (the JSON inside the encryption) is exactly 512, 2,048, 8,192 or
-15,872 bytes, which is 585, 2,121, 8,265 or 15,945 bytes on the wire. A short message goes from about 475 to
-585 bytes. The padding is a field `"p"` of spaces next to the format's own fields; readers of the version 1
-format (the Names web app included) take only the fields they know, so they open these messages as before.
-The field is inside the encryption and outside the sender's proof. The largest text the format allows (2,000
-characters, at worst 6 bytes each once escaped) fits the top size. Copies kept on the phone are not padded.
+15,872 bytes, which is 585, 2,121, 8,265 or 15,945 bytes on the wire in version 1, and 1,673, 3,209, 9,353 or
+17,033 bytes in version 2. A short message goes from about 475 to 585 bytes in v1 (1,673 in v2). The padding is
+a field `"p"` of spaces next to the format's own fields; readers of the version 1 format (the Names web app
+included) take only the fields they know, so they open v1 messages as before. The field is inside the
+encryption and outside the sender's proof. The largest text the format allows (2,000 characters, at worst 6
+bytes each once escaped) fits the top size. Copies kept on the phone are not padded.
+
+## Version 2: post-quantum
+
+From 0.9.46, messages can use Names Messages version 2: hybrid **X25519 + ML-KEM-768** (FIPS 203), so a
+recorded relay message stays confidential if either X25519 or ML-KEM-768 holds ("record now, decrypt later").
+Sender authentication stays the version 1 HMAC.
+
+- **Keys**: derived deterministically from the existing 32-byte Ed25519 messaging seed — nothing new is stored
+  and backups do not change. `dz = HKDF-SHA256(ikm = seed, salt = 32 zero bytes, info = "names/msg/v2/ml-kem-768",
+  L = 64)` feeds `ML-KEM-768.KeyGen_internal(dz[0..32], dz[32..64])`, giving a 1,184-byte encapsulation key `ek`
+  and a 2,400-byte decapsulation key `dk`. (Legacy v1 keys with no seed continue opening and sending v1.)
+- **Publishing on a name**: `ek` is base64url-encoded without padding (1,579 characters) and split into four LNS
+  text entries `msg.pq.1`, `msg.pq.2`, `msg.pq.3` and `msg.pq.4` of 395, 395, 395 and 394 characters. Registering
+  a name or tapping **Use \<name\> for messages** / **Point it at this phone** writes `msg` and all four
+  `msg.pq.N` entries in a single `names profile` transaction. A reader joins the four, decodes base64url, and
+  accepts the key only if `msg` is also set and the result is exactly 1,184 bytes passing the FIPS 203 modulus
+  check (every 12-bit coefficient below 3,329); anything else is treated as no v2 key.
+- **Wire format**: `0x02 ‖ eph_pub (32) ‖ kem_ct (1,088) ‖ nonce (24) ‖ XChaCha20-Poly1305 ciphertext+tag`.
+  `ss_x = X25519(eph_secret, to_x25519_pub)` (refusing all-zero), `(kem_ct, ss_k) = ML-KEM-768.Encaps(to_ek)`,
+  and `key = HKDF-SHA256(ikm = ss_x ‖ ss_k, salt = eph_pub ‖ to_x25519_pub ‖ SHA-256(to_ek), info = "names/msg/v2",
+  L = 32)`. Associated data is `0x02 ‖ eph_pub ‖ kem_ct`. The sealed plaintext is the v1 padded JSON (1,161 bytes
+  of v2 overhead around the 512 / 2,048 / 8,192 / 15,872 plaintext classes; the server's per-message limit is
+  18 KiB to cover the 17,033-byte top class).
+- **Choosing v1 or v2, and pinning**: when a recipient name publishes a valid v2 key, the app sends v2; to a
+  name without `msg.pq.*` or a nameless messaging address, it sends v1. The receiver opens both by the first
+  byte (`0x01` or `0x02`). Trust on first use pins the pair `(msg, sha256(ek))`: a change to either (including a
+  v2-to-v1 removal) is treated as "address changed" and stops sending until accepted or re-checked. A
+  conversation's **Details** shows **Post-quantum: on** once the last message each way was v2 (state only, no
+  badge).
+- **Test vectors**: `tools/msg-v2-vectors.mjs` generates `tests/msg_v2_vectors.json` offline (checked by
+  `tests/msg_v2_test.mjs` alongside `tests/msg_vectors.json` and by Basecamp's Rust implementation).
 
 ## Sending without a name
 

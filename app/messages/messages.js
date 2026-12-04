@@ -12,7 +12,7 @@
 import { Chat, convoIdOf, isAddressId, parseAddress, shortFp, shareable, MAX_TEXT, safetyGroups, safetyQr, readSafetyScan } from "./chat-core.js";
 import { icon } from "./icon.js";
 import { newIdentity } from "./identity.js";
-import { toHex, fromHex } from "./msg-crypto.js";
+import { toHex, fromHex, mlkemKeysFromSeed, pqEntries, PQ_TEXT_KEYS } from "./msg-crypto.js";
 
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null && k !== false)); return e; };
 const svg = (path, size = 24, extra = "") => { const s = document.createElement("span"); s.className = "ic";
@@ -466,7 +466,7 @@ async function refresh() {
   if (status.key && (!me || me.public !== status.key) && Date.now() >= loadNext) {
     const k = await api("/api/messages/key");
     if (locked401(k) || !k.ok) return;
-    me = { secret: fromHex(k.data.secret), public: k.data.public, name: k.data.name || "", groups: k.data.groups };
+    me = { seed: k.data.seed ? fromHex(k.data.seed) : null, secret: fromHex(k.data.secret), public: k.data.public, name: k.data.name || "", groups: k.data.groups };
     chat = new Chat({ me, api, resolve, bgApi, bgResolve: resolveBg });
     const c = chat;
     loading = chat.loadStore().then(() => chat.sync()).then(() => { c.ready = true; loadFails = 0; })
@@ -691,8 +691,7 @@ $("mg-find").addEventListener("submit", async e => {
   else state = c.display ? c.display + " · messages on" : "Messages on";
   lines.push(el("div", { className: "found" }, iconOf(name, 64, c.key || ""), el("div", {}, el("b", { textContent: name }), el("small", { textContent: state }))));
   if (c.lapsed) lines.push(el("p", { className: "msg warn", textContent: name + "'s registration has lapsed; it may change hands." }));
-  const known = chat.pinned(name);
-  if (known && c.key && known !== c.key) lines.push(el("p", { className: "msg warn", textContent: name + "'s messaging address changed since you last talked. The chat will ask you to accept it." }));
+  if (chat.keyState(name).changed) lines.push(el("p", { className: "msg warn", textContent: name + "'s messaging address changed since you last talked. The chat will ask you to accept it." }));
   if (!c.key) lines.push(el("p", { className: "note", textContent: name + " can't get messages by name yet. Ask " + name + " for their messaging address." }));
   const merge = c.key && chat.addressChatFor(c.key);
   if (merge) {
@@ -752,9 +751,25 @@ async function ownFollow() {          // until the change has finished, then the
 }
 /** Whether `name` points its msg entry at this phone, per the name service (Your name shows the same). */
 window.msgPointsHere = async name => { if (!chat || !me || !name) return null; try { return (await chat.lookup(name, false)).key === me.public; } catch (e) { return null; } };
+/** The four `msg.pq.1`..`msg.pq.4` text entries for this phone's messaging seed, or null when not available. */
+window.msgPqEntries = async () => {
+  if (chat && chat.pq) return pqEntries(chat.pq.ek);
+  if (!unlocked()) return null;
+  try {
+    const st = status && status.key ? { ok: true, data: status } : await api("/api/messages/status");
+    if (!st.ok || !st.data || !st.data.key) return null;
+    const k = await api("/api/messages/key");
+    if (!k.ok || !k.data || !k.data.seed) return null;
+    return pqEntries(mlkemKeysFromSeed(fromHex(k.data.seed)).ek);
+  } catch (e) { return null; }
+};
 function openMe() {
   $("mg-name").value = me.name; $("mg-name-m").textContent = ""; $("mg-addr-m").textContent = "";
-  $("mg-cmd").textContent = `names set-text ${me.name || "<yourname>"} msg ${me.public}`;
+  const nm = me.name || "<yourname>";
+  const pq = chat && chat.pq ? pqEntries(chat.pq.ek) : null;
+  $("mg-cmd").textContent = pq
+    ? `names profile ${nm} --set msg=${me.public} ` + PQ_TEXT_KEYS.map(k => `--set ${k}=${pq[k]}`).join(" ")
+    : `names set-text ${nm} msg ${me.public}`;
   $("mg-addr").textContent = shareable(me.public); $("mg-addr").hidden = true; $("mg-addr-qr").hidden = true; $("mg-addr-qr").replaceChildren();
   $("mg-addr-show").textContent = "Show"; $("mg-addr-show").setAttribute("aria-expanded", "false");
   checkMine(false); ownCheck(false);
@@ -1133,11 +1148,14 @@ function renderProfile() {
   const safetyB = el("button", { type: "button", className: "small", id: "pv-safety", textContent: "Compare safety code", style: "margin-right:8px" });
   safetyB.addEventListener("click", () => openSafety(pid));
   reveal.addEventListener("click", () => { full.hidden = !full.hidden; reveal.textContent = full.hidden ? "Show full address" : "Hide"; });
+  const pqOn = chat.isPostQuantum(convoIdOf(pid));
   const det = el("details", { className: "card", style: "padding:14px 16px" }, el("summary", { textContent: "Details" }),
     el("dl", { style: "margin-top:8px" },
       el("div", {}, el("dt", { textContent: "Messaging address" }), el("dd", { className: "fp", textContent: st.pinned ? shortFp(st.pinned) : "none yet" })),
-      st.changed ? el("div", {}, el("dt", { textContent: "New messaging address" }), el("dd", { className: "fp", textContent: shortFp(st.chain) })) : null,
-      st.pinned ? el("div", {}, el("dt", { textContent: "Safety code" }), el("dd", { id: "pv-checked", textContent: chat.isChecked(pid) ? "Checked in person" : "Not checked" })) : null),
+      st.changed && st.chain !== st.pinned ? el("div", {}, el("dt", { textContent: "New messaging address" }), el("dd", { className: "fp", textContent: shortFp(st.chain) })) : null,
+      st.changed && st.chain === st.pinned ? el("div", {}, el("dt", { textContent: "Post-quantum key" }), el("dd", { className: "fp", textContent: st.chainPq ? shortFp(st.chainPq) : "removed" })) : null,
+      st.pinned ? el("div", {}, el("dt", { textContent: "Safety code" }), el("dd", { id: "pv-checked", textContent: chat.isChecked(pid) ? "Checked in person" : "Not checked" })) : null,
+      pqOn ? el("div", {}, el("dt", { textContent: "Post-quantum" }), el("dd", { id: "pv-pq", textContent: "on" })) : null),
     st.pinned ? safetyB : null, st.pinned ? reveal : null, full,
     el("p", { className: "note", textContent: addr
       ? "Messages from this address prove they hold it; there's no name to check it against. Compare the short code with them if it matters."

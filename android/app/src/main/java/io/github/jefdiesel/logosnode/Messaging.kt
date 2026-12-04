@@ -41,7 +41,23 @@ object MessagingSettings {
      * on the Mini with v0.40.0-rc.3, against about 35/32 for a full relay). They work only in the flat
      * shape: in the structured one rc3 relays every shard.
      */
-    val EXTRA: Map<String, Any> = linkedMapOf("shard" to listOf(7), "filter" to false, "lightpush" to false)
+    val ENTRY_NODES = listOf(
+        "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH",
+        "/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT",
+        "/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG",
+        "/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc",
+        "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45",
+        "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9",
+    )
+
+    val EXTRA: Map<String, Any> = linkedMapOf(
+        "shard" to listOf(7), "filter" to false, "lightpush" to false,
+        // 0.5.46: the logos.test fleet's nodes as of their key rotation on 2026-11-27 (logos-delivery
+        // networks_config.nim LogosTestConf, as vpavlin/loam pins them). The node's built-in preset predates it,
+        // so it dialled old peer ids and every send ended "Unable to send within retry time window".
+        "entry-nodes" to ENTRY_NODES,
+    )
+
 }
 
 /** The messaging node's folder, files/waku: config.json and nodekey (owner-only), data/, output.log. */

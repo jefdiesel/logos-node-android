@@ -8,7 +8,7 @@ Python standard library only. Wallet calls need a PIN that is set on first use.
 import base64, calendar, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-APP_VERSION = "0.9.45"
+APP_VERSION = "0.9.46"
 # APP_EMBEDDED=android: this app runs inside the Android app (embedded Python, page in a WebView).
 # Then it never updates or restarts itself (the Android app brings new versions), and fingerprint
 # unlock goes through the phone's own fingerprint check instead of a passkey. Unset: nothing changes.
@@ -440,7 +440,7 @@ def fetch_outside(url, body=None, cap=65536, timeout=8, total=None):
 ACCOUNT_ID_RE = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{32,44}\Z")
 NAME_RE = re.compile(r"\A(?!-)[a-z0-9-]{1,32}(?<!-)\Z")
 NAMES_DIR = os.path.join(APP_DIR, "names")
-MESSAGES_FILE_RE = re.compile(r"^/((?:messages/(?:noble-(?:ciphers|hashes)/)?|noble-curves/(?:abstract/)?)[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
+MESSAGES_FILE_RE = re.compile(r"^/((?:messages/(?:noble-(?:ciphers|hashes|post-quantum)/)?|noble-curves/(?:abstract/)?)[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
 NAMES_FILE_RE = re.compile(r"^/names/((?:noble-hashes/)?[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
 QR_FILE = "/qr/qrcode.js"                 # the QR code drawer (vendored, see app/qr/VENDORED.txt)
 NET04_FONTS = {"/net04/fonts/Gloock-Regular.ttf": "Gloock-Regular.ttf", "/net04/fonts/FiraCode-VF.ttf": "FiraCode-VF.ttf"}   # the name card's (OFL)
@@ -2063,7 +2063,7 @@ def set_waku_api(url):
     return True
 MSG_KEY_FILE = os.path.join(DATA_DIR, "wallet-msgkey.json")
 INBOX_FILE = os.path.join(DATA_DIR, "wallet-inbox.json")
-INBOX_MAX, SEEN_MAX, PAYLOAD_MAX = 2000, 8000, 16384    # messages kept, hashes remembered, bytes per message
+INBOX_MAX, SEEN_MAX, PAYLOAD_MAX = 2000, 8000, 18432    # messages kept, hashes remembered, bytes per message (v2 max 17,033)
 # Requests (0.9.22): this code can't open a message, so it can't tell who sent it. The page sorts each incoming
 # message once it has opened it ("k": "c" a chat, "r" a request, "d" dropped, POST /api/messages/inbox/sort).
 # Until then a message is unsorted. Unsorted and request messages together are a ring of PENDING_MAX messages /
@@ -2469,11 +2469,12 @@ def messaging_round():
                 pend_n -= 1
                 pend_bytes -= len(old.get("payload") or "") * 3 // 4
                 changed = True
-                # counted as lost only when it could have been a message (version byte 1, long enough to hold one):
+                # counted as lost only when it could have been a message (version byte 1 or 2, long enough to hold one):
                 # junk that can't be one isn't counted
                 try:
+                    raw_sz = len(old.get("payload") or "") * 3 // 4
                     head = base64.b64decode((old.get("payload") or "")[:4] + "==")[:1]
-                    plausible = head == b"\x01" and len(old.get("payload") or "") * 3 // 4 >= 73
+                    plausible = (head == b"\x01" and raw_sz >= 73) or (head == b"\x02" and raw_sz >= 1163)
                 except Exception:
                     plausible = False
                 if not plausible:
@@ -3899,6 +3900,28 @@ def name04_entries():
     return out
 
 
+PQ_TEXT_KEYS = ("msg.pq.1", "msg.pq.2", "msg.pq.3", "msg.pq.4")
+PQ_PIECE_LENS = (395, 395, 395, 394)
+PQ_B64U_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+
+
+def name04_pq_entries(body):
+    """Validates optional `pq` dict from the page (`msg.pq.1`..`msg.pq.4`, base64url of lengths 395/395/395/394).
+    Returns (dict, None) when absent/null (empty dict) or valid, or (None, error) when malformed."""
+    pq = body.get("pq") if isinstance(body, dict) else None
+    if pq is None:
+        return {}, None
+    if not isinstance(pq, dict) or set(pq.keys()) != set(PQ_TEXT_KEYS):
+        return None, "bad post-quantum key entries"
+    out = {}
+    for k, n in zip(PQ_TEXT_KEYS, PQ_PIECE_LENS):
+        v = pq.get(k)
+        if not isinstance(v, str) or len(v) != n or not PQ_B64U_RE.fullmatch(v):
+            return None, "bad post-quantum key entries"
+        out[k] = v
+    return out, None
+
+
 LNS_ID_RE = re.compile(r"^id\s+([0-9a-f]{64})\s*$", re.M)
 
 
@@ -4416,10 +4439,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 code, obj = s4.derive(keystore_text)
             elif what == "send":
                 code, obj = s4.send(body)
-            elif what == "register":                    # the phone's own LNS name: register it, then point it here
-                code, obj = s4.register(body.get("name"), name04_entries())
-            elif what == "point":                       # point the phone's own name at this phone again
-                code, obj = s4.point(name04_entries())
+            elif what in ("register", "point"):         # the phone's own LNS name: register or point it at this phone
+                pq, pq_err = name04_pq_entries(body)
+                if pq_err:
+                    code, obj = 400, {"error": pq_err}
+                else:
+                    entries = dict(name04_entries())
+                    if pq and entries.get("msg"):
+                        entries.update(pq)
+                    code, obj = s4.register(body.get("name"), entries) if what == "register" else s4.point(entries)
             elif what == "faucet":
                 code, obj = s4.faucet()
             elif what == "remove":                      # the keys made from the phrase off this phone: the PIN typed again

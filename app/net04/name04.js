@@ -159,8 +159,9 @@ async function start(name) {
   // taken: the signer adopts it when this phone's account holds it (a name handed to this phone), else says it's taken
   go(n, b, m);
 }
-function go(name, b, m) {
-  window.SIGN04.run("/api/wallet/lez04/register", { name }, b, m, "Starting…",
+async function go(name, b, m) {
+  const pq = typeof window.msgPqEntries === "function" ? await window.msgPqEntries() : null;
+  window.SIGN04.run("/api/wallet/lez04/register", pq ? { name, pq } : { name }, b, m, "Starting…",
     v => (v.name || name) + " is yours, and points at this phone.",
     () => { $("lns-in").value = ""; load(); },
     () => load());
@@ -175,7 +176,9 @@ $("n4n-cont").addEventListener("click", () => { const n = last && last.registeri
 const pointMsg = async () => {
   const m = $("n4n-pm"), b = $("n4n-point"), g = gen;
   b.disabled = true; b.textContent = "Pointing…"; m.className = "msg"; m.textContent = "";
-  const r = await api("/api/wallet/lez04/point", {});
+  const pq = typeof window.msgPqEntries === "function" ? await window.msgPqEntries() : null;
+  if (g !== gen || $("v-open").hidden) return false;
+  const r = await api("/api/wallet/lez04/point", pq ? { pq } : {});
   if (g !== gen || r.stale || $("v-open").hidden) return false;
   b.disabled = false; b.textContent = "Point it at this phone";
   if (r.status === 401) { lockedNow(); return false; }

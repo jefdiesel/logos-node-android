@@ -1,5 +1,24 @@
 # Changes
 
+## Android 0.5.46 (versionCode 57), web app 0.9.46
+
+- **Messages send again**: the messaging node gets the logos.test fleet's current entry nodes (their keys rotated
+  2026-11-27; the node's built-in preset still had the old ones, so every send ended "Unable to send within retry
+  time window").
+- **Post-quantum messages (Names Messages v2, hybrid X25519 + ML-KEM-768)**: messages to a name that publishes
+  `msg.pq.1`..`msg.pq.4` are sealed with hybrid X25519 + ML-KEM-768 (FIPS 203, vendored from `@noble/post-quantum`
+  0.7.1 and `@noble/hashes` 2.4.0 `sha3.js`), derived deterministically from the existing 32-byte messaging seed
+  so nothing new is stored and backups need no change. Messages to names without a v2 key or to nameless
+  addresses continue using v1, and the app opens both (`0x01` and `0x02`).
+- **Publishing and pinning**: registering a name and **Use \<name\> for messages** / **Point it at this phone**
+  publish `msg` together with `msg.pq.1`..`msg.pq.4` in one `profile` transaction (validated on the server for
+  base64url and 395/395/395/394 lengths). Trust on first use now pins `(msg, sha256(ek))` so a change to either
+  stops sending as "address changed"; a conversation's **Details** shows **Post-quantum: on** when the last
+  message each way was v2. The server's per-message payload cap is raised from 16 KiB to 18 KiB for the largest
+  v2 padding class (17,033 bytes).
+- **Test vectors**: added `tools/msg-v2-vectors.mjs` and v2/v1 vector checks in `tests/msg_v2_test.mjs` for
+  parity with Basecamp.
+
 ## Android 0.5.45 (versionCode 56), web app 0.9.45
 
 - A name handed to this phone is recognised: Names 0.19.13 prints a name's id as `base_id <hex>` (it was `id <hex>`),
