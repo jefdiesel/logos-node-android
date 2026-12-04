@@ -55,7 +55,7 @@ object MessagingSettings {
         // 0.5.46: the logos.test fleet's nodes as of their key rotation on 2026-11-27 (logos-delivery
         // networks_config.nim LogosTestConf, as vpavlin/loam pins them). The node's built-in preset predates it,
         // so it dialled old peer ids and every send ended "Unable to send within retry time window".
-        "entry-nodes" to ENTRY_NODES,
+        "entryNodes" to ENTRY_NODES,  // camelCase: v0.40.0-rc.3 refuses "entry-nodes" (tested on the Pixel)
     )
 
 }

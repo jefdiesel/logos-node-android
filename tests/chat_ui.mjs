@@ -1149,7 +1149,8 @@ await openOwn("zed, pointed now");
 await waitFor("now: zed · messages come to this phone", `document.getElementById("mg-own-m").textContent === "zed · messages come to this phone"`, 20000);
 await until("and messages go out under zed", async () => (await E.call("/api/messages/key")).d.name === "zed", 10000);
 await js(`closeSettings(); true`); await js(`openSettings("s-lns"); true`);
-await waitFor("Your name shows the same state", `document.getElementById("n4n-msg").textContent === "Messages to zed come to this phone."`, 15000);
+// 0.9.47: zed was registered here with msg only (no msg.pq.*), so Your name says the post-quantum key is missing
+await waitFor("Your name shows the same state, and that its post-quantum key is missing", `document.getElementById("n4n-msg").textContent === "Messages to zed come to this phone, without its post-quantum key yet. Point it again to add it (one change)."`, 15000);
 await js(`closeSettings(); true`); await click("#nav-msg");
 await waitFor("back on Messages with erin's chats", `[...document.querySelectorAll("#mg-rows .crow")].some(r => r.innerText.includes("bob"))`, 15000);
 await js(`[...document.querySelectorAll("#mg-rows .crow")].find(r => r.innerText.includes("bob")).click(); true`);

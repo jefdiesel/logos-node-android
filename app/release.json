@@ -11,7 +11,7 @@
   "messages/chat-core.js": "c0cee6e8ec7909e9d996f3f327db4c9672bc250f19275ffc7176fd4713b9b134",
   "messages/icon.js": "22fcd81680dffc58b3a3c21346c2498cc6864679fe6c40af31457320a6c13592",
   "messages/identity.js": "0a4943568abb6aae7a11b3555d02c4adfa1b9204322a09019afaf6541bf25445",
-  "messages/messages.js": "a77a9df874d4ccd9e5fe465e0866e2c86dc918bc24eba7548231e82b987d82e0",
+  "messages/messages.js": "9d04f89af1d0c512cae63f2fba420f8719c7f19b1879ff77713c20acffcf40ca",
   "messages/msg-crypto.js": "e21c108c6e8f80dff13a69b1fb732d4b313ef9174597020fb0470658883163d0",
   "messages/noble-ciphers/LICENSE": "f36671a5487c9c5050efacb58011c37c24c55a889803cb036cf9d9a6347c1e2d",
   "messages/noble-ciphers/_arx.js": "ead142ba410404c0698bb80e0d6f77780799bb77a9e3b098cf0f9fca1c486e37",
@@ -47,7 +47,7 @@
   "net04/fonts/OFL-FiraCode.txt": "926041dac670e6922505e35ac1661a4e8d20f1ffeabbbcb5edb5544370702369",
   "net04/fonts/OFL-Gloock.txt": "321e28d45a430e017d9d1d6a47ef1fd261aad354723b014cf1933a765036c311",
   "net04/fonts/VENDORED.txt": "fa96ba64ea739becfb01f3edd79acf20cf0eb77f18c067512d9fc2340e9221a6",
-  "net04/name04.js": "3e420965e271abd9a81560338e57785923985a1b01416f9c7099068d410a3eee",
+  "net04/name04.js": "0b0354ee938cb53ad990cb6125fd1203d441fa22e2be5a8eed85ed3a921dbd29",
   "net04/net04.js": "e5e1030b68adeab4ce6c3b0bc2024d4416e885d3251f14bf0ddf8dd44eedd171",
   "net04/nft.js": "ab9a7c695865d265ced45bdc6c645af0941ee74d2cb1a3624e8a5955835a8077",
   "net04/sign04.js": "c8dbbdda079227c070513ed80d62c6da4e58b16f606e88af0bba8229c25ebb21",
@@ -64,8 +64,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "af3be8ec3ec770bfb9dc2068a734edc6b2e6c6c106c70ebec9e3c35bd16e81c5",
+  "server.py": "709f110b1f38bd873569e6051a716c69cfcb6f3297e088d40c178ee9ee21d3c3",
   "signer04.py": "95c4b73bc48b012bb4a4725f3fa2c4a9ebcc48b5f5682f47b9396147d79e5554"
  },
- "version": "0.9.46"
+ "version": "0.9.47"
 }

@@ -750,7 +750,19 @@ async function ownFollow() {          // until the change has finished, then the
   if (own && own.running) setTimeout(ownFollow, 4000); else ownCheck(true);
 }
 /** Whether `name` points its msg entry at this phone, per the name service (Your name shows the same). */
-window.msgPointsHere = async name => { if (!chat || !me || !name) return null; try { return (await chat.lookup(name, false)).key === me.public; } catch (e) { return null; } };
+/** Whether `name` points its msg entry at this phone, per the name service (Your name shows the same). Since 0.9.47 also
+ *  that it publishes this phone's post-quantum key (msg.pq.1..4): "no-pq" when it points here without it, so Your
+ *  name offers the point again, which adds the key in the same one change. */
+window.msgPointsHere = async name => {
+  if (!chat || !me || !name) return null;
+  try {
+    const c = await chat.lookup(name, false);
+    if (c.key !== me.public) return false;
+    if (!chat.pq) return true;
+    const mine = chat.pq.ek, theirs = c.pqEk;
+    return !!theirs && theirs.length === mine.length && theirs.every((b, i) => b === mine[i]) ? true : "no-pq";
+  } catch (e) { return null; }
+};
 /** The four `msg.pq.1`..`msg.pq.4` text entries for this phone's messaging seed, or null when not available. */
 window.msgPqEntries = async () => {
   if (chat && chat.pq) return pqEntries(chat.pq.ek);

@@ -77,11 +77,12 @@ async function pointsHere(name) {
   if (g !== gen) return;
   const t = rec.texts || {};
   msg.textContent = !t.msg ? "Messages: not pointed at a messaging address yet." : here === true ? "Messages to " + name + " come to this phone."
+    : here === "no-pq" ? "Messages to " + name + " come to this phone, without its post-quantum key yet. Point it again to add it (one change)."
     : here === false ? "Messages to " + name + " go to another messaging address." : "Messages: pointed at a messaging address.";
   const ours = !!(rec.account && last && rec.account === last.account);
   pay.textContent = ours ? "Payments: LEZ 0.4 to this phone's account" + (t.blockchain ? ", Logos to a Logos address." : ".")
     : "Payments: no LEZ 0.4 account on it yet.";
-  btn.hidden = ours && here !== false && !!t.msg;
+  btn.hidden = ours && here !== false && here !== "no-pq" && !!t.msg;
 }
 
 function render(v) {

@@ -1,5 +1,13 @@
 # Changes
 
+## Android 0.5.47 (versionCode 58), web app 0.9.47
+
+- **Messages send (fixed for real)**: 0.5.46 wrote the fleet's entry nodes as `entry-nodes`, which the messaging library
+  (v0.40.0-rc.3) refuses, so the runner stopped at once; it is `entryNodes`. Tested on the Pixel: with it the node gets 6
+  peers and its messages reach the Mini on the recipient's inbox topic; without it, "Failed to publish message with relay".
+- A name pointed at this phone before post-quantum messages (its `msg` matches, no `msg.pq.*`) is no longer shown as
+  done: Your name says the post-quantum key is missing and offers **Point it at this phone**, which adds it in one change.
+
 ## Android 0.5.46 (versionCode 57), web app 0.9.46
 
 - **Messages send again**: the messaging node gets the logos.test fleet's current entry nodes (their keys rotated
