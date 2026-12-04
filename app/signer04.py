@@ -1510,12 +1510,24 @@ class Signer04:
             self.save(registering=None)                     # (refused: nothing was started)
         return code, (dict(out, **{k: v for k, v in self.view().items() if k in ("name", "registering")}) if code == 200 else out)
 
-    def point(self, entries):
-        """(http status, reply). Points the phone's own name at this phone again (its account, the node's address and the
-        messaging address): after a registration whose last steps failed, or a new messaging address."""
+    def point(self, entries, name=None):
+        """(http status, reply). Points a name at this phone (its account, the node's address and the messaging address):
+        the phone's own name by default (after a registration whose last steps failed, or a new messaging address), or
+        `name`, any other name this phone's account holds (0.9.48: a name handed to the phone, e.g. a second one)."""
         if not self.ready():
             return 409, {"error": TEXT["not_ready"]}
-        name = self.state().get("name")
+        own = self.state().get("name")
+        want = name.strip().lower().lstrip("@") if isinstance(name, str) and name.strip() else None
+        if want and want != own:
+            if not NAME_RE.fullmatch(want):
+                return 400, {"error": TEXT["name"]}
+            held = self.held_here(want)
+            if held is not True:
+                return 409, {"error": "This phone's account doesn't hold %s, so it can't point it here. Nothing was sent." % want
+                             if held is False else "Couldn't read %s from the name service. Nothing was sent. Try again." % want}
+            name = want
+        else:
+            name = own
         if not name:
             return 409, {"error": "Register a name first."}
         if not any(entries.get(k) for k in ("blockchain", "msg")):

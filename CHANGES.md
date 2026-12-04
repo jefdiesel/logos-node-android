@@ -1,5 +1,12 @@
 # Changes
 
+## Android 0.5.48 (versionCode 59), web app 0.9.48
+
+- **More than one name on the phone**: every name the phone's account holds whose messages don't come here yet has
+  **Use <name> for messages on this phone** on its card: it points that name here (account, Logos address, messaging and
+  post-quantum keys, one change). Before, only the phone's own name could be pointed (Jef: `jef` showed its NFT but
+  "not activated for messages").
+
 ## Android 0.5.47 (versionCode 58), web app 0.9.47
 
 - **Messages send (fixed for real)**: 0.5.46 wrote the fleet's entry nodes as `entry-nodes`, which the messaging library

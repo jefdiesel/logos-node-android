@@ -360,6 +360,21 @@
       }
     }
     if (withCard && !n.own) { const rm = el("button", "small", "Stop showing"); rm.type = "button"; rm.addEventListener("click", () => change({ remove_name: n.name }, rm, $("n4-name-m"))); box.append(rm); }
+    // 0.9.48: a name this phone holds whose messages don't come here yet (a second name, one handed over): one button
+    // points it here, with the messaging and post-quantum keys, in one change
+    if (n.own && n.status === "ok" && signs() && typeof window.msgPointsHere === "function") {
+      window.msgPointsHere(n.name).then(here => {
+        if (here === true || !box.isConnected) return;
+        const b = el("button", null, "Use " + n.name + " for messages on this phone"); b.type = "button";
+        const m = el("p", "msg"); m.setAttribute("role", "status");
+        b.addEventListener("click", async () => {
+          const pq = typeof window.msgPqEntries === "function" ? await window.msgPqEntries() : null;
+          window.SIGN04.run("/api/wallet/lez04/point", pq ? { name: n.name, pq } : { name: n.name }, b, m, "Pointing " + n.name + " at this phone…",
+            () => n.name + " now brings messages to this phone.", () => { load(true); setTimeout(() => load(true), 4000); });
+        });
+        box.append(b, m);
+      }).catch(() => {});
+    }
     return box;
   }
   // one NFT an account holds: what it is, its collection's fields, its IDs, Send (from one of the wallet's accounts)
