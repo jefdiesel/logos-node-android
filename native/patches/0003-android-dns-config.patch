@@ -1,0 +1,132 @@
+diff --git a/libp2p/src/swarm.rs b/libp2p/src/swarm.rs
+index f61a3f047..c4e9cf0e5 100644
+--- a/libp2p/src/swarm.rs
++++ b/libp2p/src/swarm.rs
+@@ -9,11 +9,15 @@ use std::{
+     io,
+     net::Ipv4Addr,
+     pin::Pin,
++    sync::Once,
+     task::{Context, Poll},
+     time::Duration,
+ };
+ 
+-use hickory_resolver::system_conf::read_system_conf;
++use hickory_resolver::{
++    config::{CLOUDFLARE, GOOGLE},
++    system_conf::read_system_conf,
++};
+ use lb_log_targets::libp2p as lb_log_targets_libp2p;
+ use libp2p::{
+     Multiaddr, PeerId, TransportError,
+@@ -149,6 +153,9 @@ pub fn multiaddr(ip: Ipv4Addr, port: u16) -> Multiaddr {
+     multiaddr!(Ip4(ip), Udp(port), QuicV1)
+ }
+ 
++const ANDROID_DNS_PATCH: &str = "0003-android-dns-config";
++static ANDROID_DNS_LOGGED: Once = Once::new();
++
+ /// The host's DNS resolver configuration, to build a swarm with
+ /// [`SwarmBuilder::with_dns_config`](libp2p::SwarmBuilder::with_dns_config).
+ ///
+@@ -158,14 +165,92 @@ pub fn multiaddr(ip: Ipv4Addr, port: u16) -> Multiaddr {
+ /// such a time gets a resolver without nameservers: its DNS addresses fail to
+ /// dial until the swarm is built again, and every other address dials as
+ /// usual.
++///
++/// On Android (`target_os = "android"`), `hickory_resolver`'s
++/// `read_system_conf()` calls `ndk_context::android_context()`, which panics
++/// when the node runs as a standalone native process without a Java app
++/// context. Android therefore skips `read_system_conf()` and uses fixed public
++/// UDP/TCP resolvers (Cloudflare and Google) with default options instead.
+ #[must_use]
+ pub fn system_dns_config() -> (ResolverConfig, ResolverOpts) {
+-    read_system_conf().unwrap_or_else(|e| {
+-        tracing::warn!(
+-            target: LOG_TARGET,
+-            "Failed to read the system DNS configuration, so DNS addresses will fail to dial until the swarm is built again: {e}"
+-        );
+-        // No DNS servers: DNS dials fail until the swarm is rebuilt.
+-        (ResolverConfig::from_name_servers(vec![]), ResolverOpts::default())
+-    })
++    dns_config_for(cfg!(target_os = "android"))
++}
++
++fn android_dns_config() -> ResolverConfig {
++    let name_servers = CLOUDFLARE
++        .udp_and_tcp()
++        .chain(GOOGLE.udp_and_tcp())
++        .collect();
++    ResolverConfig::from_name_servers(name_servers)
++}
++
++fn dns_config_for(target_is_android: bool) -> (ResolverConfig, ResolverOpts) {
++    if target_is_android {
++        ANDROID_DNS_LOGGED.call_once(|| {
++            tracing::info!(
++                target: LOG_TARGET,
++                patch = ANDROID_DNS_PATCH,
++                build = option_env!("LOGOS_NODE_PATCHES_ID").unwrap_or("none"),
++                "logos-node-android: DNS: fixed public resolvers (no system DNS without an app context)"
++            );
++        });
++        (android_dns_config(), ResolverOpts::default())
++    } else {
++        read_system_conf().unwrap_or_else(|e| {
++            tracing::warn!(
++                target: LOG_TARGET,
++                "Failed to read the system DNS configuration, so DNS addresses will fail to dial until the swarm is built again: {e}"
++            );
++            // No DNS servers: DNS dials fail until the swarm is rebuilt.
++            (ResolverConfig::from_name_servers(vec![]), ResolverOpts::default())
++        })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use std::net::IpAddr;
++
++    use hickory_resolver::config::ProtocolConfig;
++
++    use super::*;
++
++    #[test]
++    fn android_dns_config_uses_public_resolvers_without_system_conf() {
++        let (config, _opts) = dns_config_for(true);
++        let servers = config.name_servers();
++
++        assert!(!servers.is_empty());
++        assert!(config.domain().is_none());
++        assert!(config.search().is_empty());
++
++        for expected_ip in [
++            IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
++            IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1)),
++            IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
++            IpAddr::V4(Ipv4Addr::new(8, 8, 4, 4)),
++        ] {
++            assert!(
++                servers.iter().any(|ns| ns.ip == expected_ip),
++                "missing expected public resolver {expected_ip}"
++            );
++        }
++
++        for ns in servers {
++            assert!(
++                ns.connections
++                    .iter()
++                    .any(|c| c.protocol == ProtocolConfig::Udp && c.port == 53),
++                "resolver {} missing UDP/53 connection",
++                ns.ip
++            );
++            assert!(
++                ns.connections
++                    .iter()
++                    .any(|c| c.protocol == ProtocolConfig::Tcp && c.port == 53),
++                "resolver {} missing TCP/53 connection",
++                ns.ip
++            );
++        }
++    }
+ }

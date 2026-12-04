@@ -9,7 +9,7 @@ source, as a separate artifact, so the two can be compared.
 |---|---|
 | `logos-blockchain-node-android-arm64-<version>` | official source, no patches |
 | `logos-blockchain-node-android-arm64-<version>-patched` | the same source with the patches below; `PATCHES.txt` lists them with their sha256 |
-| `logos-blockchain-node-android-arm64-<version>-api` | the same source with patch 0002 alone (`apply-patches.sh <dir> --only <patch>`), so the API fix can ship without 0001 |
+| `logos-blockchain-node-android-arm64-<version>-api` | the same source with patches 0002 and 0003 (`apply-patches.sh <dir> --only <patches...>`), so the API and Android DNS fixes can ship without 0001 |
 
 The patched node keeps the upstream version string (`--version` prints the same as unpatched).
 It names its patches and its build id in the log at every start:
@@ -279,3 +279,47 @@ variant, patch-set id) in its `SHA256SUMS`, and `PATCHES.txt` names the commit.
 
 **Upstream.** A general form (a `unix:` listen address in the config, or a bearer token) is
 worth proposing upstream; not done yet.
+
+## 0003-android-dns-config
+
+**Why.** On Android, `logos-blockchain-libp2p`'s `system_dns_config()` calls
+`hickory_resolver::system_conf::read_system_conf()`. On `target_os = "android"`, hickory-resolver
+0.26's Android implementation queries Android's `ConnectivityManager` over JNI via
+`ndk_context::android_context()`. Because the node runs as a standalone native process started by
+the app rather than inside a Java app context, no Android context is initialized and the node
+panics on every start:
+
+```
+A panic occurred: android context was not initialized at ndk-context-0.1.1/src/lib.rs:72:30
+```
+
+**What it changes.** On `target_os = "android"`, `system_dns_config()` never calls
+`read_system_conf()`. Instead it builds a fixed public resolver configuration from hickory's
+`CLOUDFLARE` (`1.1.1.1`, `1.0.0.1`, `2606:4700:4700::1111`, `2606:4700:4700::1001`) and `GOOGLE`
+(`8.8.8.8`, `8.8.4.4`, `2001:4860:4860::8888`, `2001:4860:4860::8844`) server groups over plain
+UDP and TCP on port 53, with `ResolverOpts::default()`. On first call it logs once at `info`:
+
+```
+logos-node-android: DNS: fixed public resolvers (no system DNS without an app context) patch="0003-android-dns-config" build=...
+```
+
+Every other target (Linux, macOS, Windows) is unchanged and continues to call `read_system_conf()`.
+
+**What is not changed.** Non-Android targets, consensus, ledger, database, wire format, config file
+format, HTTP API, `--version`, and `Cargo.toml` dependencies/features. (`.with_dns()` calls in
+`consensus`/`cryptarchia-sync` are in tests only and are left untouched.)
+
+**Code.** `libp2p/src/swarm.rs` (`logos-blockchain-libp2p`): factors `system_dns_config()` into
+`dns_config_for(target_is_android: bool)` and `android_dns_config()`, using
+`hickory_resolver::config::{CLOUDFLARE, GOOGLE}`.
+
+**Tests** (run by `patched-crate-tests` on `logos-blockchain-libp2p`). Because the target choice is
+factored into `dns_config_for(target_is_android: bool)`, the unit test
+`android_dns_config_uses_public_resolvers_without_system_conf` runs on the Linux host without an
+Android device: it invokes `dns_config_for(true)` and checks that the returned `ResolverConfig` has
+a non-empty name server list containing the Cloudflare and Google resolvers over UDP and TCP on
+port 53, without touching `read_system_conf()`.
+
+**Trade-off.** On Android, DNS lookups made by the node's libp2p transport (e.g. DNS bootstrap
+multiaddrs) go over plain UDP/TCP port 53 to Cloudflare and Google rather than the device's
+configured network DNS or Private DNS.

@@ -1,6 +1,6 @@
 name: native-build
-# Compiles the official Logos node for Android (arm64) with the NDK: unpatched, and with patch 0002 (API on a
-# Unix socket) alone ("api"; patch 0001 is not rebased for 0.4.0, native/patches/not-rebased).
+# Compiles the official Logos node for Android (arm64) with the NDK: unpatched, and with patches 0002 (API on a
+# Unix socket) and 0003 (Android DNS config) ("api"; patch 0001 is not rebased for 0.4.0, native/patches/not-rebased).
 # Also runs upstream's tests of the patched crates (with the patches' own tests), and
 # builds both variants for Linux arm64 (for replay measurements on a Linux arm64 machine).
 # To build a newer node, change NODE_VERSION below; the circuits tag, rapidsnark and circom
@@ -37,7 +37,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 0.4.0: patch 0001 (fast replay) isn't rebased (native/patches/not-rebased), so "patched" is 0002 alone too:
+        # 0.4.0: patch 0001 (fast replay) isn't rebased (native/patches/not-rebased), so "patched" is 0002+0003 too:
         # only upstream and api are built
         variant: [upstream, api]
     runs-on: ubuntu-latest
@@ -56,7 +56,9 @@ jobs:
         if: matrix.variant != 'upstream'
         run: |
           if [ "${{ matrix.variant }}" = api ]; then
-            native/apply-patches.sh node --only native/patches/0002-api-unix-socket.patch
+            native/apply-patches.sh node --only \
+              native/patches/0002-api-unix-socket.patch \
+              native/patches/0003-android-dns-config.patch
           else
             native/apply-patches.sh node
           fi
@@ -190,16 +192,16 @@ jobs:
           workspaces: node
           key: linux-arm64-tests-${{ env.NODE_VERSION }}
           cache-on-failure: true
-      - name: cargo test (chain service, ledger, node binary)
+      - name: cargo test (libp2p, node binary)
         working-directory: node
         run: |
           # the job runs bash with pipefail (see defaults), so a failing test fails the step
-          cargo test --locked -p logos-blockchain-node --no-fail-fast 2>&1 | tee ../test.log
+          cargo test --locked -p logos-blockchain-node -p logos-blockchain-libp2p --no-fail-fast 2>&1 | tee ../test.log
       - name: Test summary
         if: always()
         run: |
           grep -E "^test result:|^     Running|FAILED|panicked" test.log | tail -80 || true
-          echo "patch tests:"; grep -E "replay|trusted|fast_and_full|unix_socket" test.log || true
+          echo "patch tests:"; grep -E "replay|trusted|fast_and_full|unix_socket|android_dns" test.log || true
 
   # Linux arm64 builds (glibc), unpatched and patched, from the same runner and toolchain, so the
   # replay can be compared on a Linux arm64 machine against the official release binary too.
@@ -208,7 +210,7 @@ jobs:
       fail-fast: false
       matrix:
         # profile = patched + the bench-only timing patch in native/bench-patches (never shipped)
-        # api = patch 0002 alone, as the app ships it: install-test runs it with its socket (review S6)
+        # api = patches 0002 and 0003, as the app ships it: install-test runs it with its socket (review S6)
         variant: [upstream, api]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
@@ -225,7 +227,9 @@ jobs:
           if [ "${{ matrix.variant }}" = profile ]; then
             native/apply-patches.sh node native/bench-patches/9*.patch
           elif [ "${{ matrix.variant }}" = api ]; then
-            native/apply-patches.sh node --only native/patches/0002-api-unix-socket.patch
+            native/apply-patches.sh node --only \
+              native/patches/0002-api-unix-socket.patch \
+              native/patches/0003-android-dns-config.patch
           else
             native/apply-patches.sh node
           fi
