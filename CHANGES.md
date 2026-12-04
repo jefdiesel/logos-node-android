@@ -1,5 +1,11 @@
 # Changes
 
+## Android 0.5.45 (versionCode 56), web app 0.9.45
+
+- A name handed to this phone is recognised: Names 0.19.13 prints a name's id as `base_id <hex>` (it was `id <hex>`),
+  so the check read nothing and Your name tried to register `android` afresh (the tool refused it as taken, nothing sent).
+- The faucet's answer cut off no longer says "isn't answering": it may have paid (it answers after its block).
+
 ## Android 0.5.44 (versionCode 55), web app 0.9.44
 
 - **Get free test LEZ works on the official testnet**: the faucet is ours (`https://lez.nameswallet.app/official`,

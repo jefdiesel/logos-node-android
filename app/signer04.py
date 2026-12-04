@@ -77,7 +77,7 @@ PACE = float(os.environ.get("LEZ04_PACE_SECONDS", "0.25"))   # at most 4 request
 # and may try the reveal again (each step of a job has its own limit).
 JOB_TIMEOUT = {"send": 10 * 60, "nft_init": 10 * 60, "nft_send": 10 * 60, "claim": 30 * 60, "register": 60 * 60, "entries": 10 * 60}
 # The name's id prefix in `names address`, and what `names` prints for a name.
-LNS_ID_RE = re.compile(r"^id\s+([0-9a-f]{64})\s*$", re.M)
+LNS_ID_RE = re.compile(r"^(?:base_)?id\s+([0-9a-f]{64})\s*$", re.M)     # `names address`: "id" before 0.19, "base_id" since
 # A public account's id from what Receive gives (a public key, or for a LEZ version with key rotation its initial key): by the
 # profile's LEZ version, lez04.public_id_raw (lez-versions.json `public_id`).
 WALLET_CONFIG = {"gas_limit": 2000000, "fee_headroom_blocks": 5, "seq_block_poll_max_amount": 100, "seq_poll_max_retries": 5,
@@ -1583,7 +1583,8 @@ class Signer04:
             code, data = self.fetch(url, {"jsonrpc": "2.0", "id": 1, "method": "bridge_faucet", "params": [pk, None, st["main"]]}, 65536, 150)
             reply = json.loads(data)
         except Exception:
-            return 503, {"error": "The faucet isn't answering. Try again in a minute."}
+            # the faucet answers once its transfer is in a block, so a cut-off answer may still mean it paid
+            return 503, {"error": "The faucet's answer didn't come back. It may still be sending: the balance shows it in a minute or two. Try again only if nothing arrives."}
         if code == 429:
             return 429, {"error": "Too many requests to LEZ 0.4 just now. Try again in a minute.", "code": "rate_limited"}
         res = reply.get("result") if isinstance(reply, dict) else None
