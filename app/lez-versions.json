@@ -129,8 +129,8 @@
         "names_source_lez_tag": "v0.4.1",
         "names_patches": null,
         "artifact": "names041-cli-android-arm64",
-        "run": null,
-        "sha256": null,
+        "run": 47342595353,
+        "sha256": "9e36da888f7c01f4a91700fe3d55d98394164a3c387a3400603bbd781237df12",
         "expires": "2027-02-28",
         "deed_nft_program": null,
         "jobs": [
