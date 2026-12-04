@@ -1,5 +1,13 @@
 # Changes
 
+## Android 0.5.49 (versionCode 60), web app 0.9.48
+
+- **The phone's node starts again**: node 0.4.0 looked up the phone's DNS servers through Java, which a node running as
+  its own process doesn't have, so it stopped at every start ("android context was not initialized"). Node patch 0003
+  gives it fixed public DNS servers (Cloudflare and Google) on Android; nothing else changes. The node is from
+  native-build run 47406528566 (patches 0002 + 0003, patch-set id c04283df67ad9cb7), and every build check now
+  requires both patches.
+
 ## Android 0.5.48 (versionCode 59), web app 0.9.48
 
 - **More than one name on the phone**: every name the phone's account holds whose messages don't come here yet has

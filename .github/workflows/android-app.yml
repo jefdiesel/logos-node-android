@@ -35,12 +35,13 @@ jobs:
             || { echo "::error::$NAME from run $RUN doesn't match the pinned sha256"; exit 1; }
           [ -f dl/PATCHES.txt ] && { echo "== PATCHES.txt"; cat dl/PATCHES.txt; }
           if [ "$VARIANT" = api ]; then
-            # patch 0002 alone, on the pinned source commit (android/LOCAL-APIS.md, "The node the app ships")
+            # patches 0002 and 0003 only, on the pinned source commit (android/LOCAL-APIS.md, "The node the app ships")
             COMMIT=$(prop commit); echo "== SOURCE.txt"; cat dl/SOURCE.txt
             grep -q " commit $COMMIT, variant api," dl/SOURCE.txt && grep -q "^logos-blockchain $VERSION (commit $COMMIT) " dl/PATCHES.txt \
               || { echo "::error::the api node isn't from the pinned commit $COMMIT"; exit 1; }
-            [ "$(grep -cE '^[0-9a-f]{64}  [0-9]{4}-' dl/PATCHES.txt)" = 1 ] && grep -qE '^[0-9a-f]{64}  0002-api-unix-socket\.patch$' dl/PATCHES.txt \
-              || { echo "::error::the api node must carry patch 0002 and nothing else"; exit 1; }
+            [ "$(grep -cE '^[0-9a-f]{64}  [0-9]{4}-' dl/PATCHES.txt)" = 2 ] && grep -qE '^[0-9a-f]{64}  0002-api-unix-socket\.patch$' dl/PATCHES.txt \
+              && grep -qE '^[0-9a-f]{64}  0003-android-dns-config\.patch$' dl/PATCHES.txt \
+              || { echo "::error::the api node must carry patches 0002 and 0003 and nothing else"; exit 1; }
           fi
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp dl/logos-blockchain-node android/app/src/main/jniLibs/arm64-v8a/liblogosnode.so

@@ -30,12 +30,13 @@ run {
         }
         val has0001 = has("0001-fast-replay-from-own-storage")
         val has0002 = has("0002-api-unix-socket")
+        val has0003 = has("0003-android-dns-config")
         val ok = when (nodeVariant) {
-            "api" -> has0002 && !has0001
+            "api" -> has0002 && has0003 && !has0001
             "patched" -> has0001
             else -> !has0001 && !has0002
         }
-        if (!ok) throw GradleException("-PnodeVariant=$nodeVariant doesn't match the bundled node (patch 0001: $has0001, patch 0002: $has0002)")
+        if (!ok) throw GradleException("-PnodeVariant=$nodeVariant doesn't match the bundled node (patch 0001: $has0001, patch 0002: $has0002, patch 0003: $has0003)")
     }
 }
 
@@ -97,8 +98,8 @@ android {
         applicationId = "io.github.jefdiesel.logosnode"
         minSdk = 28 // the node binary is built for API 28
         targetSdk = 36
-        versionCode = 59
-        versionName = "0.5.48"
+        versionCode = 60
+        versionName = "0.5.49"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "NODE_VERSION", "\"$nodeVersion\"")
         buildConfigField("String", "NODE_SHA256", "\"$nodeSha256\"")

@@ -21,7 +21,7 @@ this build.
 |---|---|
 | Source | [logos-blockchain/logos-blockchain](https://github.com/logos-blockchain/logos-blockchain), tag `0.3.4`, commit `f7ab0323346d36840660908be049d5a62c905516` |
 | Patch | `native/patches/0002-api-unix-socket.patch` (branch `node-patches-api`), explained in `native/patches/README.md` |
-| Build | the `native-build` workflow, variant `api` (`native/apply-patches.sh node --only native/patches/0002-api-unix-socket.patch`), artifact `logos-blockchain-node-android-arm64-0.3.4-api` |
+| Build | the `native-build` workflow, variant `api` (`native/apply-patches.sh node --only native/patches/0002-api-unix-socket.patch native/patches/0003-android-dns-config.patch`; 0003 gives the node fixed public DNS resolvers on Android), artifact `logos-blockchain-node-android-arm64-0.3.4-api` |
 | Pinned | `android/node.properties`: `variant=api`, `commit`, the native-build run (43452854309) and the binary's sha256 (`f772344c0ce03e1da7fbefaf29f61ea1480862f5a41bffc98d63b8fcbc848533`), patch-set id `a08732b12cf8e33c`. The APK build refuses a binary that differs, or whose `SOURCE.txt`/`PATCHES.txt` name another commit or any other patch; the Node screen shows the variant and sha256 |
 
 **To check a binary yourself:**
