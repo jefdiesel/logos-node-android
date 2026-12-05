@@ -497,7 +497,9 @@ class BrowserActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun createLockedWebView(): WebView = WebView(this).apply {
-        setBackgroundColor(palette.bg)
+        // White behind every page, as in any browser: a page that sets no background keeps its default black
+        // text readable in the dark theme (a ChunkTech folder site showed black on black).
+        setBackgroundColor(Color.WHITE)
         settings.javaScriptEnabled = false
         settings.domStorageEnabled = false
         settings.databaseEnabled = false

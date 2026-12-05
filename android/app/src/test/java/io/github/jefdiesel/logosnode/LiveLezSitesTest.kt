@@ -45,4 +45,21 @@ class LiveLezSitesTest {
         val out = loader().open("chunktech")
         assertTrue("lns://chunktech: $out", out is LnsVerifier.SiteLoadOutcome.Loaded)
     }
+
+    /** A whole folder published with ChunkTech 0.3.0 (store_folder): front page, stylesheet and about/ from LEZ. */
+    @Test
+    fun foldertest1205FolderSiteLoadsEveryPageFromLez() {
+        assumeTrue("set LIVE_LEZ=1 to run the live testnet check", System.getenv("LIVE_LEZ") == "1")
+        val out = loader().open("foldertest1205")
+        assertTrue("lns://foldertest1205: $out", out is LnsVerifier.SiteLoadOutcome.Loaded)
+        val loaded = out as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals("text/html", loaded.file.mime)
+        assertTrue(String(loaded.file.bytes).contains("A whole site on LEZ"))
+        val css = loaded.session.loadPath("style.css", false)
+        assertTrue("style.css: $css", css is LnsVerifier.FileOutcome.Ready)
+        assertEquals("text/css", (css as LnsVerifier.FileOutcome.Ready).file.mime)
+        val about = loaded.session.loadPath("about/", true)
+        assertTrue("about/: $about", about is LnsVerifier.FileOutcome.Ready)
+        assertTrue(String((about as LnsVerifier.FileOutcome.Ready).file.bytes).contains("<h1>About</h1>"))
+    }
 }

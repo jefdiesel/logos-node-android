@@ -1,5 +1,13 @@
 # Changes
 
+## Android 0.5.52 (versionCode 63)
+
+- **Pages without a background are readable in the dark theme**: the browser drew its own dark background behind every
+  page, so a site that sets no background (the ChunkTech folder test `lns://foldertest1205`) showed black text on black.
+  Pages now sit on white, as in any browser.
+- **Live check covers a whole folder site**: `LiveLezSitesTest` opens `foldertest1205` from LEZ alone and loads its front
+  page, `style.css` and `about/`.
+
 ## Android 0.5.51 (versionCode 62), web app 0.9.50
 
 - **Sites on names with LEZ 0.4 private keys open again** (`lns://roykeane` said "There's no site"): the browser's own name
