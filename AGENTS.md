@@ -64,6 +64,7 @@ Everything is built in CI. Nothing needs to be built on a laptop.
   with `tests/browser_fixture.py`, `tests/browser_devtools.py`, which reads the page's text, and `tests/browser_cdp.py`,
   which taps on and reads the video player; the job makes its clip with ffmpeg) on API 30 and 35 with
   the debug APK and on API 35 with the `e2e` APK (`android/BROWSER.md`, "Emulator test").
+- **Live check before every release candidate** (Jef, 2026-12-05): `LIVE_LEZ=1 gradle -p android -PnodeVariant=api :app:testDebugUnitTest --tests '*LiveLezSitesTest*'` (on the MacBook through `~/logos/laptop-build.sh`). It runs the browser's own code, name → record → profile → cid → bytes, against real names on the official testnet (roykeane = a ChunkTech image read from LEZ, chunktech). Skipped without `LIVE_LEZ=1`, so CI never depends on the testnet. Both must pass before an APK is called a release candidate.
 - `scripts/build-release.sh`: the release APK (not debuggable, signed with the owner's own key from
   `LOGOS_RELEASE_*`), built and checked on the owner's computer, never in CI (`android/NAMES04.md`, "The release
   build"). On the MacBook only through `~/logos/laptop-build.sh`.
