@@ -1,5 +1,17 @@
 # Changes
 
+## Android 0.5.50 (versionCode 61), web app 0.9.49
+
+- **ChunkTech sites open in the LNS Browser** (`lns://roykeane`): a name whose `cid` is a ChunkTech (lez-chunk) CID is read
+  straight from LEZ with `getTransaction` and checked all the way (the CID pins the manifest transaction, the manifest's Merkle
+  root and SHA-256 pin every piece and the whole file), never through the gateway. Such a `cid` needs no `cid.sha256`; Storage
+  sites keep every rule they had. A bare `z…` ChunkTech CID or `cid://<CID>` typed in the address bar opens the file too, as in
+  the Basecamp browser 0.5.4. The page says it came from LEZ. Limits as in Basecamp: 8 MiB, 128 pieces. Tested on the real
+  manifest of `roykeane` (LEZ v0.4.1's public transaction layout).
+- **Signer: Names 0.19.18** (was 0.19.13), signer-build run 47515016060.
+- **Node 0.4.2** (patches 0002 + 0003): peak memory while catching up under 1 GB instead of about 8 GB, and a restart while
+  catching up takes about 8.5 min instead of about 30 (Logos's release notes). Same database as 0.4.0, so no new sync.
+
 ## Android 0.5.49 (versionCode 60), web app 0.9.48
 
 - **The phone's node starts again**: node 0.4.0 looked up the phone's DNS servers through Java, which a node running as
