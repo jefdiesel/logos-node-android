@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 
 /**
  * Unit tests for ChunkTech (`lez-chunk` v1) CID detection, vectors.json compliance,
@@ -60,6 +61,82 @@ class LezChunkTest {
             fetchCalls++
             return null
         }
+    }
+
+    /** Fails the test immediately if ever asked to fetch, stream, or probe any CID. */
+    private class FailingByteSource(override val label: String) : LnsVerifier.ByteSource {
+        override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? =
+            throw AssertionError("$label must never be asked for CID $cid")
+
+        override fun fetchBlob(name: String, cid: String, maxBytes: Int): LnsVerifier.FetchedBlob? =
+            throw AssertionError("$label must never be asked for CID $cid")
+
+        override fun openStream(name: String, cid: String): LnsVerifier.BlobStream? =
+            throw AssertionError("$label must never be asked to stream CID $cid")
+
+        override fun probeSize(name: String, cid: String): Long? =
+            throw AssertionError("$label must never be asked to probe CID $cid")
+    }
+
+    /** Fake Storage/gateway source that serves known non-lez-chunk CIDs and fails if asked for a lez-chunk CID. */
+    private class StrictStorageByteSource(
+        override val label: String,
+        val byCid: MutableMap<String, ByteArray> = HashMap(),
+    ) : LnsVerifier.ByteSource {
+        var fetchCalls = 0
+        override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? {
+            if (LezChunk.hashFromCid(cid) != null) {
+                throw AssertionError("$label must never be asked for lez-chunk CID $cid")
+            }
+            fetchCalls++
+            return byCid[cid]
+        }
+
+        override fun openStream(name: String, cid: String): LnsVerifier.BlobStream? {
+            if (LezChunk.hashFromCid(cid) != null) {
+                throw AssertionError("$label must never be asked to stream lez-chunk CID $cid")
+            }
+            return super.openStream(name, cid)
+        }
+
+        override fun probeSize(name: String, cid: String): Long? {
+            if (LezChunk.hashFromCid(cid) != null) {
+                throw AssertionError("$label must never be asked to probe lez-chunk CID $cid")
+            }
+            return byCid[cid]?.size?.toLong()
+        }
+    }
+
+    private fun putChunkFile(
+        rpc: FakeRpc,
+        account: ByteArray,
+        program: ByteArray,
+        data: ByteArray,
+        pieceSize: Int = 1024,
+        filename: String = "file.bin",
+        mime: String = "application/octet-stream",
+    ): Pair<String, String> {
+        val bundle = LezChunk.buildBundle(data, pieceSize)
+        val pieceHashes = bundle.pieces.mapIndexed { idx, bytes ->
+            rpc.putPublicTx(
+                account,
+                program,
+                LezChunk.Instruction.Piece(LezChunk.PieceData(bundle.root, idx, bundle.total, bytes)),
+            )
+        }
+        val manifest = LezChunk.Manifest(
+            version = LezChunk.FORMAT_VERSION,
+            root = bundle.root,
+            totalSize = bundle.totalSize,
+            pieceSize = bundle.pieceSize,
+            total = bundle.total,
+            fileSha256 = bundle.fileSha256,
+            filename = filename,
+            mime = mime,
+            pieceTxs = pieceHashes,
+        )
+        val manifestHash = rpc.putPublicTx(account, program, LezChunk.Instruction.ManifestIx(manifest))
+        return LezChunk.cidFromHash(manifestHash) to LezChunk.hexEncode(bundle.fileSha256)
     }
 
     // ---- 1. CID detection & URL parsing --------------------------------------------------------
@@ -318,26 +395,40 @@ class LezChunkTest {
 
     @Test fun siteInfoAcceptsLezChunkCidWithoutSha256AndKeepsStorageCidRule() {
         val roy = LnsLinks.extractSiteInfo("roykeane", mapOf("cid" to roykeaneCid))
-        assertTrue(roy.hasChunk)
-        assertEquals(roykeaneHash, roy.chunkHandle)
-        assertEquals(roykeaneCid, roy.chunkCid)
-        assertNull(roy.cid)
+        assertEquals(roykeaneCid, roy.cid)
+        assertEquals(roykeaneHash, LezChunk.hashFromCid(roy.cid!!))
         assertNull(roy.cidSha256)
         assertNull(roy.chunkError)
 
-        // Prefixed `cid://` in the record also resolves to ChunkTech
+        // Prefixed `cid://` in the record also keeps the CID in `site.cid`
         val royPrefixed = LnsLinks.extractSiteInfo("roykeane", mapOf("cid" to "cid://$roykeaneCid"))
-        assertTrue(royPrefixed.hasChunk)
-        assertEquals(roykeaneHash, royPrefixed.chunkHandle)
-        assertNull(royPrefixed.cid)
+        assertEquals(roykeaneCid, royPrefixed.cid)
+        assertNull(royPrefixed.cidSha256)
 
-        // Storage CID without cid.sha256 is NOT ChunkTech and is still refused by SiteLoader without fetching
+        // Legacy `chunk` record (raw 64-hex or `lezchunk:<hex>`) maps to the lez-chunk CID
+        val legacyHex = LnsLinks.extractSiteInfo("roykeane", mapOf("chunk" to roykeaneHash))
+        assertEquals(roykeaneCid, legacyHex.cid)
+        assertNull(legacyHex.chunkError)
+
+        val legacyPrefixed = LnsLinks.extractSiteInfo("roykeane", mapOf("chunk" to "lezchunk:$roykeaneHash"))
+        assertEquals(roykeaneCid, legacyPrefixed.cid)
+        assertNull(legacyPrefixed.chunkError)
+
+        val legacyInCid = LnsLinks.extractSiteInfo("roykeane", mapOf("cid" to "lezchunk:$roykeaneHash"))
+        assertEquals(roykeaneCid, legacyInCid.cid)
+        assertNull(legacyInCid.chunkError)
+
+        val badLegacy = LnsLinks.extractSiteInfo("roykeane", mapOf("chunk" to "not-a-hex-hash"))
+        assertNull(badLegacy.cid)
+        assertNotNull(badLegacy.chunkError)
+
+        // Storage CID without cid.sha256 is NOT lez-chunk and is still refused by SiteLoader without fetching
         val storageOnly = LnsLinks.extractSiteInfo(
             "site",
             mapOf("cid" to "zDvZRwzkwy8U9G8BuXwVDnG1vaJ364vacKKWR1BScb6EYBs1gc3K"),
         )
-        assertFalse(storageOnly.hasChunk)
         assertEquals("zDvZRwzkwy8U9G8BuXwVDnG1vaJ364vacKKWR1BScb6EYBs1gc3K", storageOnly.cid)
+        assertNull(LezChunk.hashFromCid(storageOnly.cid!!))
         assertNull(storageOnly.cidSha256)
 
         val chain = FakeChain()
@@ -393,40 +484,46 @@ class LezChunkTest {
         assertEquals("hello.txt", fetched.file.manifest.filename)
         assertEquals("text/plain", fetched.file.manifest.mime)
 
-        // End-to-end via SiteLoader + LNS name (with no cid.sha256) and LnsFetchPath tracking
+        // End-to-end via SiteLoader + LNS name (with no cid.sha256) and LnsFetchPath tracking.
+        // Storage and gateway are FailingByteSources: they fail the test if ever asked for a lez-chunk CID.
         val chain = FakeChain()
         putRecord(chain, "roykeane", mapOf("cid" to chunkCid))
-        val storage = CountingByteSource("Logos Storage")
-        val gateway = CountingByteSource("Public gateway (byte source)")
+        putRecord(chain, "legacy", mapOf("chunk" to "lezchunk:$manifestHex"))
         val fetchLoad = LnsFetchPath.Load()
         val loader = makeLoader(
             chain = chain,
-            storage = LnsFetchPath.wrap(storage, LnsFetchPath.Path.OWN_NODE, fetchLoad),
-            gateway = LnsFetchPath.wrap(gateway, LnsFetchPath.Path.GATEWAY, fetchLoad),
-            lezRpc = LnsFetchPath.wrap(rpc, fetchLoad),
+            storage = LnsFetchPath.wrap(FailingByteSource("Logos Storage"), LnsFetchPath.Path.OWN_NODE, fetchLoad),
+            gateway = LnsFetchPath.wrap(FailingByteSource("Public gateway (byte source)"), LnsFetchPath.Path.GATEWAY, fetchLoad),
+            lezSource = LnsFetchPath.wrap(LnsVerifier.LezChunkByteSource(rpc), LnsFetchPath.Path.LEZ, fetchLoad),
         )
 
         val loaded = loader.open("lns://roykeane") as LnsVerifier.SiteLoadOutcome.Loaded
-        assertEquals(LnsVerifier.VerificationStatus.LEZ_CHUNK, loaded.file.status)
+        assertEquals(LnsVerifier.RootKind.SINGLE, loaded.session.rootKind)
+        assertEquals(LnsVerifier.VerificationStatus.VERIFIED, loaded.file.status)
+        assertEquals("LEZ", loaded.file.sourceLabel)
         assertEquals("text/plain", loaded.file.mime)
         assertEquals(chunkCid, loaded.file.cid)
         assertEquals(LezChunk.hexEncode(bundle.fileSha256), loaded.file.sha256)
         assertArrayEquals(data, loaded.file.bytes)
-        assertEquals(0, storage.fetchCalls)
-        assertEquals(0, gateway.fetchCalls)
         assertEquals(listOf(LnsFetchPath.Path.LEZ.line), fetchLoad.lines())
-        assertEquals("On LEZ", LnsLinkPolicy.badgeFor(loaded.file.status).label)
+        assertEquals("Verified", LnsLinkPolicy.badgeFor(loaded.file.status).label)
+
+        // Legacy `chunk = lezchunk:<hex>` record opens through the exact same generic path
+        val legacyLoaded = loader.open("lns://legacy") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.SINGLE, legacyLoaded.session.rootKind)
+        assertEquals(chunkCid, legacyLoaded.file.cid)
+        assertArrayEquals(data, legacyLoaded.file.bytes)
 
         // End-to-end via bare `z…` CID and `cid://z…` in the address bar (no LNS name lookup!)
         val chainCallsBefore = chain.calls
         val bareLoaded = loader.open(chunkCid) as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.SINGLE, bareLoaded.session.rootKind)
         assertArrayEquals(data, bareLoaded.file.bytes)
         assertEquals("cid://$chunkCid", bareLoaded.url.canonical)
         assertEquals(chainCallsBefore, chain.calls)
 
         val cidSchemeLoaded = loader.open("cid://$chunkCid") as LnsVerifier.SiteLoadOutcome.Loaded
         assertArrayEquals(data, cidSchemeLoaded.file.bytes)
-        assertEquals(0, gateway.fetchCalls)
     }
 
     @Test fun fakeRpcRefusesWrongHashManifestMissingFileAndTamperedPiece() {
@@ -541,35 +638,43 @@ class LezChunkTest {
         )
         val account = ByteArray(32) { 0x22 }
         val program = ByteArray(32) { 0x33 }
-        val bundle = LezChunk.buildBundle(png, 16)
         val rpc = FakeRpc()
-        val pieceHashes = bundle.pieces.mapIndexed { idx, bytes ->
-            rpc.putPublicTx(account, program, LezChunk.Instruction.Piece(LezChunk.PieceData(bundle.root, idx, bundle.total, bytes)))
-        }
-        val manifest = LezChunk.Manifest(
-            version = LezChunk.FORMAT_VERSION,
-            root = bundle.root,
-            totalSize = bundle.totalSize,
-            pieceSize = bundle.pieceSize,
-            total = bundle.total,
-            fileSha256 = bundle.fileSha256,
-            filename = "roykeane.png",
-            mime = "image/png",
-            pieceTxs = pieceHashes,
+        val (cid, pngSha) = putChunkFile(rpc, account, program, png, pieceSize = 16, filename = "roykeane.png", mime = "image/png")
+        val (jsCid, _) = putChunkFile(
+            rpc,
+            account,
+            program,
+            "alert(1)".toByteArray(StandardCharsets.UTF_8),
+            pieceSize = 16,
+            filename = "evil.js",
+            mime = "application/javascript",
         )
-        val manifestHash = rpc.putPublicTx(account, program, LezChunk.Instruction.ManifestIx(manifest))
-        val cid = LezChunk.cidFromHash(manifestHash)
 
         val chain = FakeChain()
         putRecord(chain, "roykeane", mapOf("cid" to cid))
-        val loaded = makeLoader(chain, lezRpc = rpc).open("lns://roykeane") as LnsVerifier.SiteLoadOutcome.Loaded
+        putRecord(chain, "eviljs", mapOf("cid" to jsCid))
+        val loader = makeLoader(
+            chain = chain,
+            storage = FailingByteSource("Logos Storage"),
+            gateway = FailingByteSource("Public gateway (byte source)"),
+            lezRpc = rpc,
+        )
+        val loaded = loader.open("lns://roykeane") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.SINGLE, loaded.session.rootKind)
+        assertEquals(LnsVerifier.VerificationStatus.VERIFIED, loaded.file.status)
+        assertEquals("LEZ", loaded.file.sourceLabel)
         assertEquals("image/png", loaded.file.mime)
-        assertEquals("roykeane.png", loaded.file.titleHint)
+        assertEquals(pngSha, loaded.file.sha256)
         val prepared = LnsHtmlSanitizer.prepareForWebView(loaded.file, darkTheme = true)
         assertTrue(prepared.html.contains("""<img src="${LnsHtmlSanitizer.SINGLE_ASSET_PATH}""""))
         assertTrue(prepared.html.contains(LnsHtmlSanitizer.STRICT_CSP))
 
-        // Disallowed script MIME is never allowed through
+        // Disallowed script declared MIME is downgraded through the generic SINGLE path too
+        val jsLoaded = loader.open("lns://eviljs") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.SINGLE, jsLoaded.session.rootKind)
+        assertEquals("application/octet-stream", jsLoaded.file.mime)
+
+        // Direct LezChunk.resolveSafeMime checks
         assertEquals(
             "application/octet-stream",
             LezChunk.resolveSafeMime("application/javascript", "evil.js", "alert(1)".toByteArray()),
@@ -579,6 +684,216 @@ class LezChunkTest {
             LezChunk.resolveSafeMime("application/octet-stream", "evil.js", "alert(1)".toByteArray()),
         )
         assertNotNull(LnsMedia.syntheticPathForMime("video/mp4", "clip.mp4"))
+    }
+
+    // ---- 5. Unified CID routing: lez-chunk folder-list root, mixed entries, pin mismatch, media ----
+
+    @Test fun lezChunkFolderListRootLoadsLezAndStorageEntriesByKindAndReportsMixedFetchPaths() {
+        val account = ByteArray(32) { 0x51 }
+        val program = ByteArray(32) { 0x52 }
+        val rpc = FakeRpc()
+
+        val indexHtml = "<!doctype html><html><head><link rel=\"stylesheet\" href=\"style.css\"></head><body><h1>Mixed</h1></body></html>"
+            .toByteArray(StandardCharsets.UTF_8)
+        val notesTxt = "Self-verifying note on LEZ".toByteArray(StandardCharsets.UTF_8)
+        val cssBytes = "body { color: #1B1A17; }".toByteArray(StandardCharsets.UTF_8)
+
+        val (indexCid, indexSha) = putChunkFile(rpc, account, program, indexHtml, pieceSize = 32, filename = "index.html", mime = "text/html")
+        val (notesCid, notesSha) = putChunkFile(rpc, account, program, notesTxt, pieceSize = 16, filename = "notes.txt", mime = "text/plain")
+        val storageCssCid = "zDvZRwzmMixedCss00001"
+        val cssSha = LnsCrypto.sha256Hex(cssBytes)
+
+        val rootLinks = (
+            "# lns-links/1\n" +
+                "# title Mixed Site\n" +
+                "index.html $indexCid $indexSha\n" +
+                "notes.txt $notesCid\n" +
+                "style.css $storageCssCid $cssSha\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        val (rootCid, rootSha) = putChunkFile(rpc, account, program, rootLinks, pieceSize = 64, filename = "links.txt", mime = "text/plain")
+
+        val chain = FakeChain()
+        putRecord(chain, "mixed", mapOf("cid" to rootCid)) // no cid.sha256 required for lez-chunk root
+
+        val storage = StrictStorageByteSource("Logos Storage", hashMapOf(storageCssCid to cssBytes))
+        val gateway = FailingByteSource("Public gateway (byte source)")
+        val fetchLoad = LnsFetchPath.Load()
+        val loader = makeLoader(
+            chain = chain,
+            storage = LnsFetchPath.wrap(storage, LnsFetchPath.Path.OWN_NODE, fetchLoad),
+            gateway = LnsFetchPath.wrap(gateway, LnsFetchPath.Path.GATEWAY, fetchLoad),
+            lezSource = LnsFetchPath.wrap(LnsVerifier.LezChunkByteSource(rpc), LnsFetchPath.Path.LEZ, fetchLoad),
+        )
+
+        // Root (lez-chunk folder list) + index.html (lez-chunk entry with pinned SHA-256) come ONLY from LEZ
+        val loaded = loader.open("lns://mixed") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.LINKS, loaded.session.rootKind)
+        assertEquals(rootCid, loaded.session.rootCid)
+        assertEquals(rootSha, loaded.session.rootSha256)
+        assertEquals(LnsVerifier.VerificationStatus.VERIFIED, loaded.file.status)
+        assertEquals("/index.html", loaded.file.canonicalPath)
+        assertEquals("text/html", loaded.file.mime)
+        assertEquals("LEZ", loaded.file.sourceLabel)
+        assertEquals(indexSha, loaded.file.sha256)
+        assertArrayEquals(indexHtml, loaded.file.bytes)
+        assertEquals(0, storage.fetchCalls)
+        assertEquals(listOf(LnsFetchPath.Path.LEZ.line), fetchLoad.lines())
+
+        // Subresource style.css (Storage CID) comes from Storage; mixed fetch paths now show both OWN_NODE and LEZ
+        val cssOutcome = loaded.session.loadSubresource("/style.css") as LnsVerifier.FileOutcome.Ready
+        assertEquals("text/css", cssOutcome.file.mime)
+        assertEquals("Logos Storage", cssOutcome.file.sourceLabel)
+        assertEquals(cssSha, cssOutcome.file.sha256)
+        assertArrayEquals(cssBytes, cssOutcome.file.bytes)
+        assertEquals(1, storage.fetchCalls)
+        assertEquals(listOf(LnsFetchPath.Path.OWN_NODE.line, LnsFetchPath.Path.LEZ.line), fetchLoad.lines())
+
+        // Entry notes.txt (lez-chunk CID without pinned SHA-256) self-verifies from LEZ
+        val notesOutcome = loaded.session.loadPath("/notes.txt", trailingSlash = false) as LnsVerifier.FileOutcome.Ready
+        assertEquals("text/plain", notesOutcome.file.mime)
+        assertEquals("LEZ", notesOutcome.file.sourceLabel)
+        assertEquals(notesSha, notesOutcome.file.sha256)
+        assertArrayEquals(notesTxt, notesOutcome.file.bytes)
+        assertEquals(1, storage.fetchCalls)
+
+        // Bare `z…` and `cid://z…/notes.txt` open the same folder-list site through the generic path
+        val bareRoot = loader.open(rootCid) as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.LINKS, bareRoot.session.rootKind)
+        assertEquals("/index.html", bareRoot.file.canonicalPath)
+        assertArrayEquals(indexHtml, bareRoot.file.bytes)
+
+        val bareSub = loader.open("cid://$rootCid/notes.txt") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals("/notes.txt", bareSub.file.canonicalPath)
+        assertArrayEquals(notesTxt, bareSub.file.bytes)
+    }
+
+    @Test fun folderEntryOrRootWithDisagreeingPinnedSha256ForLezChunkIsRefused() {
+        val account = ByteArray(32) { 0x61 }
+        val program = ByteArray(32) { 0x62 }
+        val rpc = FakeRpc()
+
+        val pageBytes = "<h1>Real content</h1>".toByteArray(StandardCharsets.UTF_8)
+        val (pageCid, realPageSha) = putChunkFile(rpc, account, program, pageBytes, pieceSize = 16, filename = "index.html", mime = "text/html")
+        val wrongSha = "0".repeat(64)
+        assertFalse(realPageSha == wrongSha)
+
+        // Folder list pins a SHA-256 that disagrees with the lez-chunk file's actual SHA-256
+        val badFolderList = "# lns-links/1\nindex.html $pageCid $wrongSha\n".toByteArray(StandardCharsets.UTF_8)
+        val (rootCid, _) = putChunkFile(rpc, account, program, badFolderList, pieceSize = 64, filename = "links.txt", mime = "text/plain")
+
+        val chain = FakeChain()
+        putRecord(chain, "badentry", mapOf("cid" to rootCid))
+        putRecord(chain, "badroot", mapOf("cid" to pageCid, "cid.sha256" to wrongSha))
+
+        val loader = makeLoader(
+            chain = chain,
+            storage = FailingByteSource("Logos Storage"),
+            gateway = FailingByteSource("Public gateway (byte source)"),
+            lezRpc = rpc,
+        )
+
+        val entryOutcome = loader.open("lns://badentry")
+        assertTrue("Expected Unverified on folder entry SHA-256 mismatch, got $entryOutcome", entryOutcome is LnsVerifier.SiteLoadOutcome.Unverified)
+        assertTrue((entryOutcome as LnsVerifier.SiteLoadOutcome.Unverified).message.contains("SHA-256"))
+
+        val rootOutcome = loader.open("lns://badroot")
+        assertTrue("Expected Unverified on root cid.sha256 mismatch, got $rootOutcome", rootOutcome is LnsVerifier.SiteLoadOutcome.Unverified)
+        assertTrue((rootOutcome as LnsVerifier.SiteLoadOutcome.Unverified).message.contains("SHA-256"))
+    }
+
+    @Test fun lezChunkCidNeverAsksStorageOrGatewayAcrossFetchProbeAndMediaStream() {
+        val account = ByteArray(32) { 0x71 }
+        val program = ByteArray(32) { 0x72 }
+        val rpc = FakeRpc()
+
+        val clipBytes = ByteArray(4096) { (it * 13 + 3).toByte() }
+        val (clipCid, clipSha) = putChunkFile(rpc, account, program, clipBytes, pieceSize = 1024, filename = "clip.mp4", mime = "video/mp4")
+        val indexBytes = "<!doctype html><video src=\"clip.mp4\"></video>".toByteArray(StandardCharsets.UTF_8)
+        val (indexCid, indexSha) = putChunkFile(rpc, account, program, indexBytes, pieceSize = 64, filename = "index.html", mime = "text/html")
+
+        val rootLinks = (
+            "# lns-links/1\n" +
+                "index.html $indexCid $indexSha\n" +
+                "clip.mp4 $clipCid $clipSha\n"
+            ).toByteArray(StandardCharsets.UTF_8)
+        val (rootCid, _) = putChunkFile(rpc, account, program, rootLinks, pieceSize = 64, filename = "links.txt", mime = "text/plain")
+
+        val chain = FakeChain()
+        putRecord(chain, "media", mapOf("cid" to rootCid))
+
+        val failingStorage = FailingByteSource("Logos Storage")
+        val failingGateway = FailingByteSource("Public gateway (byte source)")
+        val probeLoad = LnsFetchPath.Load()
+        val wrappedLez = LnsFetchPath.wrap(LnsVerifier.LezChunkByteSource(rpc), LnsFetchPath.Path.LEZ, probeLoad)!!
+
+        val loader = makeLoader(
+            chain = chain,
+            storage = failingStorage,
+            gateway = failingGateway,
+            lezSource = wrappedLez,
+        )
+
+        val loaded = loader.open("lns://media") as LnsVerifier.SiteLoadOutcome.Loaded
+        assertEquals(LnsVerifier.RootKind.LINKS, loaded.session.rootKind)
+
+        val lookup = loaded.session.lookupFile("/clip.mp4") as LnsVerifier.FileLookup.Found
+        assertEquals(clipCid, lookup.ref.cid)
+        assertEquals(clipSha, lookup.ref.sha256)
+
+        // Size probe routes ONLY to LEZ (failingStorage / failingGateway are never called) and does not mark a separate load
+        val probeOnlyLoad = LnsFetchPath.Load()
+        val probeOnlyLez = LnsFetchPath.wrap(LnsVerifier.LezChunkByteSource(rpc), LnsFetchPath.Path.LEZ, probeOnlyLoad)!!
+        val probeSession = LnsVerifier.VerifiedSiteSession(
+            name = "media",
+            rootKind = LnsVerifier.RootKind.LINKS,
+            rootCid = rootCid,
+            rootSha256 = null,
+            rpcHost = "lez.example",
+            sourceLabel = "LEZ",
+            primarySource = failingStorage,
+            fallbackSource = failingGateway,
+            lezSource = probeOnlyLez,
+        )
+        val probed = probeSession.probeSize(clipCid, System.currentTimeMillis() + 5_000)
+        assertEquals(clipBytes.size.toLong(), probed.size)
+        assertFalse(probed.sourceTooBig)
+        assertEquals(emptyList<String>(), probeOnlyLoad.lines())
+
+        // Media download routes ONLY to LEZ even when Storage/Gateway are in the source list, and verifies pinned SHA-256
+        val dir = Files.createTempDirectory("lns-lez-media").toFile()
+        try {
+            val dlLoad = LnsFetchPath.Load()
+            val dlLez = LnsFetchPath.wrap(LnsVerifier.LezChunkByteSource(rpc), LnsFetchPath.Path.LEZ, dlLoad)!!
+            val ok = LnsMedia.downloadVerified(
+                name = "media",
+                cid = clipCid,
+                sha256 = clipSha,
+                pinnedSize = null,
+                capBytes = 10 * LnsMedia.MB,
+                sources = listOf(failingStorage, failingGateway, dlLez),
+                dir = dir,
+                stem = "tok1",
+            )
+            assertTrue(ok.toString(), ok is LnsMedia.Download.Ok)
+            assertEquals("LEZ", (ok as LnsMedia.Download.Ok).sourceLabel)
+            assertArrayEquals(clipBytes, ok.file.readBytes())
+            assertEquals(listOf(LnsFetchPath.Path.LEZ.line), dlLoad.lines())
+
+            // Wrong pinned SHA-256 on lez-chunk media is refused
+            val badPin = LnsMedia.downloadVerified(
+                name = "media",
+                cid = clipCid,
+                sha256 = "f".repeat(64),
+                pinnedSize = null,
+                capBytes = 10 * LnsMedia.MB,
+                sources = listOf(failingStorage, failingGateway, dlLez),
+                dir = dir,
+                stem = "tok2",
+            )
+            assertTrue(badPin.toString(), badPin is LnsMedia.Download.Unverified)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     // ---- Test fixture helpers (matching LnsVerificationTest) -----------------------------------
@@ -593,6 +908,7 @@ class LezChunkTest {
         storage: LnsVerifier.ByteSource? = null,
         gateway: LnsVerifier.ByteSource? = null,
         lezRpc: LezChunk.TransactionFetcher? = null,
+        lezSource: LnsVerifier.ByteSource? = null,
         cache: LnsVerifier.VerifiedCache = LnsVerifier.VerifiedCache(),
     ): LnsVerifier.SiteLoader {
         val resolver = LnsNameResolver(
@@ -602,12 +918,14 @@ class LezChunkTest {
             deriveFn = ::fastDerive,
             clockMs = { nowMs },
         )
+        val lezProvider: ((String?) -> LnsVerifier.ByteSource?)? = lezSource?.let { src -> { _ -> src } }
         return LnsVerifier.SiteLoader(
             resolver = resolver,
             storageSourceProvider = { storage },
             gatewaySourceProvider = { gateway },
             cache = cache,
             lezChunkFetcherProvider = { lezRpc },
+            lezSourceProvider = lezProvider,
         )
     }
 

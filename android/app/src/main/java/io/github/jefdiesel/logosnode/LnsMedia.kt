@@ -394,7 +394,7 @@ object LnsMedia {
     fun downloadVerified(
         name: String,
         cid: String,
-        sha256: String,
+        sha256: String?,
         pinnedSize: Long?,
         capBytes: Long,
         sources: List<LnsVerifier.ByteSource>,
@@ -403,12 +403,28 @@ object LnsMedia {
         progress: (Long, Long?) -> Unit = { _, _ -> },
         cancelled: () -> Boolean = { false },
     ): Download {
-        if (!LnsUrl.isValidSha256(sha256)) return Download.Unverified("The site's tree pins no SHA-256 hash for this file.")
+        val isLezChunk = LezChunk.hashFromCid(cid) != null
+        if (sha256 != null && !LnsUrl.isValidSha256(sha256)) {
+            return Download.Unverified("The site's tree pins no SHA-256 hash for this file.")
+        }
+        if (sha256 == null && !isLezChunk) {
+            return Download.Unverified("The site's tree pins no SHA-256 hash for this file.")
+        }
         if (capBytes <= 0) return Download.TooBig(capBytes)
         if (pinnedSize != null && pinnedSize > capBytes) return Download.TooBig(capBytes)
-        if (sources.isEmpty()) return Download.Error("No Storage node or gateway is available to fetch this file.")
+        // Route strictly by CID kind: lez-chunk CIDs go only to LEZ, never Storage or the gateway.
+        val eligibleSources = sources.filter { it.isLezSource == isLezChunk }
+        if (eligibleSources.isEmpty()) {
+            return Download.Error(
+                if (isLezChunk) {
+                    "No LEZ RPC is available to fetch this file."
+                } else {
+                    "No Storage node or gateway is available to fetch this file."
+                }
+            )
+        }
         dir.mkdirs()
-        val expected = sha256.lowercase(Locale.ROOT)
+        val expected = sha256?.lowercase(Locale.ROOT)
         val part = File(dir, "$stem.part")
         val done = File(dir, "$stem.media")
         var hashFailure: String? = null
@@ -417,10 +433,13 @@ object LnsMedia {
         var lastError: String? = null
         var sawNotFound = false
 
-        for (src in sources) {
+        for (src in eligibleSources) {
             if (cancelled()) return Download.Cancelled
             val stream = try {
                 src.openStream(name, cid)
+            } catch (e: LnsVerifier.BlobUnverifiedException) {
+                hashFailure = e.message ?: "Refused from ${src.label}: verification failed."
+                continue
             } catch (_: LnsVerifier.SourceTooLargeException) {
                 sourceTooBig = true
                 continue
@@ -469,10 +488,14 @@ object LnsMedia {
                     }
                     val actual = digest.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it.toInt() and 0xFF) }
                     val sizeOk = pinnedSize == null || n == pinnedSize
-                    val hashOk = MessageDigest.isEqual(
-                        expected.toByteArray(StandardCharsets.US_ASCII),
-                        actual.toByteArray(StandardCharsets.US_ASCII),
-                    )
+                    val hashOk = if (expected != null) {
+                        MessageDigest.isEqual(
+                            expected.toByteArray(StandardCharsets.US_ASCII),
+                            actual.toByteArray(StandardCharsets.US_ASCII),
+                        )
+                    } else {
+                        isLezChunk && src.isLezSource
+                    }
                     if (sizeOk && hashOk) {
                         done.delete()
                         if (!part.renameTo(done)) throw IOException("could not keep the checked file")

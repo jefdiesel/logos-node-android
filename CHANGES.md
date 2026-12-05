@@ -2,7 +2,7 @@
 
 ## Android 0.5.50 (versionCode 61), web app 0.9.49
 
-- **ChunkTech sites open in the LNS Browser** (`lns://roykeane`): a name whose `cid` is a ChunkTech (lez-chunk) CID is read
+- **ChunkTech sites open in the LNS Browser** (`lns://roykeane`), the same as any other site: a ChunkTech (lez-chunk) CID is just another kind of CID, so a ChunkTech site can be a whole folder of pages and files (even mixed with Storage files), and each ChunkTech file is read
   straight from LEZ with `getTransaction` and checked all the way (the CID pins the manifest transaction, the manifest's Merkle
   root and SHA-256 pin every piece and the whole file), never through the gateway. Such a `cid` needs no `cid.sha256`; Storage
   sites keep every rule they had. A bare `z…` ChunkTech CID or `cid://<CID>` typed in the address bar opens the file too, as in

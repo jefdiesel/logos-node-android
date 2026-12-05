@@ -11,17 +11,22 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Collections
+import java.util.Locale
 import org.json.JSONObject
 
 /**
- * Core LNS site verifier, byte sources (Logos Storage, and the public gateway's raw route as a byte source only),
- * content-addressed SHA-256 cache, and HTML defense-in-depth sanitizer.
+ * Core LNS site verifier, byte sources (Logos Storage, the public gateway's raw route as a byte source only,
+ * and LEZ transactions for ChunkTech `lez-chunk` CIDs), content-addressed SHA-256 cache, and HTML
+ * defense-in-depth sanitizer.
  *
  * Security invariants:
  * - Every file fetched from Storage or the public gateway is SHA-256 verified against the hash
  *   pinned in the on-chain LNS record / folder list / manifest BEFORE being parsed or displayed.
+ * - `lez-chunk` CIDs are fetched ONLY from LEZ (never Storage or the gateway), self-verified
+ *   (CID -> manifest -> Merkle root -> file SHA-256), and ALSO checked against any SHA-256 pinned
+ *   by the parent record, folder list, or manifest.
  * - Unverified or tampered files are refused with a plain error and NEVER returned for rendering.
- * - Bare `cid://` URLs and records with `cid` but no `cid.sha256` are refused without fetching.
+ * - Bare non-lez-chunk `cid://` URLs and Storage records with `cid` but no `cid.sha256` are refused without fetching.
  * - Unregistered names, names with no site, expired names, and `gateway=off` (without Storage)
  *   all return the identical single line: `There's no site at lns://NAME`.
  */
@@ -30,9 +35,8 @@ object LnsVerifier {
     enum class VerificationStatus {
         NONE,       // Home or no-site (no badge shown)
         LOADING,    // Resolving / checking files
-        VERIFIED,   // Verified against on-chain SHA-256 from your LEZ RPC
+        VERIFIED,   // Verified against on-chain SHA-256 / self-verifying CID from your LEZ RPC
         ON_CHAIN,   // Verified page stored directly in the LNS record from your LEZ RPC
-        LEZ_CHUNK,  // Verified file fetched from LEZ transactions (ChunkTech / lez-chunk)
         UNVERIFIED, // Refused / tampered / missing hash / fetch error
     }
 
@@ -41,7 +45,6 @@ object LnsVerifier {
         MANIFEST,
         SINGLE,
         ON_CHAIN,
-        LEZ_CHUNK,
     }
 
     sealed class HashCheck {
@@ -77,17 +80,31 @@ object LnsVerifier {
         }
     }
 
+    /** Bytes returned by a [ByteSource], with an optional MIME type declared by the source (untrusted; allowlist-filtered). */
+    data class FetchedBlob(
+        val bytes: ByteArray,
+        val declaredMime: String? = null,
+    )
+
     /**
-     * Byte source abstraction: a Logos Storage node, or the public gateway's raw route (byte source only). Either way
-     * every blob is fetched by its CID as stored, never as a rewritten page, and checked against its pinned SHA-256
-     * by the caller before it is used.
+     * Byte source abstraction: a Logos Storage node, the public gateway's raw route (byte source only),
+     * or LEZ transactions for `lez-chunk` CIDs. Every blob is fetched by its CID as stored, never as a
+     * rewritten page, and verified before it is used.
      */
     interface ByteSource {
         val label: String
 
+        /** True only for a LEZ source that fetches and self-verifies `lez-chunk` CIDs. */
+        val isLezSource: Boolean get() = false
+
         /** The stored bytes of [cid], a blob of [name]'s site (root, folder list or file). Null on 404. */
         @Throws(IOException::class)
         fun fetch(name: String, cid: String, maxBytes: Int): ByteArray?
+
+        /** Same as [fetch], optionally carrying a source-declared MIME type (e.g. from a `lez-chunk` manifest). */
+        @Throws(IOException::class)
+        fun fetchBlob(name: String, cid: String, maxBytes: Int): FetchedBlob? =
+            fetch(name, cid, maxBytes)?.let { FetchedBlob(it) }
 
         /**
          * The stored bytes of [cid] as a stream, for files too big to hold in memory (video, audio). Null on 404. The
@@ -112,6 +129,60 @@ object LnsVerifier {
 
     /** The source refuses the file as too big (the public gateway's 413). */
     class SourceTooLargeException(message: String) : IOException(message)
+
+    /** The source fetched bytes that failed cryptographic or cap verification (e.g. a tampered `lez-chunk` blob). */
+    class BlobUnverifiedException(message: String) : IOException(message)
+
+    /**
+     * LEZ ChunkTech (`lez-chunk` v1) byte source: fetches and self-verifies `lez-chunk` CIDs directly
+     * from LEZ transactions (`getTransaction`), never touching Logos Storage or the public gateway.
+     */
+    class LezChunkByteSource(
+        private val fetcher: LezChunk.TransactionFetcher,
+        private val expectedProgramId: String? = null,
+        private val cache: VerifiedCache? = null,
+        private val maxFileBytes: Long = LezChunk.BROWSER_MAX_FILE_BYTES.toLong(),
+        private val maxPieces: Int = LezChunk.BROWSER_MAX_PIECES,
+    ) : ByteSource {
+        override val label: String = "LEZ"
+        override val isLezSource: Boolean = true
+
+        override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? =
+            fetchBlob(name, cid, maxBytes)?.bytes
+
+        override fun fetchBlob(name: String, cid: String, maxBytes: Int): FetchedBlob? {
+            val manifestHashHex = LezChunk.hashFromCid(cid)
+                ?: throw BlobUnverifiedException("Not a lez-chunk CID.")
+            val effectiveMax = minOf(maxFileBytes, maxBytes.toLong().coerceAtLeast(0L))
+            return when (
+                val res = LezChunk.fetchAndVerify(
+                    manifestHashHex = manifestHashHex,
+                    fetcher = fetcher,
+                    expectedProgramId = expectedProgramId,
+                    cache = cache,
+                    maxFileBytes = effectiveMax,
+                    maxPieces = maxPieces,
+                )
+            ) {
+                is LezChunk.FetchResult.Ok -> FetchedBlob(
+                    bytes = res.file.bytes,
+                    declaredMime = res.file.manifest.mime.takeIf { it.isNotBlank() },
+                )
+                is LezChunk.FetchResult.NotFound -> null
+                is LezChunk.FetchResult.Unverified -> throw BlobUnverifiedException(res.message)
+                is LezChunk.FetchResult.Error -> throw IOException(res.message)
+            }
+        }
+
+        override fun openStream(name: String, cid: String): BlobStream? =
+            fetch(name, cid, maxFileBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                ?.let { BlobStream(ByteArrayInputStream(it), it.size.toLong()) }
+
+        override fun probeSize(name: String, cid: String): Long? {
+            val manifestHashHex = LezChunk.hashFromCid(cid) ?: return null
+            return LezChunk.probeManifestSize(manifestHashHex, fetcher, expectedProgramId)
+        }
+    }
 
     /** Logos Storage REST client (tries `/data/<cid>/network/stream`, then `/data/<cid>`). */
     class LogosStorageByteSource(
@@ -346,7 +417,12 @@ object LnsVerifier {
     }
 
     internal sealed class VerifiedFetch {
-        data class Ok(val bytes: ByteArray, val sourceLabel: String) : VerifiedFetch()
+        data class Ok(
+            val bytes: ByteArray,
+            val sha256: String,
+            val sourceLabel: String,
+            val declaredMime: String? = null,
+        ) : VerifiedFetch()
         object NotFound : VerifiedFetch()
         data class Unverified(val message: String) : VerifiedFetch()
         data class Error(val message: String) : VerifiedFetch()
@@ -363,11 +439,11 @@ object LnsVerifier {
         private val rootLinks: LnsLinks.LinksList? = null,
         private val manifest: LnsLinks.SiteManifest? = null,
         private val singleBytes: ByteArray? = null,
-        private val singleMime: String? = null,
-        private val singleTitleHint: String? = null,
+        private val singleDeclaredMime: String? = null,
         private val onChainPage: LnsNameResolver.OnChainPage? = null,
         private val primarySource: ByteSource? = null,
         private val fallbackSource: ByteSource? = null,
+        private val lezSource: ByteSource? = null,
         private val gatewayOff: Boolean = false,
         private val cache: VerifiedCache = VerifiedCache(),
     ) {
@@ -384,22 +460,24 @@ object LnsVerifier {
             RootKind.SINGLE -> loadSingleOrOnChain(
                 path = path,
                 bytes = singleBytes ?: ByteArray(0),
-                mime = singleMime ?: sniffSingleMime(singleBytes ?: ByteArray(0)),
+                mime = resolveSingleMime(singleBytes ?: ByteArray(0), singleDeclaredMime),
                 status = VerificationStatus.VERIFIED,
-            )
-            RootKind.LEZ_CHUNK -> loadSingleOrOnChain(
-                path = path,
-                bytes = singleBytes ?: ByteArray(0),
-                mime = singleMime ?: sniffSingleMime(singleBytes ?: ByteArray(0)),
-                status = VerificationStatus.LEZ_CHUNK,
             )
             RootKind.MANIFEST -> loadFromManifest(path, trailingSlash)
             RootKind.LINKS -> loadFromLinks(path, trailingSlash)
         }
 
-        /** The sources a big file (video, audio) is downloaded from, in order. */
+        /** The Storage/gateway sources a big file (video, audio) is downloaded from, in order. */
         val mediaSources: List<ByteSource>
             get() = listOfNotNull(primarySource, if (gatewayOff) null else fallbackSource)
+
+        /** The sources for [cid]: LEZ only for a `lez-chunk` CID, otherwise Storage/gateway. */
+        fun sourcesFor(cid: String): List<ByteSource> =
+            if (LezChunk.hashFromCid(cid) != null) {
+                listOfNotNull(lezSource)
+            } else {
+                mediaSources
+            }
 
         /**
          * Where the file at [sitePath] is (its CID, pinned SHA-256 and, from a v1 manifest, its pinned size), without
@@ -426,7 +504,7 @@ object LnsVerifier {
             for ((i, seg) in norm.segments.withIndex()) {
                 val entry = list.byName[seg] ?: return FileLookup.NotFound
                 val sha = entry.sha256
-                if (sha == null || !LnsUrl.isValidSha256(sha)) {
+                if (!isEntryPinOk(entry.cid, sha)) {
                     return FileLookup.Unverified("'${entry.name}' has no pinned SHA-256 hash in its folder list.")
                 }
                 walked.add(seg)
@@ -451,7 +529,7 @@ object LnsVerifier {
          */
         fun probeSize(cid: String, deadlineMs: Long): SizeProbe {
             var tooBig = false
-            for (src in mediaSources) {
+            for (src in sourcesFor(cid)) {
                 if (System.currentTimeMillis() >= deadlineMs) break
                 try {
                     src.probeSize(name, cid)?.let { return SizeProbe(it, tooBig) }
@@ -502,7 +580,6 @@ object LnsVerifier {
                     sha256 = rootSha256,
                     status = status,
                     sourceLabel = sourceLabel,
-                    titleHint = singleTitleHint,
                 )
             )
         }
@@ -524,7 +601,7 @@ object LnsVerifier {
                         bytes = fetched.bytes,
                         mime = entry.mime ?: LnsLinks.mimeForPath(entry.path),
                         cid = entry.cid,
-                        sha256 = entry.sha256,
+                        sha256 = fetched.sha256,
                         status = VerificationStatus.VERIFIED,
                         sourceLabel = fetched.sourceLabel,
                         titleHint = m.title,
@@ -556,7 +633,7 @@ object LnsVerifier {
                 val isLast = i == segments.lastIndex
                 val entry = currentList.byName[seg] ?: return FileOutcome.NotFound(norm.path)
                 val entrySha = entry.sha256
-                if (entrySha == null || !LnsUrl.isValidSha256(entrySha)) {
+                if (!isEntryPinOk(entry.cid, entrySha)) {
                     return FileOutcome.Unverified(
                         "Unverified file skipped — '${entry.name}' has no pinned SHA-256 hash in its folder list."
                     )
@@ -588,7 +665,7 @@ object LnsVerifier {
             val idxEntry = currentList.byName[currentList.index] ?: return FileOutcome.NotFound(norm.path)
             if (idxEntry.isDir) return FileOutcome.NotFound(norm.path)
             val idxSha = idxEntry.sha256
-            if (idxSha == null || !LnsUrl.isValidSha256(idxSha)) {
+            if (!isEntryPinOk(idxEntry.cid, idxSha)) {
                 return FileOutcome.Unverified(
                     "Unverified file skipped — '${idxEntry.name}' has no pinned SHA-256 hash in its folder list."
                 )
@@ -604,7 +681,7 @@ object LnsVerifier {
         private fun fetchTargetFile(
             entry: LnsLinks.LinksEntry,
             filePath: String,
-            expectedSha: String,
+            expectedSha: String?,
             titleHint: String?,
         ): FileOutcome {
             val fetched = fetchVerified(
@@ -621,7 +698,7 @@ object LnsVerifier {
                         bytes = fetched.bytes,
                         mime = LnsLinks.mimeForPath(filePath),
                         cid = entry.cid,
-                        sha256 = expectedSha,
+                        sha256 = fetched.sha256,
                         status = VerificationStatus.VERIFIED,
                         sourceLabel = fetched.sourceLabel,
                         titleHint = titleHint,
@@ -640,8 +717,8 @@ object LnsVerifier {
             data class Error(val message: String) : FolderOutcome()
         }
 
-        private fun loadVerifiedFolder(cid: String, folderPath: String, expectedSha: String): FolderOutcome {
-            folderCache[expectedSha]?.let { return FolderOutcome.Ok(it) }
+        private fun loadVerifiedFolder(cid: String, folderPath: String, expectedSha: String?): FolderOutcome {
+            expectedSha?.let { folderCache[it] }?.let { return FolderOutcome.Ok(it) }
             val fetched = fetchVerified(
                 cid = cid,
                 sitePath = folderPath,
@@ -656,7 +733,7 @@ object LnsVerifier {
                     } catch (e: IllegalArgumentException) {
                         return FolderOutcome.Unverified("Invalid folder list: ${e.message}")
                     }
-                    folderCache[expectedSha] = parsed
+                    folderCache[fetched.sha256] = parsed
                     FolderOutcome.Ok(parsed)
                 }
                 is VerifiedFetch.NotFound -> FolderOutcome.NotFound
@@ -668,13 +745,18 @@ object LnsVerifier {
         private fun fetchVerified(
             cid: String,
             sitePath: String,
-            expectedSha256: String,
+            expectedSha256: String?,
             expectedSize: Long?,
             maxBytes: Int,
         ): VerifiedFetch {
-            cache.getVerified(expectedSha256)?.let { cached ->
-                val check = verifyBytes(cached, expectedSha256, expectedSize)
-                if (check is HashCheck.Ok) return VerifiedFetch.Ok(cached, "$sourceLabel (cached)")
+            if (expectedSha256 != null) {
+                cache.getVerified(expectedSha256)?.let { cached ->
+                    val check = verifyBytes(cached, expectedSha256, expectedSize)
+                    if (check is HashCheck.Ok) {
+                        val cacheLabel = if (LezChunk.hashFromCid(cid) != null) "LEZ (cached)" else "$sourceLabel (cached)"
+                        return VerifiedFetch.Ok(cached, check.sha256, cacheLabel)
+                    }
+                }
             }
             return fetchAndVerifyFromSources(
                 name = name,
@@ -685,13 +767,14 @@ object LnsVerifier {
                 maxBytes = maxBytes,
                 primary = primarySource,
                 fallback = if (gatewayOff) null else fallbackSource,
+                lezSource = lezSource,
                 cache = cache,
             )
         }
     }
 
-    /** A file of a site's tree: where it is and what it must hash to. [size] is set only when the tree pins it. */
-    data class FileRef(val sitePath: String, val cid: String, val sha256: String, val size: Long?)
+    /** A file of a site's tree: where it is and what it must hash to. [sha256] is optional only for self-verifying `lez-chunk` CIDs. */
+    data class FileRef(val sitePath: String, val cid: String, val sha256: String?, val size: Long?)
 
     sealed class FileLookup {
         data class Found(val ref: FileRef) : FileLookup()
@@ -731,22 +814,35 @@ object LnsVerifier {
         private val cache: VerifiedCache = VerifiedCache(),
         private val lezChunkFetcherProvider: () -> LezChunk.TransactionFetcher? = { null },
         private val defaultChunkProgram: String? = null,
+        private val lezSourceProvider: ((expectedProgramId: String?) -> ByteSource?)? = null,
     ) {
+        private fun lezSourceFor(expectedProgram: String?): ByteSource? {
+            val prog = expectedProgram ?: defaultChunkProgram
+            lezSourceProvider?.let { return it(prog) }
+            val fetcher = lezChunkFetcherProvider() ?: return null
+            return LezChunkByteSource(fetcher = fetcher, expectedProgramId = prog, cache = cache)
+        }
+
         fun open(rawInput: String): SiteLoadOutcome {
             val parsed = LnsUrl.parseUrl(rawInput)
             when (parsed) {
                 is LnsUrl.ParsedUrl.Invalid -> return SiteLoadOutcome.LoadError(parsed.reason)
                 is LnsUrl.ParsedUrl.Cid -> {
-                    val chunkHash = LezChunk.hashFromCid(parsed.cid)
-                    if (chunkHash != null) {
-                        return openLezChunk(
-                            parsed = parsed,
-                            siteName = "",
-                            handleHex = chunkHash,
+                    if (LezChunk.hashFromCid(parsed.cid) != null) {
+                        val syntheticSite = LnsLinks.SiteInfo(
+                            name = "",
                             cid = parsed.cid,
-                            expectedProgram = defaultChunkProgram,
+                            cidSha256 = null,
+                            cidType = null,
+                            gatewayOff = false,
+                            display = null,
+                            bio = null,
+                        )
+                        return openCidSite(
+                            parsed = parsed,
+                            site = syntheticSite,
                             rpcHost = resolver.rpcHost,
-                            trailingSlash = parsed.path == "/" || parsed.path.endsWith("/"),
+                            trailingSlash = parsed.trailingSlash,
                         )
                     }
                     // MUST refuse bare non-lez-chunk cid:// without fetching anything
@@ -771,20 +867,15 @@ object LnsVerifier {
             }
 
             val site = LnsLinks.extractSiteInfo(parsed.name, found.texts)
-
-            // ChunkTech (lez-chunk) site: verified directly from LEZ transactions; never uses Storage or gateway
             if (site.chunkError != null) {
                 return SiteLoadOutcome.Unverified(site.chunkError, found.rpcHost)
             }
-            if (site.hasChunk) {
-                val handle = site.chunkHandle!!
-                val cid = site.chunkCid ?: LezChunk.cidFromHashHex(handle)
-                return openLezChunk(
+
+            // CID-backed site (Storage CID or ChunkTech lez-chunk CID — one unified path)
+            if (site.cid != null) {
+                return openCidSite(
                     parsed = parsed,
-                    siteName = parsed.name,
-                    handleHex = handle,
-                    cid = cid,
-                    expectedProgram = site.chunkProgram ?: defaultChunkProgram,
+                    site = site,
                     rpcHost = found.rpcHost,
                     trailingSlash = parsed.trailingSlash,
                 )
@@ -792,62 +883,7 @@ object LnsVerifier {
 
             val storage = storageSourceProvider()
             val gateway = if (site.gatewayOff) null else gatewaySourceProvider()
-
-            // Storage / CID-backed site
-            if (site.cid != null) {
-                val expectedSha = site.cidSha256
-                if (expectedSha == null) {
-                    // MUST refuse without fetching anything
-                    return SiteLoadOutcome.Unverified(
-                        "Unverified file skipped — the LNS record for ${parsed.name} has no pinned cid.sha256 hash.",
-                        found.rpcHost,
-                    )
-                }
-                if (storage == null && site.gatewayOff) {
-                    return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
-                }
-
-                val rootFetch = fetchRootBytes(
-                    name = parsed.name,
-                    cid = site.cid,
-                    expectedSha256 = expectedSha,
-                    storage = storage,
-                    gateway = gateway,
-                )
-                val (rootBytes, usedSourceLabel) = when (rootFetch) {
-                    is RootFetch.Ok -> rootFetch.bytes to rootFetch.sourceLabel
-                    is RootFetch.NotFound -> {
-                        return SiteLoadOutcome.LoadError(
-                            "The site's root file could not be found on ${storage?.label ?: "the gateway"}.",
-                            found.rpcHost,
-                        )
-                    }
-                    is RootFetch.Unverified -> {
-                        return SiteLoadOutcome.Unverified(rootFetch.message, found.rpcHost)
-                    }
-                    is RootFetch.Error -> {
-                        return SiteLoadOutcome.LoadError(rootFetch.message, found.rpcHost)
-                    }
-                }
-
-                val session = try {
-                    buildSessionFromVerifiedRoot(
-                        name = parsed.name,
-                        site = site,
-                        rootBytes = rootBytes,
-                        rpcHost = found.rpcHost,
-                        sourceLabel = usedSourceLabel,
-                        storage = storage,
-                        gateway = gateway,
-                    )
-                } catch (e: IllegalArgumentException) {
-                    return SiteLoadOutcome.Unverified(
-                        "Unverified site skipped — ${e.message ?: "invalid site index."}",
-                        found.rpcHost,
-                    )
-                }
-                return loadFromSession(parsed, session)
-            }
+            val lezSource = lezSourceFor(site.chunkProgram)
 
             // No `cid` in record -> check on-chain page
             val page = try {
@@ -869,9 +905,6 @@ object LnsVerifier {
                         found.rpcHost,
                     )
                 }
-                if (storage == null && site.gatewayOff) {
-                    return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
-                }
                 val parsedLinks = try {
                     LnsLinks.parseLinksList(page.body)
                 } catch (e: IllegalArgumentException) {
@@ -879,6 +912,10 @@ object LnsVerifier {
                         "Unverified site skipped — ${e.message ?: "invalid on-chain folder list."}",
                         found.rpcHost,
                     )
+                }
+                val hasLezEntry = parsedLinks.entries.any { LezChunk.hashFromCid(it.cid) != null }
+                if (storage == null && site.gatewayOff && !hasLezEntry) {
+                    return SiteLoadOutcome.NoSite(parsed.name, LnsUrl.formatNoSiteMessage(parsed.name))
                 }
                 val session = VerifiedSiteSession(
                     name = parsed.name,
@@ -890,6 +927,7 @@ object LnsVerifier {
                     rootLinks = parsedLinks,
                     primarySource = storage,
                     fallbackSource = gateway,
+                    lezSource = lezSource,
                     gatewayOff = site.gatewayOff,
                     cache = cache,
                 )
@@ -916,52 +954,77 @@ object LnsVerifier {
             return loadFromSession(parsed, session)
         }
 
-        private fun openLezChunk(
+        private fun openCidSite(
             parsed: LnsUrl.ParsedUrl.Address,
-            siteName: String,
-            handleHex: String,
-            cid: String,
-            expectedProgram: String?,
+            site: LnsLinks.SiteInfo,
             rpcHost: String,
             trailingSlash: Boolean,
         ): SiteLoadOutcome {
-            val fetcher = lezChunkFetcherProvider()
-                ?: return SiteLoadOutcome.LoadError("No LEZ RPC is configured to fetch this file.", rpcHost)
-            return when (
-                val res = LezChunk.fetchAndVerify(
-                    manifestHashHex = handleHex,
-                    fetcher = fetcher,
-                    expectedProgramId = expectedProgram,
-                    cache = cache,
+            val cid = site.cid ?: return SiteLoadOutcome.NoSite(site.name, LnsUrl.formatNoSiteMessage(site.name))
+            val isLezChunk = LezChunk.hashFromCid(cid) != null
+            val expectedSha = site.cidSha256
+            if (!isLezChunk && expectedSha == null) {
+                // MUST refuse Storage CID without cid.sha256 without fetching anything
+                return SiteLoadOutcome.Unverified(
+                    "Unverified file skipped — the LNS record for ${site.name} has no pinned cid.sha256 hash.",
+                    rpcHost,
                 )
-            ) {
-                is LezChunk.FetchResult.NotFound -> SiteLoadOutcome.LoadError(res.message, rpcHost)
-                is LezChunk.FetchResult.Unverified -> SiteLoadOutcome.Unverified(res.message, rpcHost)
-                is LezChunk.FetchResult.Error -> SiteLoadOutcome.LoadError(res.message, rpcHost)
-                is LezChunk.FetchResult.Ok -> {
-                    val chunk = res.file
-                    val mime = LezChunk.resolveSafeMime(chunk.manifest.mime, chunk.manifest.filename, chunk.bytes)
-                    val imgErr = LnsLinks.validateRasterImageIfApplicable(mime, chunk.bytes)
-                    if (imgErr != null) {
-                        return SiteLoadOutcome.Unverified("Unverified image skipped — $imgErr", rpcHost)
+            }
+
+            val storage = storageSourceProvider()
+            val gateway = if (site.gatewayOff || site.name.isEmpty()) null else gatewaySourceProvider()
+            val lezSource = lezSourceFor(site.chunkProgram)
+
+            if (!isLezChunk && storage == null && site.gatewayOff) {
+                return SiteLoadOutcome.NoSite(site.name, LnsUrl.formatNoSiteMessage(site.name))
+            }
+
+            val rootFetch = fetchRootBytes(
+                name = site.name,
+                cid = cid,
+                expectedSha256 = expectedSha,
+                storage = storage,
+                gateway = gateway,
+                lezSource = lezSource,
+            )
+            val rootOk = when (rootFetch) {
+                is RootFetch.Ok -> rootFetch
+                is RootFetch.NotFound -> {
+                    val msg = if (isLezChunk) {
+                        "This file isn't on LEZ."
+                    } else {
+                        "The site's root file could not be found on ${storage?.label ?: "the gateway"}."
                     }
-                    val titleHint = LnsUrl.cleanDisplayText(chunk.manifest.filename, 120).ifEmpty { null }
-                    val sourceLabel = if (chunk.fromCache) "LEZ (ChunkTech, cached)" else "LEZ (ChunkTech)"
-                    val session = VerifiedSiteSession(
-                        name = siteName,
-                        rootKind = RootKind.LEZ_CHUNK,
-                        rootCid = cid,
-                        rootSha256 = LezChunk.hexEncode(chunk.manifest.fileSha256),
-                        rpcHost = rpcHost,
-                        sourceLabel = sourceLabel,
-                        singleBytes = chunk.bytes,
-                        singleMime = mime,
-                        singleTitleHint = titleHint,
-                        cache = cache,
-                    )
-                    loadFromSession(parsed, session, trailingSlash)
+                    return SiteLoadOutcome.LoadError(msg, rpcHost)
+                }
+                is RootFetch.Unverified -> {
+                    return SiteLoadOutcome.Unverified(rootFetch.message, rpcHost)
+                }
+                is RootFetch.Error -> {
+                    return SiteLoadOutcome.LoadError(rootFetch.message, rpcHost)
                 }
             }
+
+            val session = try {
+                buildSessionFromVerifiedRoot(
+                    name = site.name,
+                    site = site,
+                    rootBytes = rootOk.bytes,
+                    rootSha256 = rootOk.sha256,
+                    rootDeclaredMime = rootOk.declaredMime,
+                    rpcHost = rpcHost,
+                    sourceLabel = rootOk.sourceLabel,
+                    storage = storage,
+                    gateway = gateway,
+                    lezSource = lezSource,
+                )
+            } catch (e: IllegalArgumentException) {
+                return SiteLoadOutcome.Unverified(
+                    "Unverified site skipped — ${e.message ?: "invalid site index."}",
+                    rpcHost,
+                )
+            }
+            return loadFromSession(parsed, session, trailingSlash)
         }
 
         private fun loadFromSession(
@@ -985,7 +1048,12 @@ object LnsVerifier {
         }
 
         private sealed class RootFetch {
-            data class Ok(val bytes: ByteArray, val sourceLabel: String) : RootFetch()
+            data class Ok(
+                val bytes: ByteArray,
+                val sha256: String,
+                val sourceLabel: String,
+                val declaredMime: String? = null,
+            ) : RootFetch()
             object NotFound : RootFetch()
             data class Unverified(val message: String) : RootFetch()
             data class Error(val message: String) : RootFetch()
@@ -994,12 +1062,20 @@ object LnsVerifier {
         private fun fetchRootBytes(
             name: String,
             cid: String,
-            expectedSha256: String,
+            expectedSha256: String?,
             storage: ByteSource?,
             gateway: ByteSource?,
+            lezSource: ByteSource?,
         ): RootFetch {
-            cache.getVerified(expectedSha256)?.let { cached ->
-                return RootFetch.Ok(cached, (storage?.label ?: gateway?.label ?: "Cache") + " (cached)")
+            if (expectedSha256 != null) {
+                cache.getVerified(expectedSha256)?.let { cached ->
+                    val label = if (LezChunk.hashFromCid(cid) != null) {
+                        "LEZ (cached)"
+                    } else {
+                        (storage?.label ?: gateway?.label ?: "Cache") + " (cached)"
+                    }
+                    return RootFetch.Ok(cached, expectedSha256.lowercase(), label)
+                }
             }
             return when (
                 val res = fetchAndVerifyFromSources(
@@ -1011,10 +1087,11 @@ object LnsVerifier {
                     maxBytes = LnsLinks.MAX_FILE_BYTES,
                     primary = storage,
                     fallback = gateway,
+                    lezSource = lezSource,
                     cache = cache,
                 )
             ) {
-                is VerifiedFetch.Ok -> RootFetch.Ok(res.bytes, res.sourceLabel)
+                is VerifiedFetch.Ok -> RootFetch.Ok(res.bytes, res.sha256, res.sourceLabel, res.declaredMime)
                 is VerifiedFetch.NotFound -> RootFetch.NotFound
                 is VerifiedFetch.Unverified -> RootFetch.Unverified(res.message)
                 is VerifiedFetch.Error -> RootFetch.Error(res.message)
@@ -1025,10 +1102,13 @@ object LnsVerifier {
             name: String,
             site: LnsLinks.SiteInfo,
             rootBytes: ByteArray,
+            rootSha256: String,
+            rootDeclaredMime: String?,
             rpcHost: String,
             sourceLabel: String,
             storage: ByteSource?,
             gateway: ByteSource?,
+            lezSource: ByteSource?,
         ): VerifiedSiteSession {
             val headText = try {
                 LnsLinks.decodeStrictUtf8(rootBytes.copyOfRange(0, minOf(rootBytes.size, 256)))
@@ -1042,12 +1122,13 @@ object LnsVerifier {
                     name = name,
                     rootKind = RootKind.LINKS,
                     rootCid = site.cid,
-                    rootSha256 = site.cidSha256,
+                    rootSha256 = rootSha256,
                     rpcHost = rpcHost,
                     sourceLabel = sourceLabel,
                     rootLinks = links,
                     primarySource = storage,
                     fallbackSource = gateway,
+                    lezSource = lezSource,
                     gatewayOff = site.gatewayOff,
                     cache = cache,
                 )
@@ -1060,12 +1141,13 @@ object LnsVerifier {
                         name = name,
                         rootKind = RootKind.MANIFEST,
                         rootCid = site.cid,
-                        rootSha256 = site.cidSha256,
+                        rootSha256 = rootSha256,
                         rpcHost = rpcHost,
                         sourceLabel = sourceLabel,
                         manifest = manifest,
                         primarySource = storage,
                         fallbackSource = gateway,
+                        lezSource = lezSource,
                         gatewayOff = site.gatewayOff,
                         cache = cache,
                     )
@@ -1075,8 +1157,8 @@ object LnsVerifier {
                 }
             }
 
-            val singleMime = sniffSingleMime(rootBytes)
-            val imgErr = LnsLinks.validateRasterImageIfApplicable(singleMime, rootBytes)
+            val resolvedMime = resolveSingleMime(rootBytes, rootDeclaredMime)
+            val imgErr = LnsLinks.validateRasterImageIfApplicable(resolvedMime, rootBytes)
             if (imgErr != null) {
                 throw IllegalArgumentException(imgErr)
             }
@@ -1084,58 +1166,102 @@ object LnsVerifier {
                 name = name,
                 rootKind = RootKind.SINGLE,
                 rootCid = site.cid,
-                rootSha256 = site.cidSha256,
+                rootSha256 = rootSha256,
                 rpcHost = rpcHost,
                 sourceLabel = sourceLabel,
                 singleBytes = rootBytes,
-                singleMime = singleMime,
+                singleDeclaredMime = rootDeclaredMime,
                 primarySource = storage,
                 fallbackSource = gateway,
+                lezSource = lezSource,
                 gatewayOff = site.gatewayOff,
                 cache = cache,
             )
         }
     }
 
-    private fun fetchAndVerifyFromSources(
+    private fun isEntryPinOk(cid: String, sha256: String?): Boolean =
+        if (sha256 != null) LnsUrl.isValidSha256(sha256) else LezChunk.hashFromCid(cid) != null
+
+    internal fun fetchAndVerifyFromSources(
         name: String,
         cid: String,
         sitePath: String,
-        expectedSha256: String,
+        expectedSha256: String?,
         expectedSize: Long?,
         maxBytes: Int,
         primary: ByteSource?,
         fallback: ByteSource?,
+        lezSource: ByteSource?,
         cache: VerifiedCache,
     ): VerifiedFetch {
+        val isLezChunk = LezChunk.hashFromCid(cid) != null
+        if (expectedSha256 != null && !LnsUrl.isValidSha256(expectedSha256)) {
+            return VerifiedFetch.Unverified("Missing or invalid pinned SHA-256 hash.")
+        }
+        if (expectedSha256 == null && !isLezChunk) {
+            return VerifiedFetch.Unverified("Missing or invalid pinned SHA-256 hash.")
+        }
+
+        // Route strictly by CID kind: lez-chunk CIDs go ONLY to LEZ (never Storage or gateway).
+        val sources = if (isLezChunk) {
+            listOfNotNull(lezSource)
+        } else {
+            listOfNotNull(primary, fallback)
+        }
+        if (sources.isEmpty()) {
+            return VerifiedFetch.Error(
+                if (isLezChunk) {
+                    "No LEZ RPC is configured to fetch this file."
+                } else {
+                    "No storage node or gateway is available to fetch this file."
+                }
+            )
+        }
+
         var lastError: String? = null
         var hashFailure: String? = null
         var sawNotFound = false
 
-        val sources = listOfNotNull(primary, fallback)
-        if (sources.isEmpty()) {
-            return VerifiedFetch.Error("No storage node or gateway is available to fetch this file.")
-        }
-
         for (src in sources) {
-            val bytes = try {
-                src.fetch(name, cid, maxBytes)
+            val blob = try {
+                src.fetchBlob(name, cid, maxBytes)
+            } catch (e: BlobUnverifiedException) {
+                hashFailure = e.message ?: "Unverified file refused from ${src.label}."
+                continue
             } catch (e: IOException) {
                 lastError = "${src.label}: ${e.message ?: "could not connect"}"
                 continue
             }
-            if (bytes == null) {
+            if (blob == null) {
                 sawNotFound = true
                 continue
             }
-            when (val check = verifyBytes(bytes, expectedSha256, expectedSize)) {
-                is HashCheck.Ok -> {
-                    cache.putVerified(expectedSha256, bytes)
-                    return VerifiedFetch.Ok(bytes, src.label)
+            val bytes = blob.bytes
+            if (expectedSha256 != null) {
+                when (val check = verifyBytes(bytes, expectedSha256, expectedSize)) {
+                    is HashCheck.Ok -> {
+                        cache.putVerified(check.sha256, bytes)
+                        return VerifiedFetch.Ok(bytes, check.sha256, src.label, blob.declaredMime)
+                    }
+                    is HashCheck.Mismatch -> {
+                        hashFailure = "Unverified file refused from ${src.label} — ${check.reason}"
+                    }
                 }
-                is HashCheck.Mismatch -> {
-                    hashFailure = "Unverified file refused from ${src.label} — ${check.reason}"
+            } else {
+                // Self-verifying lez-chunk CID with no parent SHA-256 pin
+                if (!src.isLezSource) {
+                    hashFailure = "Unverified file refused from ${src.label} — missing pinned SHA-256 hash."
+                    continue
                 }
+                if (expectedSize != null && bytes.size.toLong() != expectedSize) {
+                    hashFailure = "Unverified file refused from ${src.label} — " +
+                        "File size (${bytes.size} bytes) does not match the pinned size ($expectedSize bytes)."
+                    continue
+                }
+                val actualSha = LnsCrypto.sha256Hex(bytes)
+                cache.putVerified(actualSha, bytes)
+                return VerifiedFetch.Ok(bytes, actualSha, src.label, blob.declaredMime)
             }
         }
 
@@ -1151,17 +1277,42 @@ object LnsVerifier {
         return VerifiedFetch.Error("Could not fetch file.")
     }
 
-    private fun sniffSingleMime(bytes: ByteArray): String {
+    internal fun resolveSingleMime(bytes: ByteArray, declaredMime: String? = null): String {
+        val rawDeclared = declaredMime?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (rawDeclared.isNotEmpty()) {
+            val normalized = when (rawDeclared) {
+                "image/jpg" -> "image/jpeg"
+                "audio/mp3" -> "audio/mpeg"
+                else -> rawDeclared
+            }
+            if (normalized in LezChunk.ALLOWED_MIMES) {
+                if (normalized == "image/png" || normalized == "image/jpeg" ||
+                    normalized == "image/gif" || normalized == "image/webp"
+                ) {
+                    return LezChunk.sniffRasterImageMime(bytes) ?: normalized
+                }
+                return normalized
+            }
+            if (normalized != "application/octet-stream") {
+                return "application/octet-stream"
+            }
+            LezChunk.sniffRasterImageMime(bytes)?.let { return it }
+            return sniffTextOrHtmlMime(bytes, fallback = "application/octet-stream")
+        }
         LezChunk.sniffRasterImageMime(bytes)?.let { return it }
+        return sniffTextOrHtmlMime(bytes, fallback = "text/plain")
+    }
+
+    private fun sniffTextOrHtmlMime(bytes: ByteArray, fallback: String): String {
         val head = String(bytes, 0, minOf(bytes.size, 256), StandardCharsets.UTF_8)
             .removePrefix("\uFEFF")
             .trimStart()
-            .lowercase()
+            .lowercase(Locale.ROOT)
         return when {
             head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("<head") ||
                 head.startsWith("<body") || head.startsWith("<h1") || head.startsWith("<p") || head.startsWith("<div") -> "text/html"
             head.startsWith("<svg") || (head.startsWith("<?xml") && head.contains("<svg")) -> "image/svg+xml"
-            else -> "text/plain"
+            else -> fallback
         }
     }
 

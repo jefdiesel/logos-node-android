@@ -70,7 +70,7 @@ object LezChunk {
     val LEAF_DOMAIN: ByteArray = "lez-chunk/leaf/v1".toByteArray(StandardCharsets.US_ASCII)
     val NODE_DOMAIN: ByteArray = "lez-chunk/node/v1".toByteArray(StandardCharsets.US_ASCII)
 
-    private val ALLOWED_MIMES: Set<String> = setOf(
+    internal val ALLOWED_MIMES: Set<String> = setOf(
         "text/html",
         "text/plain",
         "text/markdown",
@@ -903,8 +903,13 @@ object LezChunk {
             ?: return FetchResult.Unverified("This transaction on LEZ is a piece, not a manifest.")
 
         if (manifest.totalSize > maxFileBytes || manifest.total > maxPieces) {
+            val limitText = if (maxFileBytes >= 1024L * 1024L) {
+                "${maxFileBytes / (1024L * 1024L)} MiB"
+            } else {
+                "$maxFileBytes bytes"
+            }
             return FetchResult.Unverified(
-                "This file is too large to open in the browser (limit ${maxFileBytes / (1024 * 1024)} MiB, $maxPieces pieces)."
+                "This file is too large to open in the browser (limit $limitText, $maxPieces pieces)."
             )
         }
 
@@ -950,6 +955,43 @@ object LezChunk {
                 fromCache = false,
             )
         )
+    }
+
+    /**
+     * Fetches and validates ONLY the manifest transaction for [manifestHashHex] and returns its
+     * `totalSize` (without downloading piece transactions), or null if the manifest is missing or
+     * invalid. Throws [IOException] on RPC/network error.
+     */
+    @Throws(IOException::class)
+    fun probeManifestSize(
+        manifestHashHex: String,
+        fetcher: TransactionFetcher,
+        expectedProgramId: String? = null,
+    ): Long? {
+        val manifestHash = hexDecode32(manifestHashHex) ?: return null
+        val normalizedManifestHex = hexEncode(manifestHash)
+        val expectedProgBytes = if (!expectedProgramId.isNullOrBlank()) {
+            decodeProgramId(expectedProgramId.trim()) ?: return null
+        } else {
+            null
+        }
+        val manifestTxBytes = fetcher.fetchTransaction(normalizedManifestHex) ?: return null
+        if (!txHashMatches(manifestTxBytes, manifestHash)) return null
+        val decodedManifestTx = try {
+            decodePublicTransaction(manifestTxBytes)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        if (expectedProgBytes != null && !MessageDigest.isEqual(decodedManifestTx.programAccountId, expectedProgBytes)) {
+            return null
+        }
+        val manifestIx = try {
+            decodeInstruction(decodedManifestTx.rootMessage)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val manifest = (manifestIx as? Instruction.ManifestIx)?.manifest ?: return null
+        return manifest.totalSize
     }
 
     private sealed class PiecesOutcome {

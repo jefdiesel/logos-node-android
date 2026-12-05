@@ -52,9 +52,16 @@ object LnsFetchPath {
         override val label: String
             get() = inner.label
 
+        override val isLezSource: Boolean
+            get() = inner.isLezSource
+
         @Throws(IOException::class)
         override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? =
             inner.fetch(name, cid, maxBytes)?.also { load.mark(path) }
+
+        @Throws(IOException::class)
+        override fun fetchBlob(name: String, cid: String, maxBytes: Int): LnsVerifier.FetchedBlob? =
+            inner.fetchBlob(name, cid, maxBytes)?.also { load.mark(path) }
 
         @Throws(IOException::class)
         override fun openStream(name: String, cid: String): LnsVerifier.BlobStream? =

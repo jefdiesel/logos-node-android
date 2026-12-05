@@ -736,12 +736,17 @@ class BrowserActivity : Activity() {
                     LnsFetchPath.wrap(LnsVerifier.GatewayByteSource(gatewayTemplate), LnsFetchPath.Path.GATEWAY, fetchLoad)
                 },
                 cache = verifiedCache,
-                lezChunkFetcherProvider = {
+                lezSourceProvider = { expectedProgram ->
                     if (config.rpcUrl.isBlank()) {
                         null
                     } else {
                         LnsFetchPath.wrap(
-                            LezChunk.HttpTransactionFetcher(config.rpcUrl, config.chainId, config.zoneId),
+                            LnsVerifier.LezChunkByteSource(
+                                fetcher = LezChunk.HttpTransactionFetcher(config.rpcUrl, config.chainId, config.zoneId),
+                                expectedProgramId = expectedProgram,
+                                cache = verifiedCache,
+                            ),
+                            LnsFetchPath.Path.LEZ,
                             fetchLoad,
                         )
                     }
@@ -1012,7 +1017,7 @@ class BrowserActivity : Activity() {
             val ref = LnsVerifier.FileRef(
                 sitePath = mediaPath,
                 cid = outcome.file.cid.orEmpty(),
-                sha256 = outcome.file.sha256.orEmpty(),
+                sha256 = outcome.file.sha256,
                 size = size,
             )
             val item = MediaItem(token, gen, standaloneKind, outcome.file.mime, ref, size, cap, outcome.session).apply {
@@ -1168,7 +1173,7 @@ class BrowserActivity : Activity() {
             sha256 = item.ref.sha256,
             pinnedSize = item.ref.size,
             capBytes = item.capBytes,
-            sources = item.session.mediaSources,
+            sources = item.session.sourcesFor(item.ref.cid),
             dir = mediaDir,
             stem = item.token,
             progress = { n, total ->
@@ -1183,7 +1188,7 @@ class BrowserActivity : Activity() {
         )
         val cap = LnsMedia.formatSize(item.capBytes)
         Log.i(TAG, "media ${item.ref.sitePath}: " + when (res) {
-            is LnsMedia.Download.Ok -> "verified ${res.size} bytes from ${res.sourceLabel}, sha256 ${item.ref.sha256}"
+            is LnsMedia.Download.Ok -> "verified ${res.size} bytes from ${res.sourceLabel}, sha256 ${item.ref.sha256 ?: "self-verified"}"
             is LnsMedia.Download.TooBig -> "refused: over the $cap cap"
             is LnsMedia.Download.GatewayTooBig -> "refused: the gateway won't serve it (too big)"
             is LnsMedia.Download.Unverified -> "refused: ${res.message}"
@@ -1374,9 +1379,6 @@ class BrowserActivity : Activity() {
             }
             LnsVerifier.VerificationStatus.ON_CHAIN -> {
                 lines.add("This page was stored directly in the LNS record returned by your LEZ RPC.")
-            }
-            LnsVerifier.VerificationStatus.LEZ_CHUNK -> {
-                lines.add("This file was fetched from LEZ transactions (ChunkTech) and verified against its manifest, Merkle root, and SHA-256 hash.")
             }
             LnsVerifier.VerificationStatus.UNVERIFIED -> {
                 lines.add(lastErrorMessage ?: "This site could not be verified and was not shown.")

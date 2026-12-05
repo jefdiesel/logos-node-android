@@ -44,7 +44,10 @@ object LnsUrl {
             val cid: String,
             override val path: String,
             override val canonical: String,
-        ) : ParsedUrl(), Address
+        ) : ParsedUrl(), Address {
+            val trailingSlash: Boolean
+                get() = path.endsWith("/")
+        }
 
         data class Invalid(val reason: String) : ParsedUrl()
     }
