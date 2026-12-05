@@ -121,7 +121,13 @@ class BrowserActivity : Activity() {
      * never through a `data:` URL (current WebViews send `loadDataWithBaseURL`'s `data:` navigation to
      * `shouldInterceptRequest`, where a refusal broke every page with ERR_HTTP_RESPONSE_CODE_FAILURE).
      */
-    private class PageDoc(val url: String, val html: ByteArray)
+    private class PageDoc(
+        val url: String,
+        val html: ByteArray,
+        val assetPath: String? = null,
+        val assetMime: String? = null,
+        val assetBytes: ByteArray? = null,
+    )
     @Volatile private var pageDoc: PageDoc? = null
 
     /** One playable video or audio file of the page shown, by its player token (LnsMedia). */
@@ -583,6 +589,23 @@ class BrowserActivity : Activity() {
             if (decision !is LnsLinkPolicy.SubresourceDecision.ServeSiteFile) {
                 return blockedResponse()
             }
+            val doc = pageDoc
+            if (doc != null && doc.assetPath == decision.sitePath && doc.assetMime != null && doc.assetBytes != null) {
+                val encoding = if (doc.assetMime == "image/svg+xml") "UTF-8" else null
+                val headers = mapOf(
+                    "Content-Security-Policy" to LnsHtmlSanitizer.STRICT_CSP,
+                    "X-Content-Type-Options" to "nosniff",
+                    "Cache-Control" to "no-store",
+                )
+                return WebResourceResponse(
+                    doc.assetMime,
+                    encoding,
+                    200,
+                    "OK",
+                    headers,
+                    ByteArrayInputStream(doc.assetBytes),
+                )
+            }
             val session = activeSession ?: return blockedResponse()
             val outcome = session.loadSubresource(decision.sitePath)
             if (outcome !is LnsVerifier.FileOutcome.Ready) {
@@ -673,6 +696,7 @@ class BrowserActivity : Activity() {
             is LnsUrl.ParsedUrl.Cid -> {
                 addressBar.setText(parsed.canonical)
                 activeCanonicalUrl = parsed.canonical
+                if (pushHistory && LezChunk.hashFromCid(parsed.cid) != null) history.push(parsed.canonical)
                 parsed.canonical
             }
             is LnsUrl.ParsedUrl.Invalid -> {
@@ -712,6 +736,17 @@ class BrowserActivity : Activity() {
                     LnsFetchPath.wrap(LnsVerifier.GatewayByteSource(gatewayTemplate), LnsFetchPath.Path.GATEWAY, fetchLoad)
                 },
                 cache = verifiedCache,
+                lezChunkFetcherProvider = {
+                    if (config.rpcUrl.isBlank()) {
+                        null
+                    } else {
+                        LnsFetchPath.wrap(
+                            LezChunk.HttpTransactionFetcher(config.rpcUrl, config.chainId, config.zoneId),
+                            fetchLoad,
+                        )
+                    }
+                },
+                defaultChunkProgram = config.lezChunkProgram,
             )
             val outcome = loader.open(rawInput)
             val media = try {
@@ -734,7 +769,7 @@ class BrowserActivity : Activity() {
         when (outcome) {
             is LnsVerifier.SiteLoadOutcome.Loaded -> {
                 activeSession = outcome.session
-                activeSiteName = outcome.url.name
+                activeSiteName = (outcome.url as? LnsUrl.ParsedUrl.Lns)?.name.orEmpty()
                 activeSitePath = outcome.file.canonicalPath
                 activeCanonicalUrl = outcome.url.canonical
                 activeFile = outcome.file
@@ -747,7 +782,7 @@ class BrowserActivity : Activity() {
                 val prepared = LnsHtmlSanitizer.prepareForWebView(outcome.file, darkMode, media.plans)
                 val pageUrl = LnsLinkPolicy.pageUrlForSitePath(outcome.file.canonicalPath)
                 applyBadge(outcome.file.status)
-                showWebPage(pageUrl, prepared.html)
+                showWebPage(pageUrl, prepared.html, outcome.file)
                 announce("Loaded ${prepared.title ?: outcome.url.canonical}, ${LnsLinkPolicy.badgeFor(outcome.file.status).label}")
             }
             is LnsVerifier.SiteLoadOutcome.NoSite -> {
@@ -763,7 +798,7 @@ class BrowserActivity : Activity() {
             }
             is LnsVerifier.SiteLoadOutcome.NotFound -> {
                 activeSession = outcome.session
-                activeSiteName = outcome.url.name
+                activeSiteName = (outcome.url as? LnsUrl.ParsedUrl.Lns)?.name.orEmpty()
                 activeSitePath = outcome.url.path
                 activeFile = null
                 lastErrorMessage = outcome.message
@@ -884,12 +919,19 @@ class BrowserActivity : Activity() {
         statusRetry.visibility = if (showRetry) View.VISIBLE else View.GONE
     }
 
-    private fun showWebPage(pageUrl: String, sanitizedHtml: String) {
+    private fun showWebPage(pageUrl: String, sanitizedHtml: String, file: LnsVerifier.VerifiedFile? = null) {
         homeView.visibility = View.GONE
         statusView.visibility = View.GONE
         webView.visibility = View.VISIBLE
         webView.settings.textZoom = computeTextZoom()
-        pageDoc = PageDoc(pageUrl, sanitizedHtml.toByteArray(StandardCharsets.UTF_8))
+        val hasImageAsset = file != null && LnsHtmlSanitizer.isDisplayImageMime(file.mime)
+        pageDoc = PageDoc(
+            url = pageUrl,
+            html = sanitizedHtml.toByteArray(StandardCharsets.UTF_8),
+            assetPath = if (hasImageAsset) LnsHtmlSanitizer.SINGLE_ASSET_PATH else null,
+            assetMime = if (hasImageAsset) file!!.mime else null,
+            assetBytes = if (hasImageAsset) file!!.bytes else null,
+        )
         webView.loadUrl(pageUrl)
     }
 
@@ -949,7 +991,37 @@ class BrowserActivity : Activity() {
 
     /** For each video and audio file of a loaded HTML page: where it is, its size if known, and a player or a line. */
     private fun prepareMedia(outcome: LnsVerifier.SiteLoadOutcome, gen: Long, capMb: Int): PreparedMedia {
-        if (outcome !is LnsVerifier.SiteLoadOutcome.Loaded || outcome.file.mime != "text/html") {
+        if (outcome !is LnsVerifier.SiteLoadOutcome.Loaded) {
+            return PreparedMedia(emptyMap(), emptyMap())
+        }
+        val standaloneKind = LnsMedia.kindForMime(outcome.file.mime)
+        if (standaloneKind != null) {
+            val mediaPath = LnsMedia.syntheticPathForMime(outcome.file.mime, outcome.file.titleHint)
+                ?: return PreparedMedia(emptyMap(), emptyMap())
+            val cap = LnsMedia.capBytes(capMb)
+            val size = outcome.file.bytes.size.toLong()
+            val token = LnsMedia.newToken()
+            val plan = LnsMedia.planFor(outcome.file.mime, size, cap, gatewayTooBig = false, token = token)
+            if (plan !is LnsMedia.Plan.Playable) {
+                return PreparedMedia(mapOf(mediaPath to plan), emptyMap())
+            }
+            if (navGen.get() != gen || destroyed) return PreparedMedia(emptyMap(), emptyMap())
+            mediaDir.mkdirs()
+            val verifiedFile = File(mediaDir, "$token.media")
+            verifiedFile.writeBytes(outcome.file.bytes)
+            val ref = LnsVerifier.FileRef(
+                sitePath = mediaPath,
+                cid = outcome.file.cid.orEmpty(),
+                sha256 = outcome.file.sha256.orEmpty(),
+                size = size,
+            )
+            val item = MediaItem(token, gen, standaloneKind, outcome.file.mime, ref, size, cap, outcome.session).apply {
+                file = verifiedFile
+                approved = true
+            }
+            return PreparedMedia(mapOf(mediaPath to plan), mapOf(token to item))
+        }
+        if (outcome.file.mime != "text/html") {
             return PreparedMedia(emptyMap(), emptyMap())
         }
         val pagePath = outcome.file.canonicalPath
@@ -1302,6 +1374,9 @@ class BrowserActivity : Activity() {
             }
             LnsVerifier.VerificationStatus.ON_CHAIN -> {
                 lines.add("This page was stored directly in the LNS record returned by your LEZ RPC.")
+            }
+            LnsVerifier.VerificationStatus.LEZ_CHUNK -> {
+                lines.add("This file was fetched from LEZ transactions (ChunkTech) and verified against its manifest, Merkle root, and SHA-256 hash.")
             }
             LnsVerifier.VerificationStatus.UNVERIFIED -> {
                 lines.add(lastErrorMessage ?: "This site could not be verified and was not shown.")

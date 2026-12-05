@@ -32,6 +32,7 @@ object LnsVerifier {
         LOADING,    // Resolving / checking files
         VERIFIED,   // Verified against on-chain SHA-256 from your LEZ RPC
         ON_CHAIN,   // Verified page stored directly in the LNS record from your LEZ RPC
+        LEZ_CHUNK,  // Verified file fetched from LEZ transactions (ChunkTech / lez-chunk)
         UNVERIFIED, // Refused / tampered / missing hash / fetch error
     }
 
@@ -40,6 +41,7 @@ object LnsVerifier {
         MANIFEST,
         SINGLE,
         ON_CHAIN,
+        LEZ_CHUNK,
     }
 
     sealed class HashCheck {
@@ -361,6 +363,8 @@ object LnsVerifier {
         private val rootLinks: LnsLinks.LinksList? = null,
         private val manifest: LnsLinks.SiteManifest? = null,
         private val singleBytes: ByteArray? = null,
+        private val singleMime: String? = null,
+        private val singleTitleHint: String? = null,
         private val onChainPage: LnsNameResolver.OnChainPage? = null,
         private val primarySource: ByteSource? = null,
         private val fallbackSource: ByteSource? = null,
@@ -380,8 +384,14 @@ object LnsVerifier {
             RootKind.SINGLE -> loadSingleOrOnChain(
                 path = path,
                 bytes = singleBytes ?: ByteArray(0),
-                mime = sniffSingleMime(singleBytes ?: ByteArray(0)),
+                mime = singleMime ?: sniffSingleMime(singleBytes ?: ByteArray(0)),
                 status = VerificationStatus.VERIFIED,
+            )
+            RootKind.LEZ_CHUNK -> loadSingleOrOnChain(
+                path = path,
+                bytes = singleBytes ?: ByteArray(0),
+                mime = singleMime ?: sniffSingleMime(singleBytes ?: ByteArray(0)),
+                status = VerificationStatus.LEZ_CHUNK,
             )
             RootKind.MANIFEST -> loadFromManifest(path, trailingSlash)
             RootKind.LINKS -> loadFromLinks(path, trailingSlash)
@@ -492,6 +502,7 @@ object LnsVerifier {
                     sha256 = rootSha256,
                     status = status,
                     sourceLabel = sourceLabel,
+                    titleHint = singleTitleHint,
                 )
             )
         }
@@ -693,7 +704,7 @@ object LnsVerifier {
 
     sealed class SiteLoadOutcome {
         data class Loaded(
-            val url: LnsUrl.ParsedUrl.Lns,
+            val url: LnsUrl.ParsedUrl.Address,
             val session: VerifiedSiteSession,
             val file: VerifiedFile,
         ) : SiteLoadOutcome()
@@ -702,7 +713,7 @@ object LnsVerifier {
         data class NoSite(val name: String, val message: String) : SiteLoadOutcome()
 
         data class NotFound(
-            val url: LnsUrl.ParsedUrl.Lns,
+            val url: LnsUrl.ParsedUrl.Address,
             val session: VerifiedSiteSession,
             val message: String,
         ) : SiteLoadOutcome()
@@ -718,13 +729,27 @@ object LnsVerifier {
         private val storageSourceProvider: () -> ByteSource? = { null },
         private val gatewaySourceProvider: () -> ByteSource? = { GatewayByteSource() },
         private val cache: VerifiedCache = VerifiedCache(),
+        private val lezChunkFetcherProvider: () -> LezChunk.TransactionFetcher? = { null },
+        private val defaultChunkProgram: String? = null,
     ) {
         fun open(rawInput: String): SiteLoadOutcome {
             val parsed = LnsUrl.parseUrl(rawInput)
             when (parsed) {
                 is LnsUrl.ParsedUrl.Invalid -> return SiteLoadOutcome.LoadError(parsed.reason)
                 is LnsUrl.ParsedUrl.Cid -> {
-                    // MUST refuse bare cid:// without fetching anything
+                    val chunkHash = LezChunk.hashFromCid(parsed.cid)
+                    if (chunkHash != null) {
+                        return openLezChunk(
+                            parsed = parsed,
+                            siteName = "",
+                            handleHex = chunkHash,
+                            cid = parsed.cid,
+                            expectedProgram = defaultChunkProgram,
+                            rpcHost = resolver.rpcHost,
+                            trailingSlash = parsed.path == "/" || parsed.path.endsWith("/"),
+                        )
+                    }
+                    // MUST refuse bare non-lez-chunk cid:// without fetching anything
                     return SiteLoadOutcome.Unverified(
                         "Unverified file skipped — direct cid:// addresses have no pinned SHA-256 hash."
                     )
@@ -746,6 +771,25 @@ object LnsVerifier {
             }
 
             val site = LnsLinks.extractSiteInfo(parsed.name, found.texts)
+
+            // ChunkTech (lez-chunk) site: verified directly from LEZ transactions; never uses Storage or gateway
+            if (site.chunkError != null) {
+                return SiteLoadOutcome.Unverified(site.chunkError, found.rpcHost)
+            }
+            if (site.hasChunk) {
+                val handle = site.chunkHandle!!
+                val cid = site.chunkCid ?: LezChunk.cidFromHashHex(handle)
+                return openLezChunk(
+                    parsed = parsed,
+                    siteName = parsed.name,
+                    handleHex = handle,
+                    cid = cid,
+                    expectedProgram = site.chunkProgram ?: defaultChunkProgram,
+                    rpcHost = found.rpcHost,
+                    trailingSlash = parsed.trailingSlash,
+                )
+            }
+
             val storage = storageSourceProvider()
             val gateway = if (site.gatewayOff) null else gatewaySourceProvider()
 
@@ -872,10 +916,64 @@ object LnsVerifier {
             return loadFromSession(parsed, session)
         }
 
+        private fun openLezChunk(
+            parsed: LnsUrl.ParsedUrl.Address,
+            siteName: String,
+            handleHex: String,
+            cid: String,
+            expectedProgram: String?,
+            rpcHost: String,
+            trailingSlash: Boolean,
+        ): SiteLoadOutcome {
+            val fetcher = lezChunkFetcherProvider()
+                ?: return SiteLoadOutcome.LoadError("No LEZ RPC is configured to fetch this file.", rpcHost)
+            return when (
+                val res = LezChunk.fetchAndVerify(
+                    manifestHashHex = handleHex,
+                    fetcher = fetcher,
+                    expectedProgramId = expectedProgram,
+                    cache = cache,
+                )
+            ) {
+                is LezChunk.FetchResult.NotFound -> SiteLoadOutcome.LoadError(res.message, rpcHost)
+                is LezChunk.FetchResult.Unverified -> SiteLoadOutcome.Unverified(res.message, rpcHost)
+                is LezChunk.FetchResult.Error -> SiteLoadOutcome.LoadError(res.message, rpcHost)
+                is LezChunk.FetchResult.Ok -> {
+                    val chunk = res.file
+                    val mime = LezChunk.resolveSafeMime(chunk.manifest.mime, chunk.manifest.filename, chunk.bytes)
+                    val imgErr = LnsLinks.validateRasterImageIfApplicable(mime, chunk.bytes)
+                    if (imgErr != null) {
+                        return SiteLoadOutcome.Unverified("Unverified image skipped — $imgErr", rpcHost)
+                    }
+                    val titleHint = LnsUrl.cleanDisplayText(chunk.manifest.filename, 120).ifEmpty { null }
+                    val sourceLabel = if (chunk.fromCache) "LEZ (ChunkTech, cached)" else "LEZ (ChunkTech)"
+                    val session = VerifiedSiteSession(
+                        name = siteName,
+                        rootKind = RootKind.LEZ_CHUNK,
+                        rootCid = cid,
+                        rootSha256 = LezChunk.hexEncode(chunk.manifest.fileSha256),
+                        rpcHost = rpcHost,
+                        sourceLabel = sourceLabel,
+                        singleBytes = chunk.bytes,
+                        singleMime = mime,
+                        singleTitleHint = titleHint,
+                        cache = cache,
+                    )
+                    loadFromSession(parsed, session, trailingSlash)
+                }
+            }
+        }
+
         private fun loadFromSession(
             parsed: LnsUrl.ParsedUrl.Lns,
             session: VerifiedSiteSession,
-        ): SiteLoadOutcome = when (val res = session.loadPath(parsed.path, parsed.trailingSlash)) {
+        ): SiteLoadOutcome = loadFromSession(parsed, session, parsed.trailingSlash)
+
+        private fun loadFromSession(
+            parsed: LnsUrl.ParsedUrl.Address,
+            session: VerifiedSiteSession,
+            trailingSlash: Boolean,
+        ): SiteLoadOutcome = when (val res = session.loadPath(parsed.path, trailingSlash)) {
             is FileOutcome.Ready -> SiteLoadOutcome.Loaded(parsed, session, res.file)
             is FileOutcome.NotFound -> SiteLoadOutcome.NotFound(
                 parsed,
@@ -977,6 +1075,11 @@ object LnsVerifier {
                 }
             }
 
+            val singleMime = sniffSingleMime(rootBytes)
+            val imgErr = LnsLinks.validateRasterImageIfApplicable(singleMime, rootBytes)
+            if (imgErr != null) {
+                throw IllegalArgumentException(imgErr)
+            }
             return VerifiedSiteSession(
                 name = name,
                 rootKind = RootKind.SINGLE,
@@ -985,6 +1088,7 @@ object LnsVerifier {
                 rpcHost = rpcHost,
                 sourceLabel = sourceLabel,
                 singleBytes = rootBytes,
+                singleMime = singleMime,
                 primarySource = storage,
                 fallbackSource = gateway,
                 gatewayOff = site.gatewayOff,
@@ -1048,6 +1152,7 @@ object LnsVerifier {
     }
 
     private fun sniffSingleMime(bytes: ByteArray): String {
+        LezChunk.sniffRasterImageMime(bytes)?.let { return it }
         val head = String(bytes, 0, minOf(bytes.size, 256), StandardCharsets.UTF_8)
             .removePrefix("\uFEFF")
             .trimStart()
@@ -1155,23 +1260,93 @@ object LnsHtmlSanitizer {
         val title: String?,
     )
 
+    const val SINGLE_ASSET_PATH = "/.lns-file"
+
+    private val DISPLAY_IMAGE_MIMES = setOf(
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/svg+xml",
+        "image/x-icon",
+    )
+
+    private val PLAIN_TEXT_MIMES = setOf(
+        "text/plain",
+        "text/markdown",
+        "text/css",
+        "application/json",
+        "application/xml",
+        "text/xml",
+    )
+
+    fun isDisplayImageMime(mime: String): Boolean = mime in DISPLAY_IMAGE_MIMES
+
     fun prepareForWebView(
         file: LnsVerifier.VerifiedFile,
         darkTheme: Boolean,
         mediaPlans: Map<String, LnsMedia.Plan> = emptyMap(),
     ): PreparedHtml {
-        val rawText = String(file.bytes, StandardCharsets.UTF_8)
         if (file.mime == "text/html") {
+            val rawText = String(file.bytes, StandardCharsets.UTF_8)
             return sanitizeHtml(rawText, file.titleHint, file.canonicalPath, mediaPlans)
         }
         val bg = if (darkTheme) "#11110F" else "#F4F2EC"
         val fg = if (darkTheme) "#EDEAE2" else "#1B1A17"
-        val escaped = escapeHtml(rawText)
+        val dim = if (darkTheme) "#A29D91" else "#6D6960"
+        val card = if (darkTheme) "#201F1B" else "#FFFEFB"
+        val line = if (darkTheme) "#3A3832" else "#D6D1C4"
+
+        if (isDisplayImageMime(file.mime)) {
+            val alt = escapeHtml(file.titleHint ?: "Image")
+            val body = """<!doctype html><html><head><meta charset="utf-8">""" +
+                """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">""" +
+                """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
+                """<style>html,body{margin:0;padding:0;min-height:100%;background:$bg;color:$fg;display:flex;align-items:center;justify-content:center;}img{max-width:100%;max-height:100vh;height:auto;display:block;object-fit:contain;}</style>""" +
+                """</head><body><img src="$SINGLE_ASSET_PATH" alt="$alt"></body></html>"""
+            return PreparedHtml(body, file.titleHint)
+        }
+
+        val mediaKind = LnsMedia.kindForMime(file.mime)
+        val mediaPath = if (mediaKind != null) LnsMedia.syntheticPathForMime(file.mime, file.titleHint) else null
+        if (mediaKind != null && mediaPath != null) {
+            val rawMediaTag = "<${mediaKind.tag} src=\"${escapeHtml(mediaPath)}\"></${mediaKind.tag}>"
+            val rewritten = LnsMedia.rewrite(rawMediaTag, "/", mediaPlans)
+            val titleHtml = file.titleHint?.let {
+                """<h1 style="margin:0 0 12px;font-size:18px;word-break:break-word;">${escapeHtml(it)}</h1>"""
+            }.orEmpty()
+            val body = """<!doctype html><html><head><meta charset="utf-8">""" +
+                """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">""" +
+                """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
+                """<style>body{margin:16px;background:$bg;color:$fg;font-family:sans-serif;font-size:15px;line-height:1.5;}</style>""" +
+                """</head><body>$titleHtml$rewritten</body></html>"""
+            return PreparedHtml(body, file.titleHint)
+        }
+
+        if (file.mime in PLAIN_TEXT_MIMES) {
+            val rawText = String(file.bytes, StandardCharsets.UTF_8)
+            val escaped = escapeHtml(rawText)
+            val body = """<!doctype html><html><head><meta charset="utf-8">""" +
+                """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">""" +
+                """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
+                """<style>body{margin:16px;background:$bg;color:$fg;font-family:monospace;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;}</style>""" +
+                """</head><body>$escaped</body></html>"""
+            return PreparedHtml(body, file.titleHint)
+        }
+
+        val nameLabel = escapeHtml(file.titleHint ?: "Verified file")
+        val mimeLabel = escapeHtml(file.mime)
+        val sizeLabel = escapeHtml(LnsMedia.formatSize(file.bytes.size.toLong()))
+        val shaRow = file.sha256?.let {
+            """<p style="margin:8px 0 0;color:$dim;font-family:monospace;font-size:13px;word-break:break-all;">SHA-256: ${escapeHtml(it)}</p>"""
+        }.orEmpty()
         val body = """<!doctype html><html><head><meta charset="utf-8">""" +
             """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">""" +
             """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
-            """<style>body{margin:16px;background:$bg;color:$fg;font-family:monospace;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;}</style>""" +
-            """</head><body>$escaped</body></html>"""
+            """<style>body{margin:20px;background:$bg;color:$fg;font-family:sans-serif;font-size:15px;line-height:1.5;}.card{padding:18px;background:$card;border:1px solid $line;border-radius:12px;}</style>""" +
+            """</head><body><div class="card"><h1 style="margin:0 0 8px;font-size:18px;word-break:break-word;">$nameLabel</h1>""" +
+            """<p style="margin:0;color:$dim;">$mimeLabel · $sizeLabel</p>$shaRow""" +
+            """<p style="margin:12px 0 0;color:$dim;">This file was verified, but this browser cannot display this file type inline.</p></div></body></html>"""
         return PreparedHtml(body, file.titleHint)
     }
 

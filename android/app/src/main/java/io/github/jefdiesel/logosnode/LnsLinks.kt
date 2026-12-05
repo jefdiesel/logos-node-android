@@ -31,7 +31,14 @@ object LnsLinks {
         val gatewayOff: Boolean,
         val display: String?,
         val bio: String?,
-    )
+        val chunkHandle: String? = null,
+        val chunkCid: String? = null,
+        val chunkProgram: String? = null,
+        val chunkError: String? = null,
+    ) {
+        val hasChunk: Boolean
+            get() = chunkHandle != null && chunkError == null
+    }
 
     data class LinksEntry(
         val name: String,
@@ -68,7 +75,13 @@ object LnsLinks {
     fun extractSiteInfo(requestedName: String, texts: Map<String, String>): SiteInfo {
         val rawCid = texts["cid"]?.trim().orEmpty()
         val strippedCid = stripCidPrefix(rawCid)
-        val validCid = strippedCid.takeIf { it.isNotEmpty() && LnsUrl.isValidCid(it) }
+        // A lez-chunk CID in the cid record means the file lives in LEZ transactions, not Logos Storage.
+        val lezChunkFromCid = LezChunk.hashFromCid(strippedCid)
+        val validCid = if (lezChunkFromCid == null) {
+            strippedCid.takeIf { it.isNotEmpty() && LnsUrl.isValidCid(it) }
+        } else {
+            null
+        }
 
         val rawSha = texts["cid.sha256"]?.trim().orEmpty()
         val validSha = rawSha.takeIf { LnsUrl.isValidSha256(it) }?.lowercase()
@@ -78,6 +91,32 @@ object LnsLinks {
         val display = texts["display"]?.let { LnsUrl.cleanDisplayText(it, 120) }?.ifEmpty { null }
         val bio = texts["bio"]?.let { LnsUrl.cleanDisplayText(it, 300) }?.ifEmpty { null }
 
+        val rawChunk = texts["chunk"]?.trim().orEmpty()
+        val rawChunkProgram = texts["chunk.program"]?.trim().orEmpty()
+        var chunkHandle: String? = null
+        var chunkCid: String? = null
+        var chunkProgram: String? = null
+        var chunkError: String? = null
+
+        if (lezChunkFromCid != null) {
+            chunkHandle = lezChunkFromCid
+            chunkCid = strippedCid
+        } else if (rawChunk.isNotEmpty()) {
+            if (LnsUrl.isValidSha256(rawChunk)) {
+                chunkHandle = rawChunk.lowercase()
+                chunkCid = LezChunk.cidFromHashHex(chunkHandle)
+            } else {
+                chunkError = "The LNS chunk record is not a valid 64-character hex handle."
+            }
+        }
+        if (rawChunkProgram.isNotEmpty()) {
+            if (LezChunk.isValidProgramId(rawChunkProgram)) {
+                chunkProgram = rawChunkProgram
+            } else if (chunkError == null) {
+                chunkError = "The LNS chunk.program record is not a valid base58 LEZ program id."
+            }
+        }
+
         return SiteInfo(
             name = requestedName,
             cid = validCid,
@@ -86,6 +125,10 @@ object LnsLinks {
             gatewayOff = gatewayOff,
             display = display,
             bio = bio,
+            chunkHandle = chunkHandle,
+            chunkCid = chunkCid,
+            chunkProgram = chunkProgram,
+            chunkError = chunkError,
         )
     }
 

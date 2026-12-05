@@ -25,21 +25,26 @@ object LnsUrl {
     )
 
     sealed class ParsedUrl {
+        interface Address {
+            val path: String
+            val canonical: String
+        }
+
         data class Lns(
             val name: String,
-            val path: String,
+            override val path: String,
             val segments: List<String>,
             val trailingSlash: Boolean,
             val fragment: String,
-            val canonical: String,
-        ) : ParsedUrl()
+            override val canonical: String,
+        ) : ParsedUrl(), Address
 
-        /** Bare cid:// URL — parsed explicitly so the loader refuses it with a clear message. */
+        /** Bare cid:// URL — lez-chunk CIDs load verified from LEZ; all other CIDs are refused. */
         data class Cid(
             val cid: String,
-            val path: String,
-            val canonical: String,
-        ) : ParsedUrl()
+            override val path: String,
+            override val canonical: String,
+        ) : ParsedUrl(), Address
 
         data class Invalid(val reason: String) : ParsedUrl()
     }
@@ -170,6 +175,16 @@ object LnsUrl {
             }
             val canonical = if (norm.path == "/") "cid://$cid" else "cid://$cid${norm.path}"
             return ParsedUrl.Cid(cid, norm.path, canonical)
+        }
+
+        // A bare lez-chunk CID (as ChunkTech shows it, `z…`) opens that file on LEZ: the CID names the
+        // manifest transaction, which pins the Merkle root and the file's SHA-256, so it checks itself.
+        run {
+            val splitIdx = trimmed.indexOfFirst { it == '/' || it == '?' || it == '#' }
+            val head = if (splitIdx < 0) trimmed else trimmed.substring(0, splitIdx)
+            if (LezChunk.hashFromCid(head) != null) {
+                return parseUrl("cid://$trimmed")
+            }
         }
 
         // Refuse explicit non-LNS schemes in the address bar

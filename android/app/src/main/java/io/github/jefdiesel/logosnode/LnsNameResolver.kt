@@ -38,6 +38,8 @@ class LnsNameResolver(
         val chainId: String? = null,
         /** A pinned zone id (LEZ versions with zones): reads stop unless the RPC's `getZoneId` matches. */
         val zoneId: String? = null,
+        /** Optional pinned ChunkTech (`lez-chunk`) program id for this network. */
+        val lezChunkProgram: String? = null,
     ) {
         val rpcHost: String
             get() = try {
@@ -195,6 +197,7 @@ class LnsNameResolver(
             var registry = ""
             var chainId: String? = null
             var zoneId: String? = null
+            var lezChunkProgram: String? = null
 
             // a JSON null is "not set" (org.json's optString would give the text "null" on Android)
             fun JSONObject.text(key: String): String? =
@@ -205,11 +208,12 @@ class LnsNameResolver(
                 try {
                     val obj = JSONObject(text)
                     // another RPC than the one so far: that chain's pins say nothing about it (as lez04.config)
-                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null } }
+                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null; lezChunkProgram = null } }
                     obj.text("rpc_url")?.let { rpcUrl = it }
                     obj.text("lns_registry")?.let { registry = it }
                     obj.text("chain_id")?.let { chainId = it }
                     obj.text("zone_id")?.let { zoneId = it }
+                    obj.text("lez_chunk")?.takeIf { LezChunk.isValidProgramId(it) }?.let { lezChunkProgram = it }
                 } catch (_: Exception) {
                 }
             }
@@ -219,7 +223,13 @@ class LnsNameResolver(
 
             applyJson(read(webAppDir?.let { File(it, "lez04.json") }) ?: shippedJson)
             applyJson(read(walletDataDir?.let { File(it, "wallet-net04-config.json") }))
-            return Lez04Config(rpcUrl = rpcUrl, lnsRegistry = registry, chainId = chainId, zoneId = zoneId)
+            return Lez04Config(
+                rpcUrl = rpcUrl,
+                lnsRegistry = registry,
+                chainId = chainId,
+                zoneId = zoneId,
+                lezChunkProgram = lezChunkProgram,
+            )
         }
 
         /**

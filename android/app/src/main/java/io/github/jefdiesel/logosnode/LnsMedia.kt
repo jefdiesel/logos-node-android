@@ -60,6 +60,18 @@ object LnsMedia {
         "flac" to "audio/flac",
     )
 
+    private val MIME_TO_EXT = mapOf(
+        "video/mp4" to "mp4",
+        "video/webm" to "webm",
+        "video/ogg" to "ogv",
+        "audio/mpeg" to "mp3",
+        "audio/mp4" to "m4a",
+        "audio/aac" to "aac",
+        "audio/ogg" to "ogg",
+        "audio/wav" to "wav",
+        "audio/flac" to "flac",
+    )
+
     private fun ext(path: String): String =
         path.substringBefore('#').substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
 
@@ -67,6 +79,27 @@ object LnsMedia {
     fun mimeForMediaPath(path: String): String? = MEDIA_MIME[ext(path)]
 
     fun isMediaPath(path: String): Boolean = mimeForMediaPath(path) != null
+
+    /** True for a video or audio MIME type this browser plays via [LnsMedia]. */
+    fun isMediaMime(mime: String): Boolean = MIME_TO_EXT.containsKey(mime.substringBefore(';').trim().lowercase(Locale.ROOT))
+
+    /** [Kind.VIDEO] or [Kind.AUDIO] for a supported media MIME type, or null otherwise. */
+    fun kindForMime(mime: String): Kind? {
+        val norm = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (!MIME_TO_EXT.containsKey(norm)) return null
+        return if (norm.startsWith("audio/")) Kind.AUDIO else Kind.VIDEO
+    }
+
+    /** A safe synthetic site path (e.g. `/clip.mp4`) for a standalone verified media file so it reuses [rewrite]. */
+    fun syntheticPathForMime(mime: String, filenameHint: String? = null): String? {
+        val norm = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
+        val defaultExt = MIME_TO_EXT[norm] ?: return null
+        val cleaned = filenameHint?.substringAfterLast('/')?.substringAfterLast('\\')
+            ?.map { if ((it.isLetterOrDigit() && it.code < 128) || it == '.' || it == '-' || it == '_') it else '_' }
+            ?.joinToString("")?.trim('.')?.take(80).orEmpty()
+        val candidate = if (cleaned.isNotEmpty() && isMediaPath("/$cleaned")) cleaned else "media.$defaultExt"
+        return "/$candidate"
+    }
 
     private val POSTER_EXTS = setOf("png", "jpg", "jpeg", "gif", "webp")
 

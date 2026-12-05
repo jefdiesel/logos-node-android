@@ -193,6 +193,9 @@ object LnsLinkPolicy {
                 if (fragment.isNotEmpty() && norm.path == curNorm) {
                     return NavDecision.SamePageAnchor(fragment)
                 }
+                if (currentSiteName.isEmpty()) {
+                    return NavDecision.Block("This file has no other pages.")
+                }
                 val canonical = if (norm.path == "/") {
                     "lns://$currentSiteName$fragment"
                 } else {
@@ -286,6 +289,12 @@ object LnsLinkPolicy {
             visible = true,
             label = "On chain",
             contentDescription = "Verified on chain. Page stored directly in the LNS record from your LEZ RPC. Tap for details.",
+            kind = BadgeKind.ON_CHAIN,
+        )
+        LnsVerifier.VerificationStatus.LEZ_CHUNK -> BadgeUi(
+            visible = true,
+            label = "On LEZ",
+            contentDescription = "Verified on LEZ (ChunkTech). Every piece matched its manifest and SHA-256 hash. Tap for details.",
             kind = BadgeKind.ON_CHAIN,
         )
         LnsVerifier.VerificationStatus.UNVERIFIED -> BadgeUi(

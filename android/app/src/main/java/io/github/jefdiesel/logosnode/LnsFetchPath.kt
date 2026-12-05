@@ -24,6 +24,7 @@ object LnsFetchPath {
     enum class Path(val line: String) {
         OWN_NODE("Fetched directly: connected peers can see which site you opened"),
         GATEWAY("Fetched through the LNS gateway: it can see which site you opened"),
+        LEZ("Fetched from LEZ: your LEZ RPC can see which transactions you asked for"),
     }
 
     /** One navigation's record. Safe to mark from any thread (the loader, WebView requests, media taps). */
@@ -65,4 +66,17 @@ object LnsFetchPath {
 
     fun wrap(source: LnsVerifier.ByteSource?, path: Path, load: Load): LnsVerifier.ByteSource? =
         source?.let { Recording(it, path, load) }
+
+    /** [inner] unchanged, marking [Path.LEZ] in [load] whenever a LEZ transaction returns bytes. */
+    class RecordingTransactionFetcher(
+        private val inner: LezChunk.TransactionFetcher,
+        private val load: Load,
+    ) : LezChunk.TransactionFetcher {
+        @Throws(IOException::class)
+        override fun fetchTransaction(txHashHex: String): ByteArray? =
+            inner.fetchTransaction(txHashHex)?.also { load.mark(Path.LEZ) }
+    }
+
+    fun wrap(fetcher: LezChunk.TransactionFetcher?, load: Load): LezChunk.TransactionFetcher? =
+        fetcher?.let { RecordingTransactionFetcher(it, load) }
 }
