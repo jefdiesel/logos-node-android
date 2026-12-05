@@ -5,7 +5,7 @@
   "bridge04.py": "d6e149b92314a95c8b6019e90a73ccd6d11f8c31821ec6fb3572a5561d3f1335",
   "index.html": "4f28623c609440a45dc0006f19e8f97de1f3ef5ce56eb16332b43787d829fcea",
   "lez-versions.json": "11af3371a7ee4c6d123238be4a01c4a824feaf2b41f7574acc90f6d9b0f5ad8f",
-  "lez04.json": "b9b6af4dd4d8d39672d5bb9dca84e8b7399f2b9c55b5ec1475ba79d5ec739204",
+  "lez04.json": "87135e55c0f5c3aafe03695ff05453f149c49ebcafdf1dba4ce0586dfcf11eed",
   "lez04.py": "f162dd701716a69cf47e7db18d64d3a805f11e9cbea118613ead611da56e7a9a",
   "messages/VENDORED.txt": "6c7f82dba71b4e04a23b76a8e9d95ab28516091d5c57b6523b70758f83acf861",
   "messages/chat-core.js": "c0cee6e8ec7909e9d996f3f327db4c9672bc250f19275ffc7176fd4713b9b134",
@@ -64,8 +64,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "adfcd28f8637fa860ed28176b2e38d9c4329eefa8b076ebd3e4df9d3b40a0148",
+  "server.py": "21986429ecf94c4e52d7f25aaff23dceded72a727e233a1a93b40602102a41dc",
   "signer04.py": "a1a55923096249627e15751cc6e435b93009b0b092f6e3037b3a580e8145e0ec"
  },
- "version": "0.9.49"
+ "version": "0.9.50"
 }

@@ -1,5 +1,13 @@
 # Changes
 
+## Android 0.5.51 (versionCode 62), web app 0.9.50
+
+- **Sites on names with LEZ 0.4 private keys open again** (`lns://roykeane` said "There's no site"): the browser's own name
+  lookup refused any profile whose viewing public key is longer than 1024 bytes, and LEZ 0.4's keys are 1184 (ML-KEM-768), so
+  it saw no records at all. The limit is now 4096 (the whole sealed record stays capped at 12 KiB). Test with a 1184-byte key.
+- **The ChunkTech program is named in the network settings** (`lez_chunk` in lez04.json), so every ChunkTech file is checked to
+  come from that program.
+
 ## Android 0.5.50 (versionCode 61), web app 0.9.49
 
 - **ChunkTech sites open in the LNS Browser** (`lns://roykeane`), the same as any other site: a ChunkTech (lez-chunk) CID is just another kind of CID, so a ChunkTech site can be a whole folder of pages and files (even mixed with Storage files), and each ChunkTech file is read

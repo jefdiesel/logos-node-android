@@ -179,6 +179,7 @@ class LnsNameResolver(
     companion object {
         const val GRACE_MS = 2_592_000_000L // 30 days
         const val MAX_RECORD_SEALED = 12 * 1024
+        const val MAX_VPK_BYTES = 4096
         const val MAX_PAGE_SEALED = 81_920 + 256
         const val MAX_STATE_BYTES = 128 * 1024
         // The RPC sends state as a JSON array of numbers (up to 4 characters a byte), so the reply cap is
@@ -292,7 +293,10 @@ class LnsNameResolver(
             val name = r.string(64)
             val account = r.option { LnsCrypto.base58Encode(r.take(32)) }
             val npk = r.option { LnsCrypto.toHex(r.take(32)) }
-            val vpkBytes = r.byteVec(1024)
+            // LEZ 0.4 viewing public keys are ML-KEM-768 encapsulation keys (1184 bytes); the whole sealed record is
+            // already capped at MAX_RECORD_SEALED, so this only bounds a single field (was 1024: every name with a
+            // 0.4 viewing key decoded as "no records", e.g. lns://roykeane showed "no site").
+            val vpkBytes = r.byteVec(MAX_VPK_BYTES)
             val vpk = if (vpkBytes.isEmpty()) null else LnsCrypto.toHex(vpkBytes)
             val count = r.count(256)
             val texts = LinkedHashMap<String, String>(count)
