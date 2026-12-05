@@ -5,6 +5,8 @@
 - **Sites on names with LEZ 0.4 private keys open again** (`lns://roykeane` said "There's no site"): the browser's own name
   lookup refused any profile whose viewing public key is longer than 1024 bytes, and LEZ 0.4's keys are 1184 (ML-KEM-768), so
   it saw no records at all. The limit is now 4096 (the whole sealed record stays capped at 12 KiB). Test with a 1184-byte key.
+- **A failing ChunkTech file always says why**: pieces load four at a time, and a piece skipped after another failed could
+  report "Cancelled." instead of the real reason, depending on timing. Now the first real failure is always the one shown.
 - **The ChunkTech program is named in the network settings** (`lez_chunk` in lez04.json), so every ChunkTech file is checked to
   come from that program.
 

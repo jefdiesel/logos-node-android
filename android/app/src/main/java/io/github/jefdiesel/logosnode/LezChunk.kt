@@ -1045,6 +1045,9 @@ object LezChunk {
         return SinglePieceOutcome.Ok(piece)
     }
 
+    /** The outcome of a piece skipped because another piece already failed; never the reason shown. */
+    private val CANCELLED: FetchResult = FetchResult.Error("Cancelled.")
+
     private fun fetchAllPieces(
         manifest: Manifest,
         manifestProgramId: ByteArray,
@@ -1070,7 +1073,7 @@ object LezChunk {
             val futures = (0 until total).map { i ->
                 pool.submit(Callable {
                     if (aborted.get()) {
-                        SinglePieceOutcome.Failed(FetchResult.Error("Cancelled."))
+                        SinglePieceOutcome.Failed(CANCELLED)
                     } else {
                         val res = fetchOnePiece(i, manifest, manifestProgramId, fetcher)
                         if (res is SinglePieceOutcome.Failed) aborted.set(true)
@@ -1078,15 +1081,17 @@ object LezChunk {
                     }
                 })
             }
+            // Wait for every piece, then report the first REAL failure in piece order. A piece that was skipped because
+            // another one had already failed says "Cancelled."; it must never hide the real reason (a race: CI 2026-12-05).
             val out = ArrayList<PieceData>(total)
+            var firstFailure: FetchResult? = null
+            var cancelled: FetchResult? = null
             for (f in futures) {
                 val r = try {
                     f.get()
                 } catch (e: ExecutionException) {
                     aborted.set(true)
-                    return PiecesOutcome.Failed(
-                        FetchResult.Error(e.cause?.message ?: "Can't reach the LEZ RPC.")
-                    )
+                    SinglePieceOutcome.Failed(FetchResult.Error(e.cause?.message ?: "Can't reach the LEZ RPC."))
                 } catch (_: InterruptedException) {
                     aborted.set(true)
                     Thread.currentThread().interrupt()
@@ -1096,10 +1101,16 @@ object LezChunk {
                     is SinglePieceOutcome.Ok -> out.add(r.piece)
                     is SinglePieceOutcome.Failed -> {
                         aborted.set(true)
-                        return PiecesOutcome.Failed(r.result)
+                        if (r.result === CANCELLED) {
+                            if (cancelled == null) cancelled = r.result
+                        } else if (firstFailure == null) {
+                            firstFailure = r.result
+                        }
                     }
                 }
             }
+            firstFailure?.let { return PiecesOutcome.Failed(it) }
+            cancelled?.let { return PiecesOutcome.Failed(it) }
             return PiecesOutcome.Ok(out)
         } finally {
             pool.shutdownNow()
