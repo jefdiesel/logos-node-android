@@ -62,4 +62,28 @@ class LiveLezSitesTest {
         assertTrue("about/: $about", about is LnsVerifier.FileOutcome.Ready)
         assertTrue(String((about as LnsVerifier.FileOutcome.Ready).file.bytes).contains("<h1>About</h1>"))
     }
+
+    /** The ChunkTech info site (11 files, 6 folders, ChunkTech 0.3.0): pages, stylesheet and every image kind from LEZ. */
+    @Test
+    fun chunktestFullSiteLoadsPagesCssAndImagesFromLez() {
+        assumeTrue("set LIVE_LEZ=1 to run the live testnet check", System.getenv("LIVE_LEZ") == "1")
+        val out = loader().open("chunktest")
+        assertTrue("lns://chunktest: $out", out is LnsVerifier.SiteLoadOutcome.Loaded)
+        val loaded = out as LnsVerifier.SiteLoadOutcome.Loaded
+        assertTrue(String(loaded.file.bytes).contains("Files that live"))
+        val expect = mapOf(
+            "css/site.css" to "text/css", "img/photo.jpg" to "image/jpeg", "img/hero.png" to "image/png",
+            "img/tile.webp" to "image/webp", "img/badge.gif" to "image/gif", "img/logo.svg" to "image/svg+xml",
+        )
+        for ((path, mime) in expect) {
+            val f = loaded.session.loadPath(path, false)
+            assertTrue("$path: $f", f is LnsVerifier.FileOutcome.Ready)
+            assertEquals(path, mime, (f as LnsVerifier.FileOutcome.Ready).file.mime)
+        }
+        for ((dir, text) in listOf("how/" to "How it", "gallery/" to "Gallery", "faq/" to "Questions")) {
+            val page = loaded.session.loadPath(dir, true)
+            assertTrue("$dir: $page", page is LnsVerifier.FileOutcome.Ready)
+            assertTrue(dir, String((page as LnsVerifier.FileOutcome.Ready).file.bytes).contains(text))
+        }
+    }
 }
