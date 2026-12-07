@@ -86,11 +86,18 @@ Profile and reader always travel together on Android: `LogosApp.extractWebApp` r
 EMBEDDED). So an old APK never sees the list-form `lez_chunk`, and a new APK never reads an old profile. On
 Linux/Termux the updater may deliver the new `lez04.json`, but nothing there reads `lez_chunk`.
 
+Real v2 file (2026-12-07): CID zz3MgqSM5AzPQMtbnmETiw71PuVnGmx9U83j8AyonzxCZD1dAipc7 (program Gh1qTE…, zstd, 2 pieces,
+748,544 bytes). `LiveLezSitesTest.v2ZstdFileLoadsByCidFromLez` opens it through the browser's loader from the
+official testnet: `LIVE_LEZ=1 … --tests '*LiveLezSitesTest*'` on the Mini, 5/5 pass (the 4 earlier live checks too).
+Its three transactions are saved in `android/app/src/test/resources/lezchunk/v2-testnet/` and
+`LezChunkV2Test.realTestnetV2FileVerifiesOffline` verifies them offline. All unit tests: 231 run, 0 failures, 5 skipped
+(the live checks without LIVE_LEZ).
+
 ## Still to do
 
 1. Done: the v2 program id is in the list. A later program id goes in `lez_chunk` in `app/lez04.json` (top level AND
    the `official` preset), then `python3 tools/release.py write` and the tests.
-2. A real v2 file on a phone or emulator: the JVM tests use the desktop zstd-jni natives; the AAR's arm64 library
+2. A real v2 file on a phone or emulator (the JVM live check above passes): the JVM tests use the desktop zstd-jni natives; the AAR's arm64 library
    loading on Android (ART) is not proven until the CI emulator test or the phone opens a v2 file. Then the live
    check (`LIVE_LEZ=1 … --tests '*LiveLezSitesTest*'`) with a v2 name once one exists.
 3. Independent review (touches verification), then merge into the app line, version bump, CI, release, install:

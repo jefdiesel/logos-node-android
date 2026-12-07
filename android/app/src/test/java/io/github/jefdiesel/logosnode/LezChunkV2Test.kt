@@ -556,4 +556,46 @@ class LezChunkV2Test {
             server.close()
         }
     }
+
+    // ---- a real version 2 file from the official testnet, offline -------------------------------------
+
+    /**
+     * The three transactions of CID zz3MgqSM5AzPQMtbnmETiw71PuVnGmx9U83j8AyonzxCZD1dAipc7 as getTransaction returned
+     * them on 2026-12-07 (resources/lezchunk/v2-testnet/<tx hash>.b64): a zstd file of 748,544 bytes in 2 pieces,
+     * sent to the v2 lean program Gh1qTE…. Read through the real verify path with the shipped program list.
+     */
+    @Test fun realTestnetV2FileVerifiesOffline() {
+        val manifestHash = "e72135d061802710cd21ab384a8d075f39a687460249edb9af91137fbcc7b208"
+        val hashes = listOf(
+            manifestHash,
+            "a2a9475e872c9dafdd476d32ca149004bb519465b6c074c65680444b951bc0a4",
+            "369a4f9c498fb6a2204206691c6cf11a4303a6c9fe73ab47ac52496a2be4d1bb",
+        )
+        val rpc = FakeRpc()
+        for (h in hashes) {
+            val b64 = javaClass.classLoader!!.getResource("lezchunk/v2-testnet/$h.b64")!!.readText().trim()
+            rpc.txs[h] = Base64.getMimeDecoder().decode(b64)
+        }
+        val cid = "zz3MgqSM5AzPQMtbnmETiw71PuVnGmx9U83j8AyonzxCZD1dAipc7"
+        assertEquals(manifestHash, LezChunk.hashFromCid(cid))
+        val raw = rpc.txs.getValue(manifestHash)
+        val call = LezChunk.decodePublicTransaction(raw)
+        assertEquals("Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb", LezChunk.base58Encode(call.programAccountId))
+        val m = (LezChunk.decodeInstruction(call.rootMessage) as LezChunk.Instruction.ManifestIx).manifest
+        assertEquals(2, m.version)
+        assertEquals(LezChunk.ENCODING_ZSTD, m.encoding)
+        assertEquals(748_544L, m.originalSize)
+        assertEquals(2, m.total)
+
+        val shipped = listOf("../../app/lez04.json", "../app/lez04.json", "app/lez04.json").map { java.io.File(it) }.first { it.isFile }
+        val programs = LnsNameResolver.loadConfig(null, null, shipped.readText()).lezChunkPrograms
+        val res = LezChunk.fetchAndVerify(manifestHash, rpc, programs)
+        assertTrue("$res", res is LezChunk.FetchResult.Ok)
+        val bytes = (res as LezChunk.FetchResult.Ok).file.bytes
+        assertEquals(748_544, bytes.size)
+        assertEquals("6ef034f7a7ac2823cae7dcd51521237508048df3a7ecee44d720d5e18307d9da", LezChunk.hexEncode(LezChunk.sha256(bytes)))
+        // the size probe gives the original size; only the v1 program listed: refused
+        assertEquals(748_544L, LezChunk.probeManifestSize(manifestHash, rpc, programs))
+        assertTrue(LezChunk.fetchAndVerify(manifestHash, rpc, listOf("G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE")) is LezChunk.FetchResult.Unverified)
+    }
 }

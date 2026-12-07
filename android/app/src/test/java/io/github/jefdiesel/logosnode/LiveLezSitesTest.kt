@@ -86,4 +86,19 @@ class LiveLezSitesTest {
             assertTrue(dir, String((page as LnsVerifier.FileOutcome.Ready).file.bytes).contains(text))
         }
     }
+
+    /**
+     * A real ChunkTech version 2 file (zstd, 2 pieces) on the official testnet, sent to the v2 lean program
+     * Gh1qTE… (2026-12-07, blocks 8780-8785): opened by CID through the browser's own loader with the shipped
+     * profile's program list, decompressed and checked against original_size and file_sha256.
+     */
+    @Test
+    fun v2ZstdFileLoadsByCidFromLez() {
+        assumeTrue("set LIVE_LEZ=1 to run the live testnet check", System.getenv("LIVE_LEZ") == "1")
+        val out = loader().open("cid://zz3MgqSM5AzPQMtbnmETiw71PuVnGmx9U83j8AyonzxCZD1dAipc7")
+        assertTrue("v2 file: $out", out is LnsVerifier.SiteLoadOutcome.Loaded)
+        val file = (out as LnsVerifier.SiteLoadOutcome.Loaded).file
+        assertEquals(748_544, file.bytes.size)
+        assertEquals("6ef034f7a7ac2823cae7dcd51521237508048df3a7ecee44d720d5e18307d9da", LnsCrypto.sha256Hex(file.bytes))
+    }
 }
