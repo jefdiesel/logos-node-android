@@ -457,10 +457,14 @@ class LezChunkV2Test {
     }
 
     @Test fun shippedProfileListsTheProgramIdsAndOldStringFormStillPins() {
-        val shipped = listOf("../../app/lez04.json", "../app/lez04.json", "app/lez04.json").map(::java.io.File).first { it.isFile }
+        val shipped = listOf("../../app/lez04.json", "../app/lez04.json", "app/lez04.json").map { java.io.File(it) }.first { it.isFile }
         val cfg = LnsNameResolver.loadConfig(null, null, shipped.readText())
         assertTrue("shipped lez_chunk list: ${cfg.lezChunkPrograms}", cfg.lezChunkPrograms.isNotEmpty())
-        assertTrue(cfg.lezChunkPrograms.contains("G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"))
+        // version 1 program and the version 2 (lean) program, both accepted
+        assertEquals(
+            listOf("G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE", "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb"),
+            cfg.lezChunkPrograms,
+        )
         val shippedJson = JSONObject(shipped.readText())
         assertTrue("lez_chunk is a list", shippedJson.get("lez_chunk") is JSONArray)
         val preset = shippedJson.getJSONArray("presets").getJSONObject(0)
