@@ -286,6 +286,21 @@ class LezChunkV2Test {
         refused("trailing garbage") { LezChunk.zstdDecompressCapped(Zstd.compress(mod251(5000), 19) + byteArrayOf(1, 2, 3, 4, 5), 5000) }
     }
 
+    @Test fun aStreamWithABigWindowAndNoContentSizeIsAccepted() {
+        // What `zstd --ultra -22 --long=27` from a pipe writes: a streamed frame (no content size) declaring a
+        // 128 MiB window. The Rust reference opens it, so this reader must too.
+        val original = (0 until 20_000).joinToString("") { "row ${it * 31 % 977};" }.toByteArray()
+        val bos = java.io.ByteArrayOutputStream()
+        com.github.luben.zstd.ZstdOutputStream(bos).use { z ->
+            z.setLevel(19)
+            z.setLong(27)
+            z.write(original)
+        }
+        val stream = bos.toByteArray()
+        assertArrayEquals(original, LezChunk.zstdDecompressCapped(stream, original.size.toLong()))
+        refused("same stream, cap one byte short") { LezChunk.zstdDecompressCapped(stream, original.size - 1L) }
+    }
+
     @Test fun zipBombManifestThroughTheRpcIsRefusedAfterThePiecesCheck() {
         val rpc = FakeRpc()
         // The stored bytes really are a zstd stream of 8 MiB of zeros; the manifest claims a 1,000-byte original.

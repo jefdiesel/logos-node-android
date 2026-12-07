@@ -67,12 +67,12 @@ object LezChunk {
     const val MAX_ROOT_MESSAGE_BYTES = 512 * 1024
 
     /**
-     * zstd window limit (log2) for the decoder, at least 2^23 = 8 MiB: every stream `zstd -19` (and the uploader's
-     * single-segment frames) writes fits. Only bigger files raise it, up to libzstd's own default (2^27). Bounds the
-     * native memory a crafted frame without a content size can make the decoder take.
+     * zstd window limit (log2) for the decoder: 2^27, libzstd's own default and what the Rust reference (the `zstd`
+     * crate) uses, so this reader opens every stream the others open (SPEC: any valid zstd stream). The output is
+     * capped at `original_size` separately; the window bounds the decoder's own buffer to 128 MiB of native memory
+     * for a crafted frame with no content size (frames with one, as the uploader writes, need only their size).
      */
-    private const val ZSTD_MIN_WINDOW_LOG = 23
-    private const val ZSTD_MAX_WINDOW_LOG = 27
+    private const val ZSTD_WINDOW_LOG_MAX = 27
 
     private const val TAG_PUBLIC_TX: Byte = 0
 
@@ -668,14 +668,12 @@ object LezChunk {
         if (cap <= 0L || cap > Int.MAX_VALUE.toLong() - 8) {
             throw ZstdRefusedException("original_size $cap can't be decoded on this device.")
         }
-        val windowLog = (64 - java.lang.Long.numberOfLeadingZeros(cap - 1))
-            .coerceIn(ZSTD_MIN_WINDOW_LOG, ZSTD_MAX_WINDOW_LOG)
         val out = ByteArrayOutputStream(minOf(cap, 64L * 1024L).toInt())
         val buf = ByteArray(64 * 1024)
         var produced = 0L
         try {
             ZstdInputStream(ByteArrayInputStream(stored)).use { zin ->
-                zin.setLongMax(windowLog)
+                zin.setLongMax(ZSTD_WINDOW_LOG_MAX)
                 while (true) {
                     val n = zin.read(buf, 0, buf.size)
                     if (n < 0) break

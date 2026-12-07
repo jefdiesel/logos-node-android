@@ -16,10 +16,9 @@ Spec: `zone-study/chunk-v2/SPEC.md` ("Version 2"); reference: `zone-study/chunk-
     buffer that grows from 64 KiB (never sized from `original_size`), then length == `original_size`, then
     SHA-256 == `file_sha256`. Any decoder error (bad, truncated or trailing bytes, native library missing) is a
     refusal (`ZstdRefusedException`, shown as "This file's compressed data doesn't match its manifest.").
-  - zstd window limit 2^23 (8 MiB), raised only for bigger files (up to 2^27): bounds the memory a crafted frame
-    without a content size can make the decoder take. Every `zstd -19` stream and the uploader's frames fit. Only
-    `--ultra`/`--long` streams of unknown size would be refused; the spec says readers accept any valid stream, so
-    say if that limit should go.
+  - zstd window limit 2^27, libzstd's default and what the Rust reference uses, so this reader opens every stream
+    the others do (tested with a streamed `--long=27` frame that has no content size). Memory bound: the decoder's
+    own buffer is at most 128 MiB of native memory for such a frame; the output is capped at `original_size`.
   - Browser cap (8 MiB, 128 pieces) applies to `original_size` as well as the stored size, before any piece is
     fetched. The verified cache hit compares with `original_size`; `probeManifestSize` returns `original_size`.
   - RPC reply cap 512 KiB → 1 MiB and root-message cap 256 KiB → 512 KiB, so a full 448 KiB piece transaction
@@ -39,8 +38,8 @@ Spec: `zone-study/chunk-v2/SPEC.md` ("Version 2"); reference: `zone-study/chunk-
   0.9.50).
 - `android/app/build.gradle.kts`: `com.github.luben:zstd-jni:1.5.7-12@aar` (implementation) and the plain jar
   (testImplementation). Why: the standard JVM binding of the reference C libzstd (continuously fuzzed), maintained,
-  no transitive dependencies, an Android AAR with an arm64-v8a `.so` (16 KB page aligned, checked), BSD-2. No
-  maintained pure-Java decoder runs on Android (aircompressor needs `sun.misc.Unsafe`/Java 22). Why 1.5.7-12
+  no transitive dependencies, an Android AAR with an arm64-v8a `.so` (16 KB page aligned, checked), BSD-2. A pure-Java
+  decoder was not evaluated in this session (aircompressor, the best-known one, is not built for Android). Why 1.5.7-12
   (2026-07-26) and not the newest (1.5.7-29 / 1.6.0-1): every AAR from 1.5.7-13 on declares minCompileSdk 37, which
   fails `checkDebugAarMetadata` with this project's compileSdk 36 / AGP 8.13 (tried on the Mini). Same libzstd 1.5.7.
   sha256: aar d941f350…9bf2, jar 33661c94…3f0c. Adds about 0.6 MB (`lib/arm64-v8a/libzstd-jni-1.5.7-12.so`) to the APK.
@@ -75,11 +74,17 @@ Python (here): `python3 tools/release.py check`, `python3 tests/lez_versions_tes
 ## Results
 
 On the Mini (2026-12-07, `gradle --no-daemon -p android -PnodeVariant=api :app:testDebugUnitTest`, JDK 17, Gradle
-8.14.3): BUILD SUCCESSFUL, 228 tests, 0 failures, 4 skipped (the `LIVE_LEZ` live checks, as designed).
-`LezChunkV2Test` 15/15, `LezChunkTest` 11/11 (unchanged v1 behaviour). Earlier runs on the way: zstd-jni 1.5.7-29
-failed `checkDebugAarMetadata` (needs compileSdk 37), hence 1.5.7-12; one test input compressed to a single piece and
-was fixed. Here: `python3 tools/release.py check`, `tests/lez_versions_test.py` and `tests/net04_test.py` pass.
-Not run: the APK build (`assembleDebug` needs the pinned node binaries; CI does it) and anything on a device.
+8.14.3): BUILD SUCCESSFUL, 229 tests, 0 failures, 4 skipped (the `LIVE_LEZ` live checks, as designed).
+`LezChunkV2Test` 16/16, `LezChunkTest` 11/11 (v1 behaviour unchanged). `:app:assembleDebug` also builds (without the
+node binaries; a check build only, never installed) and the APK holds `lib/arm64-v8a/libzstd-jni-1.5.7-12.so`.
+On the way: zstd-jni 1.5.7-29 failed `checkDebugAarMetadata` (needs compileSdk 37), hence 1.5.7-12; one test input
+compressed to a single piece and was fixed. Here: `python3 tools/release.py check`, `tests/lez_versions_test.py`
+and `tests/net04_test.py` pass.
+
+Profile and reader always travel together on Android: `LogosApp.extractWebApp` re-copies `assets/webapp` (with
+`lez04.json`) for every installed build, and the web updater is off in the app (`server.py`: no `update_loop` when
+EMBEDDED). So an old APK never sees the list-form `lez_chunk`, and a new APK never reads an old profile. On
+Linux/Termux the updater may deliver the new `lez04.json`, but nothing there reads `lez_chunk`.
 
 ## Still to do
 
