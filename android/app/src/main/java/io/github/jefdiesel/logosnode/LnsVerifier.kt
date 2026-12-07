@@ -134,12 +134,13 @@ object LnsVerifier {
     class BlobUnverifiedException(message: String) : IOException(message)
 
     /**
-     * LEZ ChunkTech (`lez-chunk` v1) byte source: fetches and self-verifies `lez-chunk` CIDs directly
-     * from LEZ transactions (`getTransaction`), never touching Logos Storage or the public gateway.
+     * LEZ ChunkTech (`lez-chunk` format versions 1 and 2) byte source: fetches and self-verifies `lez-chunk` CIDs
+     * directly from LEZ transactions (`getTransaction`), never touching Logos Storage or the public gateway.
+     * [allowedProgramIds]: the lez-chunk programs a manifest may be sent to (empty: not pinned).
      */
     class LezChunkByteSource(
         private val fetcher: LezChunk.TransactionFetcher,
-        private val expectedProgramId: String? = null,
+        private val allowedProgramIds: List<String> = emptyList(),
         private val cache: VerifiedCache? = null,
         private val maxFileBytes: Long = LezChunk.BROWSER_MAX_FILE_BYTES.toLong(),
         private val maxPieces: Int = LezChunk.BROWSER_MAX_PIECES,
@@ -158,7 +159,7 @@ object LnsVerifier {
                 val res = LezChunk.fetchAndVerify(
                     manifestHashHex = manifestHashHex,
                     fetcher = fetcher,
-                    expectedProgramId = expectedProgramId,
+                    allowedProgramIds = allowedProgramIds,
                     cache = cache,
                     maxFileBytes = effectiveMax,
                     maxPieces = maxPieces,
@@ -180,7 +181,7 @@ object LnsVerifier {
 
         override fun probeSize(name: String, cid: String): Long? {
             val manifestHashHex = LezChunk.hashFromCid(cid) ?: return null
-            return LezChunk.probeManifestSize(manifestHashHex, fetcher, expectedProgramId)
+            return LezChunk.probeManifestSize(manifestHashHex, fetcher, allowedProgramIds)
         }
     }
 
@@ -813,14 +814,16 @@ object LnsVerifier {
         private val gatewaySourceProvider: () -> ByteSource? = { GatewayByteSource() },
         private val cache: VerifiedCache = VerifiedCache(),
         private val lezChunkFetcherProvider: () -> LezChunk.TransactionFetcher? = { null },
-        private val defaultChunkProgram: String? = null,
-        private val lezSourceProvider: ((expectedProgramId: String?) -> ByteSource?)? = null,
+        /** The network profile's accepted lez-chunk program ids (`lez_chunk` in lez04.json); empty: not pinned. */
+        private val defaultChunkPrograms: List<String> = emptyList(),
+        private val lezSourceProvider: ((allowedProgramIds: List<String>) -> ByteSource?)? = null,
     ) {
-        private fun lezSourceFor(expectedProgram: String?): ByteSource? {
-            val prog = expectedProgram ?: defaultChunkProgram
-            lezSourceProvider?.let { return it(prog) }
+        /** A name's own `chunk.program` record narrows to that one program; otherwise the profile's list. */
+        private fun lezSourceFor(namePinnedProgram: String?): ByteSource? {
+            val progs = namePinnedProgram?.let { listOf(it) } ?: defaultChunkPrograms
+            lezSourceProvider?.let { return it(progs) }
             val fetcher = lezChunkFetcherProvider() ?: return null
-            return LezChunkByteSource(fetcher = fetcher, expectedProgramId = prog, cache = cache)
+            return LezChunkByteSource(fetcher = fetcher, allowedProgramIds = progs, cache = cache)
         }
 
         fun open(rawInput: String): SiteLoadOutcome {

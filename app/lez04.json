@@ -10,7 +10,10 @@
   "symbols": {},
   "lns_registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
   "deed_nft_program": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
-  "lez_chunk": "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
+  "lez_chunk": [
+    "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"
+  ],
+  "lez_chunk_note": "Accepted ChunkTech (lez-chunk) program ids; a file whose manifest went to any of them is read. ADD THE VERSION 2 PROGRAM ID HERE once it is deployed: append it to lez_chunk above AND to the official preset's lez_chunk below.",
   "presets": [
     {
       "network": "Logos LEZ testnet (official)",
@@ -24,7 +27,9 @@
       "symbols": {},
       "lns_registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
       "deed_nft_program": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
-      "lez_chunk": "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
+      "lez_chunk": [
+        "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE"
+      ],
       "id": "official",
       "note": "Logos LEZ v0.4.1 testnet; LNS registry v8 deployed 2026-12-02."
     }

@@ -194,6 +194,12 @@ dependencies {
     // dependency is ZXing core; no AndroidX, no Google Play services. (Its ScanContract names AndroidX's
     // ActivityResultContract but is never used, and no AndroidX class is in the APK: CI checks that.)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // zstd for ChunkTech version 2 files (LezChunk.zstdDecompressCapped): zstd-jni, BSD-2-Clause, the standard JVM
+    // binding of the reference C libzstd, which is fuzzed continuously (OSS-Fuzz). Pinned. The Android AAR ships
+    // libzstd-jni-<version>.so per ABI (arm64-v8a kept by abiFilters; 16 KB page aligned) and no other dependency.
+    // Only decompression is used. The plain jar (macOS/Linux natives) runs the same code in the JVM unit tests.
+    implementation("com.github.luben:zstd-jni:1.5.7-29@aar")
+    testImplementation("com.github.luben:zstd-jni:1.5.7-29")
     // JVM unit tests of the snapshot import (tar reader, RocksDB check, state swap); run with testDebugUnitTest
     testImplementation("junit:junit:4.13.2")
     // the real org.json for JVM tests (Android's own copy is only a stub there)

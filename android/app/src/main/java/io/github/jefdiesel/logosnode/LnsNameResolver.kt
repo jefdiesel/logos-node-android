@@ -38,8 +38,11 @@ class LnsNameResolver(
         val chainId: String? = null,
         /** A pinned zone id (LEZ versions with zones): reads stop unless the RPC's `getZoneId` matches. */
         val zoneId: String? = null,
-        /** Optional pinned ChunkTech (`lez-chunk`) program id for this network. */
-        val lezChunkProgram: String? = null,
+        /**
+         * The ChunkTech (`lez-chunk`) program ids this network accepts (`lez_chunk` in lez04.json: a list, or one id
+         * as text in older profiles). A manifest sent to any of them is read; empty means not pinned.
+         */
+        val lezChunkPrograms: List<String> = emptyList(),
     ) {
         val rpcHost: String
             get() = try {
@@ -193,12 +196,28 @@ class LnsNameResolver(
          * override from Settings → Network over it. Nothing is built in: with no profile the RPC URL is
          * empty and lookups say the network isn't set (the profile is the only place a chain lives).
          */
+        /**
+         * `lez_chunk` of one profile layer: a JSON array of program ids (lez04.json), or one id as text (profiles from
+         * before the list). Invalid entries are dropped; null when the key is absent, null or has no valid id, so
+         * that layer leaves the list it sits on as it is.
+         */
+        internal fun chunkProgramIds(obj: JSONObject): List<String>? {
+            if (!obj.has("lez_chunk") || obj.isNull("lez_chunk")) return null
+            val raw: List<String> = when (val v = obj.opt("lez_chunk")) {
+                is JSONArray -> (0 until v.length()).mapNotNull { i -> if (v.isNull(i)) null else (v.opt(i) as? String) }
+                is String -> listOf(v)
+                else -> emptyList()
+            }
+            val ids = raw.map { it.trim() }.filter { LezChunk.decodeProgramId(it) != null }.distinct()
+            return ids.ifEmpty { null }
+        }
+
         fun loadConfig(webAppDir: File?, walletDataDir: File?, shippedJson: String? = null): Lez04Config {
             var rpcUrl = ""
             var registry = ""
             var chainId: String? = null
             var zoneId: String? = null
-            var lezChunkProgram: String? = null
+            var lezChunkPrograms: List<String> = emptyList()
 
             // a JSON null is "not set" (org.json's optString would give the text "null" on Android)
             fun JSONObject.text(key: String): String? =
@@ -209,12 +228,12 @@ class LnsNameResolver(
                 try {
                     val obj = JSONObject(text)
                     // another RPC than the one so far: that chain's pins say nothing about it (as lez04.config)
-                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null; lezChunkProgram = null } }
+                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null; lezChunkPrograms = emptyList() } }
                     obj.text("rpc_url")?.let { rpcUrl = it }
                     obj.text("lns_registry")?.let { registry = it }
                     obj.text("chain_id")?.let { chainId = it }
                     obj.text("zone_id")?.let { zoneId = it }
-                    obj.text("lez_chunk")?.takeIf { LezChunk.isValidProgramId(it) }?.let { lezChunkProgram = it }
+                    chunkProgramIds(obj)?.let { lezChunkPrograms = it }
                 } catch (_: Exception) {
                 }
             }
@@ -229,7 +248,7 @@ class LnsNameResolver(
                 lnsRegistry = registry,
                 chainId = chainId,
                 zoneId = zoneId,
-                lezChunkProgram = lezChunkProgram,
+                lezChunkPrograms = lezChunkPrograms,
             )
         }
 

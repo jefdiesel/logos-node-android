@@ -918,7 +918,7 @@ class LezChunkTest {
             deriveFn = ::fastDerive,
             clockMs = { nowMs },
         )
-        val lezProvider: ((String?) -> LnsVerifier.ByteSource?)? = lezSource?.let { src -> { _ -> src } }
+        val lezProvider: ((List<String>) -> LnsVerifier.ByteSource?)? = lezSource?.let { src -> { _ -> src } }
         return LnsVerifier.SiteLoader(
             resolver = resolver,
             storageSourceProvider = { storage },

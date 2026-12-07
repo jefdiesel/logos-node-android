@@ -24,7 +24,7 @@ class LiveLezSitesTest {
             storageSourceProvider = { null },
             gatewaySourceProvider = { null },   // never the gateway: a ChunkTech site must load from LEZ alone
             lezChunkFetcherProvider = { LezChunk.HttpTransactionFetcher(cfg.rpcUrl, cfg.chainId, cfg.zoneId) },
-            defaultChunkProgram = cfg.lezChunkProgram,
+            defaultChunkPrograms = cfg.lezChunkPrograms,
         )
     }
 

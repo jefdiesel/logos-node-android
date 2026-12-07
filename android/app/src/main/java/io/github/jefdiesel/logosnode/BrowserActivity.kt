@@ -738,14 +738,14 @@ class BrowserActivity : Activity() {
                     LnsFetchPath.wrap(LnsVerifier.GatewayByteSource(gatewayTemplate), LnsFetchPath.Path.GATEWAY, fetchLoad)
                 },
                 cache = verifiedCache,
-                lezSourceProvider = { expectedProgram ->
+                lezSourceProvider = { allowedPrograms ->
                     if (config.rpcUrl.isBlank()) {
                         null
                     } else {
                         LnsFetchPath.wrap(
                             LnsVerifier.LezChunkByteSource(
                                 fetcher = LezChunk.HttpTransactionFetcher(config.rpcUrl, config.chainId, config.zoneId),
-                                expectedProgramId = expectedProgram,
+                                allowedProgramIds = allowedPrograms,
                                 cache = verifiedCache,
                             ),
                             LnsFetchPath.Path.LEZ,
@@ -753,7 +753,7 @@ class BrowserActivity : Activity() {
                         )
                     }
                 },
-                defaultChunkProgram = config.lezChunkProgram,
+                defaultChunkPrograms = config.lezChunkPrograms,
             )
             val outcome = loader.open(rawInput)
             val media = try {

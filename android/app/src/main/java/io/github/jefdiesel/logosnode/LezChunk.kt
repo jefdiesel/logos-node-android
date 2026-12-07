@@ -2,6 +2,8 @@ package io.github.jefdiesel.logosnode
 
 import org.json.JSONArray
 import org.json.JSONObject
+import com.github.luben.zstd.ZstdInputStream
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -16,20 +18,35 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * ChunkTech (`lez-chunk` v1) CID detection, Borsh codec, Merkle verification, and LEZ JSON-RPC reader.
+ * ChunkTech (`lez-chunk` format versions 1 and 2) CID detection, Borsh codec, Merkle verification, and LEZ JSON-RPC reader.
  *
- * Implements `SPEC.md` and `lez-chunk/core/src/lib.rs`:
+ * Implements `SPEC.md` and `lez-chunk/core/src/lib.rs` (version 2: zone-study/chunk-v2):
  * - CIDv1, multicodec `0x300c01`, sha2-256 (`0x12 0x20`) of the manifest transaction, base58btc with `z` prefix.
  * - Domain-separated SHA-256 Merkle leaves (`lez-chunk/leaf/v1`) and internal nodes (`lez-chunk/node/v1`),
- *   odd trailing node promoted unchanged.
+ *   odd trailing node promoted unchanged, over the STORED bytes.
  * - Fetches the manifest and piece transactions directly from the configured LEZ RPC (`getTransaction`),
  *   checks every transaction's SHA-256, program ID, piece index/root/total, Merkle root, `total_size`,
+ *   then (version 2, `encoding` 1) decompresses zstd capped at `original_size`, then checks `original_size`
  *   and whole-file `file_sha256`. Never touches or trusts the public gateway.
  */
 object LezChunk {
-    const val FORMAT_VERSION = 1
+    /** Manifest format version 1: the file stored raw, pieces of at most [MAX_PIECE_V1] bytes. */
+    const val VERSION_1 = 1
+    /** Manifest format version 2: adds `encoding` and `original_size`; pieces up to [MAX_PIECE]. */
+    const val VERSION_2 = 2
+    /** The version this code writes by default (tests build version 1 files unless they ask for 2). */
+    const val FORMAT_VERSION = VERSION_1
     const val DEFAULT_PIECE_SIZE = 65_536
-    const val MAX_PIECE = 65_536
+    /** Largest piece a version 1 manifest allows. */
+    const val MAX_PIECE_V1 = 65_536
+    /** Largest piece data the program accepts (448 KiB; version 2 manifests). */
+    const val MAX_PIECE = 458_752
+    /** `encoding` 0: the stored bytes are the file. */
+    const val ENCODING_NONE = 0
+    /** `encoding` 1: the stored bytes are one zstd stream of the whole file. */
+    const val ENCODING_ZSTD = 1
+    /** Largest `original_size` a version 2 manifest may declare (4 GiB). */
+    const val MAX_ORIGINAL_SIZE = 1L shl 32
     const val MAX_PIECES = 4_096
     const val MAX_FILENAME = 256
     const val MAX_MIME = 128
@@ -39,11 +56,23 @@ object LezChunk {
     const val BROWSER_MAX_PIECES = 128
     const val FETCH_PARALLELISM = 4
 
-    /** Max JSON-RPC reply size for one `getTransaction` call (64 KiB piece or 4096-piece manifest + base64 + JSON). */
-    const val MAX_TX_RPC_REPLY_BYTES = 512 * 1024
+    /**
+     * Max JSON-RPC reply size for one `getTransaction` call. The largest is a version 2 piece transaction: under
+     * 500,000 bytes (SPEC.md: a 448 KiB piece transaction is about 459,100 bytes), about 666,700 characters of base64,
+     * plus the JSON envelope. 1 MiB leaves room; a 4096-piece manifest is about 131 KB.
+     */
+    const val MAX_TX_RPC_REPLY_BYTES = 1024 * 1024
 
-    /** Max Borsh root message size inside a `PublicTransaction`. */
-    const val MAX_ROOT_MESSAGE_BYTES = 256 * 1024
+    /** Max Borsh root message size inside a `PublicTransaction` (a [MAX_PIECE] `Piece` is 458,752 + 45 bytes). */
+    const val MAX_ROOT_MESSAGE_BYTES = 512 * 1024
+
+    /**
+     * zstd window limit (log2) for the decoder, at least 2^23 = 8 MiB: every stream `zstd -19` (and the uploader's
+     * single-segment frames) writes fits. Only bigger files raise it, up to libzstd's own default (2^27). Bounds the
+     * native memory a crafted frame without a content size can make the decoder take.
+     */
+    private const val ZSTD_MIN_WINDOW_LOG = 23
+    private const val ZSTD_MAX_WINDOW_LOG = 27
 
     private const val TAG_PUBLIC_TX: Byte = 0
 
@@ -105,11 +134,17 @@ object LezChunk {
         val filename: String,
         val mime: String,
         val pieceTxs: List<ByteArray>,
+        /** Version 2: [ENCODING_NONE] or [ENCODING_ZSTD]. Version 1: always [ENCODING_NONE] (not on the wire). */
+        val encoding: Int = ENCODING_NONE,
+        /** Version 2: the original file's length. Version 1: equals [totalSize] (not on the wire). */
+        val originalSize: Long = totalSize,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
             if (other !is Manifest) return false
             return version == other.version &&
+                encoding == other.encoding &&
+                originalSize == other.originalSize &&
                 root.contentEquals(other.root) &&
                 totalSize == other.totalSize &&
                 pieceSize == other.pieceSize &&
@@ -131,6 +166,8 @@ object LezChunk {
             res = 31 * res + filename.hashCode()
             res = 31 * res + mime.hashCode()
             for (tx in pieceTxs) res = 31 * res + tx.contentHashCode()
+            res = 31 * res + encoding
+            res = 31 * res + originalSize.hashCode()
             return res
         }
     }
@@ -475,9 +512,37 @@ object LezChunk {
         }
     }
 
+    /** The same rules as the Rust core's `validate_manifest` (versions 1 and 2). */
     fun validateManifest(m: Manifest) {
-        if (m.version != FORMAT_VERSION) {
-            throw IllegalArgumentException("Unsupported manifest version ${m.version}, expected $FORMAT_VERSION.")
+        val maxPiece = when (m.version) {
+            VERSION_1 -> {
+                // Not on the wire in version 1; the decoder sets them, a builder must too.
+                if (m.encoding != ENCODING_NONE || m.originalSize != m.totalSize) {
+                    throw IllegalArgumentException(
+                        "A version 1 manifest has no encoding: encoding must be 0 and original_size == total_size."
+                    )
+                }
+                MAX_PIECE_V1
+            }
+            VERSION_2 -> {
+                when (m.encoding) {
+                    ENCODING_NONE -> if (m.originalSize != m.totalSize) {
+                        throw IllegalArgumentException(
+                            "encoding 0 stores the file as is: original_size (${m.originalSize}) must equal " +
+                                "total_size (${m.totalSize})."
+                        )
+                    }
+                    ENCODING_ZSTD -> {}
+                    else -> throw IllegalArgumentException("Unknown encoding ${m.encoding} (0 = none, 1 = zstd).")
+                }
+                if (m.originalSize <= 0L || m.originalSize > MAX_ORIGINAL_SIZE) {
+                    throw IllegalArgumentException("original_size must be in 1..$MAX_ORIGINAL_SIZE, got ${m.originalSize}.")
+                }
+                MAX_PIECE
+            }
+            else -> throw IllegalArgumentException(
+                "Unsupported manifest version ${m.version}, expected $VERSION_1 or $VERSION_2."
+            )
         }
         if (m.root.size != 32) {
             throw IllegalArgumentException("Manifest root must be 32 bytes.")
@@ -488,8 +553,8 @@ object LezChunk {
         if (m.totalSize <= 0L) {
             throw IllegalArgumentException("Empty file is refused (total_size must be > 0).")
         }
-        if (m.pieceSize <= 0 || m.pieceSize > MAX_PIECE) {
-            throw IllegalArgumentException("piece_size must be in 1..$MAX_PIECE, got ${m.pieceSize}.")
+        if (m.pieceSize <= 0 || m.pieceSize > maxPiece) {
+            throw IllegalArgumentException("piece_size must be in 1..$maxPiece for version ${m.version}, got ${m.pieceSize}.")
         }
         if (m.total <= 0 || m.total > MAX_PIECES) {
             throw IllegalArgumentException("total must be in 1..$MAX_PIECES, got ${m.total}.")
@@ -522,7 +587,11 @@ object LezChunk {
         }
     }
 
-    /** Verifies raw piece slices in index order against [manifest] and returns the reassembled file bytes. */
+    /**
+     * Verifies raw piece slices in index order against [manifest]: every leaf, the Merkle root and the stored length
+     * over the STORED bytes first, then decodes them ([decodeStored]: zstd capped at `original_size`, the length,
+     * `file_sha256`). Returns the original file.
+     */
     fun verifyRawPieces(manifest: Manifest, pieces: List<ByteArray>): ByteArray {
         validateManifest(manifest)
         if (pieces.size != manifest.total) {
@@ -559,13 +628,76 @@ object LezChunk {
         if (offset.toLong() != manifest.totalSize) {
             throw IllegalArgumentException("Reassembled size $offset does not match manifest total_size ${manifest.totalSize}.")
         }
-        val computedSha = sha256(assembled)
+        return decodeStored(manifest, assembled)
+    }
+
+    /**
+     * Turns verified stored bytes back into the original file: decodes `encoding` (zstd output capped at
+     * `original_size`), then checks the length and `file_sha256`. Every failure is an [IllegalArgumentException].
+     */
+    fun decodeStored(manifest: Manifest, stored: ByteArray): ByteArray {
+        val original = when (manifest.encoding) {
+            ENCODING_NONE -> stored
+            ENCODING_ZSTD -> zstdDecompressCapped(stored, manifest.originalSize)
+            else -> throw IllegalArgumentException("Unknown encoding ${manifest.encoding}.")
+        }
+        if (original.size.toLong() != manifest.originalSize) {
+            throw IllegalArgumentException(
+                "Decoded size ${original.size} does not match manifest original_size ${manifest.originalSize}."
+            )
+        }
+        val computedSha = sha256(original)
         if (!MessageDigest.isEqual(computedSha, manifest.fileSha256)) {
             throw IllegalArgumentException(
                 "File SHA-256 mismatch: computed ${hexEncode(computedSha)}, manifest has ${hexEncode(manifest.fileSha256)}."
             )
         }
-        return assembled
+        return original
+    }
+
+    /** A version 2 file whose zstd stream is refused (bad, truncated, over `original_size`, or no decoder). */
+    class ZstdRefusedException(message: String) : IllegalArgumentException(message)
+
+    /**
+     * Decompresses a zstd stream, refusing as soon as the output would exceed [cap] bytes (zip-bomb guard). The
+     * output buffer starts small and grows with what was really decoded: nothing is allocated up front from [cap].
+     * Any decoder failure (bad or truncated stream, trailing garbage, window too large, the native library missing)
+     * is an [IllegalArgumentException], so the file is refused rather than retried as a network error.
+     */
+    fun zstdDecompressCapped(stored: ByteArray, cap: Long): ByteArray {
+        if (cap <= 0L || cap > Int.MAX_VALUE.toLong() - 8) {
+            throw ZstdRefusedException("original_size $cap can't be decoded on this device.")
+        }
+        val windowLog = (64 - java.lang.Long.numberOfLeadingZeros(cap - 1))
+            .coerceIn(ZSTD_MIN_WINDOW_LOG, ZSTD_MAX_WINDOW_LOG)
+        val out = ByteArrayOutputStream(minOf(cap, 64L * 1024L).toInt())
+        val buf = ByteArray(64 * 1024)
+        var produced = 0L
+        try {
+            ZstdInputStream(ByteArrayInputStream(stored)).use { zin ->
+                zin.setLongMax(windowLog)
+                while (true) {
+                    val n = zin.read(buf, 0, buf.size)
+                    if (n < 0) break
+                    produced += n
+                    if (produced > cap) {
+                        throw ZstdRefusedException(
+                            "zstd stream decompresses to more than original_size ($cap bytes): refused."
+                        )
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+        } catch (e: ZstdRefusedException) {
+            throw e
+        } catch (e: IOException) {
+            throw ZstdRefusedException("zstd decompression failed: ${e.message}")
+        } catch (e: RuntimeException) {
+            throw ZstdRefusedException("zstd decompression failed: ${e.message}")
+        } catch (e: LinkageError) {
+            throw ZstdRefusedException("zstd is not available on this device: ${e.message}")
+        }
+        return out.toByteArray()
     }
 
     /** Verifies decoded [PieceData] items in index order against [manifest] and returns the verified file bytes. */
@@ -629,6 +761,10 @@ object LezChunk {
         writeString(out, m.mime)
         writeU32LE(out, m.pieceTxs.size)
         for (tx in m.pieceTxs) out.write(tx)
+        if (m.version == VERSION_2) {
+            out.write(m.encoding)
+            writeU64LE(out, m.originalSize)
+        }
         return out.toByteArray()
     }
 
@@ -682,6 +818,15 @@ object LezChunk {
         for (i in 0 until txCount) {
             pieceTxs.add(r.take(32))
         }
+        // The version byte picks the layout: 2 appends encoding (u8) and original_size (u64); any other version
+        // decodes with the version 1 layout and is then refused by validateManifest (as the Rust core does).
+        var encoding = ENCODING_NONE
+        var originalSize = totalSize
+        if (version == VERSION_2) {
+            encoding = r.u8()
+            originalSize = r.u64()
+        }
+        // Coarse range checks before the Int conversions; validateManifest applies the per-version piece cap.
         if (pieceSizeLong <= 0L || pieceSizeLong > MAX_PIECE.toLong()) {
             throw IllegalArgumentException("piece_size must be in 1..$MAX_PIECE, got $pieceSizeLong.")
         }
@@ -698,6 +843,8 @@ object LezChunk {
             filename = filename,
             mime = mime,
             pieceTxs = pieceTxs,
+            encoding = encoding,
+            originalSize = originalSize,
         )
         validateManifest(manifest)
         return manifest
@@ -758,7 +905,7 @@ object LezChunk {
             throw IllegalArgumentException("Transaction is not a LEZ public transaction.")
         }
         val r = BorshReader(leeTxBytes.copyOfRange(1, leeTxBytes.size))
-        // LEZ v0.4.1 public context before the root call: actors (65 bytes each), authorized accounts (32),
+        // LEZ 0.4.1 public context before the root call: actors (65 bytes each), authorized accounts (32),
         // promotions (8), private signers (64). Same layout as the gateway's decodeRootCall (lns-gateway
         // lezchunk.mjs), checked live against lns://roykeane's manifest 4d0e28ec… on 2026-12-05.
         r.take(r.count(MAX_CONTEXT_ITEMS) * 65)
@@ -850,14 +997,33 @@ object LezChunk {
     // ---- End-to-end verified fetch from LEZ ----------------------------------------------------
 
     /**
+     * Decodes the accepted lez-chunk program ids. Blank entries are skipped; an empty result means "not pinned"
+     * (no network profile names a program: any program is accepted, as before). Any malformed id makes the whole
+     * list null, so a bad setting refuses files instead of silently turning the check off.
+     */
+    internal fun decodeProgramIds(programIds: List<String>): List<ByteArray>? {
+        val out = ArrayList<ByteArray>(programIds.size)
+        for (raw in programIds) {
+            val id = raw.trim()
+            if (id.isEmpty()) continue
+            out.add(decodeProgramId(id) ?: return null)
+        }
+        return out
+    }
+
+    private fun programAllowed(program: ByteArray, allowed: List<ByteArray>): Boolean =
+        allowed.isEmpty() || allowed.any { MessageDigest.isEqual(it, program) }
+
+    /**
      * Fetches the manifest transaction [manifestHashHex] and all its piece transactions from LEZ via [fetcher],
-     * verifies every hash, program ID, piece metadata, Merkle root, `total_size`, and `file_sha256`,
-     * and returns the verified file bytes.
+     * verifies every hash, program ID (the manifest's must be one of [allowedProgramIds]; every piece's must be the
+     * manifest's), piece metadata, Merkle root, `total_size`, (version 2) the capped zstd decode and `original_size`,
+     * and `file_sha256`, and returns the verified original file bytes.
      */
     fun fetchAndVerify(
         manifestHashHex: String,
         fetcher: TransactionFetcher,
-        expectedProgramId: String? = null,
+        allowedProgramIds: List<String> = emptyList(),
         cache: LnsVerifier.VerifiedCache? = null,
         maxFileBytes: Long = BROWSER_MAX_FILE_BYTES.toLong(),
         maxPieces: Int = BROWSER_MAX_PIECES,
@@ -867,12 +1033,8 @@ object LezChunk {
             ?: return FetchResult.Unverified("Invalid ChunkTech manifest hash.")
         val normalizedManifestHex = hexEncode(manifestHash)
 
-        val expectedProgBytes = if (!expectedProgramId.isNullOrBlank()) {
-            decodeProgramId(expectedProgramId.trim())
-                ?: return FetchResult.Unverified("Invalid ChunkTech program ID.")
-        } else {
-            null
-        }
+        val allowedProgBytes = decodeProgramIds(allowedProgramIds)
+            ?: return FetchResult.Unverified("Invalid ChunkTech program ID.")
 
         val manifestTxBytes = try {
             fetcher.fetchTransaction(normalizedManifestHex)
@@ -890,7 +1052,7 @@ object LezChunk {
             return FetchResult.Unverified("This transaction on LEZ is not a valid ChunkTech manifest.")
         }
 
-        if (expectedProgBytes != null && !MessageDigest.isEqual(decodedManifestTx.programAccountId, expectedProgBytes)) {
+        if (!programAllowed(decodedManifestTx.programAccountId, allowedProgBytes)) {
             return FetchResult.Unverified("This file's manifest was sent to a different LEZ program.")
         }
 
@@ -902,7 +1064,9 @@ object LezChunk {
         val manifest = (manifestIx as? Instruction.ManifestIx)?.manifest
             ?: return FetchResult.Unverified("This transaction on LEZ is a piece, not a manifest.")
 
-        if (manifest.totalSize > maxFileBytes || manifest.total > maxPieces) {
+        // The cap applies to the stored bytes AND the decoded file (version 2 may declare up to 4 GiB), before any
+        // piece is fetched.
+        if (manifest.totalSize > maxFileBytes || manifest.originalSize > maxFileBytes || manifest.total > maxPieces) {
             val limitText = if (maxFileBytes >= 1024L * 1024L) {
                 "${maxFileBytes / (1024L * 1024L)} MiB"
             } else {
@@ -914,10 +1078,10 @@ object LezChunk {
         }
 
         // The manifest is already cryptographically pinned by the CID; if the verified cache holds exact
-        // bytes matching manifest.fileSha256 and manifest.totalSize, skip fetching the pieces again.
+        // bytes matching manifest.fileSha256 and the original file's size, skip fetching the pieces again.
         val fileShaHex = hexEncode(manifest.fileSha256)
         cache?.getVerified(fileShaHex)?.let { cached ->
-            if (cached.size.toLong() == manifest.totalSize) {
+            if (cached.size.toLong() == manifest.originalSize) {
                 return FetchResult.Ok(
                     VerifiedChunkFile(
                         manifest = manifest,
@@ -942,6 +1106,8 @@ object LezChunk {
 
         val assembled = try {
             verifyAndReassemble(manifest, pieceList)
+        } catch (_: ZstdRefusedException) {
+            return FetchResult.Unverified("This file's compressed data doesn't match its manifest.")
         } catch (_: IllegalArgumentException) {
             return FetchResult.Unverified("A piece of this file doesn't match its manifest.")
         }
@@ -958,23 +1124,19 @@ object LezChunk {
     }
 
     /**
-     * Fetches and validates ONLY the manifest transaction for [manifestHashHex] and returns its
-     * `totalSize` (without downloading piece transactions), or null if the manifest is missing or
-     * invalid. Throws [IOException] on RPC/network error.
+     * Fetches and validates ONLY the manifest transaction for [manifestHashHex] and returns the size of the file
+     * it describes, the ORIGINAL size (`original_size`; for version 1 that is `total_size`), without downloading
+     * piece transactions, or null if the manifest is missing or invalid. Throws [IOException] on RPC/network error.
      */
     @Throws(IOException::class)
     fun probeManifestSize(
         manifestHashHex: String,
         fetcher: TransactionFetcher,
-        expectedProgramId: String? = null,
+        allowedProgramIds: List<String> = emptyList(),
     ): Long? {
         val manifestHash = hexDecode32(manifestHashHex) ?: return null
         val normalizedManifestHex = hexEncode(manifestHash)
-        val expectedProgBytes = if (!expectedProgramId.isNullOrBlank()) {
-            decodeProgramId(expectedProgramId.trim()) ?: return null
-        } else {
-            null
-        }
+        val allowedProgBytes = decodeProgramIds(allowedProgramIds) ?: return null
         val manifestTxBytes = fetcher.fetchTransaction(normalizedManifestHex) ?: return null
         if (!txHashMatches(manifestTxBytes, manifestHash)) return null
         val decodedManifestTx = try {
@@ -982,7 +1144,7 @@ object LezChunk {
         } catch (_: IllegalArgumentException) {
             return null
         }
-        if (expectedProgBytes != null && !MessageDigest.isEqual(decodedManifestTx.programAccountId, expectedProgBytes)) {
+        if (!programAllowed(decodedManifestTx.programAccountId, allowedProgBytes)) {
             return null
         }
         val manifestIx = try {
@@ -991,7 +1153,7 @@ object LezChunk {
             return null
         }
         val manifest = (manifestIx as? Instruction.ManifestIx)?.manifest ?: return null
-        return manifest.totalSize
+        return manifest.originalSize
     }
 
     private sealed class PiecesOutcome {
