@@ -198,8 +198,10 @@ dependencies {
     // binding of the reference C libzstd, which is fuzzed continuously (OSS-Fuzz). Pinned. The Android AAR ships
     // libzstd-jni-<version>.so per ABI (arm64-v8a kept by abiFilters; 16 KB page aligned) and no other dependency.
     // Only decompression is used. The plain jar (macOS/Linux natives) runs the same code in the JVM unit tests.
-    implementation("com.github.luben:zstd-jni:1.5.7-29@aar")
-    testImplementation("com.github.luben:zstd-jni:1.5.7-29")
+    // 1.5.7-12 is the newest release whose AAR builds with compileSdk 36: from 1.5.7-13 on the AAR demands
+    // compileSdk 37 (an Android Gradle plugin upgrade). Same libzstd 1.5.7.
+    implementation("com.github.luben:zstd-jni:1.5.7-12@aar")
+    testImplementation("com.github.luben:zstd-jni:1.5.7-12")
     // JVM unit tests of the snapshot import (tar reader, RocksDB check, state swap); run with testDebugUnitTest
     testImplementation("junit:junit:4.13.2")
     // the real org.json for JVM tests (Android's own copy is only a stub there)
