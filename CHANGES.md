@@ -1,5 +1,15 @@
 # Changes
 
+## Android 0.5.53 (versionCode 64)
+
+- **ChunkTech format v2**: the browser reads v2 files (whole-file zstd, pieces up to 448 KiB) as well as v1, from the old
+  lez-chunk program `G6P3us…` and the new lean program `Gh1qTE…` (both listed in `app/lez04.json`). Pieces are checked
+  against the Merkle root before decompressing, decompression stops at the recorded size, and the file's SHA-256 is
+  checked after. zstd-jni 1.5.7-12 (newer releases need compileSdk 37).
+- RPC reply cap 512 KiB → 1 MiB (a full 448 KiB piece did not fit); the 8 MiB file cap also checks `original_size`.
+- Tests: `LezChunkV2Test` (spec vectors, refusals) and the real testnet v2 file as an offline fixture; live check
+  (LIVE_LEZ=1) loads it by CID.
+
 ## Android 0.5.52 (versionCode 63)
 
 - **Pages without a background are readable in the dark theme**: the browser drew its own dark background behind every
