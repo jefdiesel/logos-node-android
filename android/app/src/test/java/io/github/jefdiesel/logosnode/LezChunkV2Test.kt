@@ -309,9 +309,11 @@ class LezChunkV2Test {
     }
 
     @Test fun corruptedPieceIsRefusedBeforeDecompressing() {
-        val original = ("<li>item</li>\n".repeat(2000)).toByteArray(StandardCharsets.UTF_8)
+        // numbered lines: compresses, but not to a single 64-byte piece
+        val original = (0 until 2000).joinToString("") { "<li>item ${it * 7919 % 10007}</li>\n" }.toByteArray(StandardCharsets.UTF_8)
         val stored = Zstd.compress(original, 19)
         val (m, b) = manifestOf(stored, 64, original, 2, 1)
+        assertTrue("several pieces (${b.total})", b.total > 2)
         assertArrayEquals(original, LezChunk.verifyRawPieces(m, b.pieces))
         val bad = b.pieces.map { it.copyOf() }.also { it[1][0] = (it[1][0].toInt() xor 1).toByte() }
         try {
