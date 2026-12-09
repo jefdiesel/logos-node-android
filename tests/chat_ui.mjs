@@ -27,7 +27,7 @@ const w = await world(18570 + PS, 5);
 const NODE_PORT = 18596 + PS;
 procs.push(spawn("python3", [join(here, "fake_node_api.py"), String(NODE_PORT), "syncing"], { stdio: "ignore" }));
 const nodeMode = async (m) => (await fetch(`http://127.0.0.1:${NODE_PORT}/mode/${m}`, { method: "POST" })).text();
-const A = await app(w, 8111 + PS, w.NODES[0], { NODE_API: `http://127.0.0.1:${NODE_PORT}`, HISTORY_POLL: "1" }), B = await app(w, 8112 + PS, w.NODES[1]), C = await app(w, 8113 + PS, w.NODES[2]);
+const A = await app(w, 8111 + PS, w.NODES[0], { NODE_API: `http://127.0.0.1:${NODE_PORT}`, HISTORY_POLL: "1", MESSAGING_SEND_WAIT_SECONDS: "4" }), B = await app(w, 8112 + PS, w.NODES[1]), C = await app(w, 8113 + PS, w.NODES[2]);
 await person(w, B, "bob", "222333"); await person(w, C, "carol", "333444");
 A.pin = "111222"; A.session = (await A.call("/api/wallet/setup", { pin: A.pin })).d.session;
 
@@ -885,6 +885,79 @@ check("Details: not checked", (await js(`document.getElementById("pv-checked").t
 await js(`history.back(); true`); await sleep(200);
 await js(`history.back(); true`);
 await waitFor("back on the list", `!document.querySelector(".ov")`);
+// ---- no internet (a local mesh): the name service can't be reached; the messaging node forgets a send ----
+{
+  let nameMode = "pass"; const held = [];
+  const onPause = (e) => { const m = JSON.parse(e.data); if (m.method !== "Fetch.requestPaused" || !/\/api\/names\/rpc/.test(m.params.request.url)) return;
+    const q = m.params;
+    if (nameMode === "fail") cdp("Fetch.failRequest", { requestId: q.requestId, errorReason: "InternetDisconnected" });
+    else if (nameMode === "hang") held.push(q.requestId);
+    else cdp("Fetch.continueRequest", { requestId: q.requestId }); };
+  ws.addEventListener("message", onPause);
+  await cdp("Fetch.enable", { patterns: [{ urlPattern: "*/api/names/rpc*" }] });
+  const errBefore = errors.length;
+  nameMode = "hang";                                   // a name service that never answers
+  await load();                                        // the page opened again: no name read in it yet
+  if (await js(`!document.getElementById("v-locked").hidden`)) await unlock();
+  await js(`tellVisibility("visible").then(() => true)`);   // (the reload told the app "hidden": it would lock after the grace)
+  await click("#nav-msg");
+  await waitFor("Messages, with the name service unreachable", `document.querySelectorAll("#mg-rows .crow").length >= 1`, 20000);
+  await openChat("Bob (meetup)");
+  const typeIt = (t) => js(`(() => { const x = document.querySelector(".cmp textarea"); x.value = ${JSON.stringify(t)}; x.dispatchEvent(new Event("input")); return !document.querySelector(".cmp .go").disabled; })()`);
+  check("while bob's name is still being read: Send works from the text alone", await typeIt("sent with no name service"));
+  // what the line under the messages says from the press on, with the time (ms after the press)
+  await js(`(() => { const l = document.querySelector(".cmp-line"), t0 = performance.now(); window.__line = [];
+    const note = () => window.__line.push([Math.round(performance.now() - t0), l.hidden ? "(hidden)" : l.textContent]);
+    note(); new MutationObserver(note).observe(l, { childList: true, characterData: true, subtree: true, attributes: true }); return true; })()`);
+  await click(".cmp .go");
+  await sleep(8000);
+  const line = await js(`JSON.stringify(window.__line)`);
+  console.log("     composer line after the press, name service hanging:", line);
+  const said = JSON.parse(line).filter(([, t]) => t !== "(hidden)" && t !== "");
+  check("the name service hanging: 'Sending…' on the composer as the first thing, at once, then the result after the 5 s wait", said.length >= 2 && said[0][1] === "Sending…" && said[0][0] < 1500 && said[said.length - 1][0] < 9000 && /^Couldn't reach the name service/.test(said[said.length - 1][1]), line);
+  await waitFor("then: sent to bob's saved address, said in one plain line", `/^Couldn't reach the name service\\. Sent to Bob \\(meetup\\)'s saved address\\.$/.test(document.querySelector(".cmp-line").textContent) && document.querySelector(".cmp textarea").value === ""`, 15000);
+  await shot("sent-offline-saved-address");
+  await until("bob gets it, from alice's name, verified", async () => { await bob.sync(); const x = bob.messages("d:alice").find(y => y.text === "sent with no name service"); return x && bob.trust(x) === "ok"; });
+  nameMode = "fail";                                   // the name service refusing at once
+  await typeIt("and with the name service refusing");
+  await click(".cmp .go");
+  await waitFor("a refusing name service: sent to the saved address as well", `/^Couldn't reach the name service\\. Sent to Bob/.test(document.querySelector(".cmp-line").textContent) && document.querySelector(".cmp textarea").value === ""`, 15000);
+  nameMode = "pass"; for (const id of held.splice(0)) await cdp("Fetch.continueRequest", { requestId: id });
+  await cdp("Fetch.disable"); ws.removeEventListener("message", onPause);
+  const noise = errors.splice(errBefore).filter(e => !/names\/rpc|INTERNET_DISCONNECTED/.test(e)); errors.push(...noise);
+  // the messaging node forgets a send (it restarted): quiet "Sent? Not confirmed" with Send again, never a red Not sent
+  const mine = (t) => `[...document.querySelectorAll(".cv-in .bub")].find(b => b.innerText.includes(${JSON.stringify(t)}))`;
+  // the status line under that message (null when it has none: sent, inside a run)
+  const META = (t) => `(() => { let e = ${mine(t)}; e = e && e.nextElementSibling; while (e && !e.classList.contains("meta") && !e.classList.contains("bub")) e = e.nextElementSibling; return e && e.classList.contains("meta") ? e : null; })()`;
+
+  await w.control("sendmode/0", { mode: "silent" });
+  await typeIt("said while the runner restarts"); await click(".cmp .go");
+  await waitFor("no answer from the node: 'Sent? Not confirmed' and 'Send again', not red", `(() => { const e = ${META("said while the runner restarts")}; 
+    return !!e && !!e.querySelector(".unconf") && e.querySelector(".unconf").textContent === "Sent? Not confirmed" && !e.querySelector(".bad") && [...e.querySelectorAll("button")].map(x => x.textContent).join() === "Send again"; })()`, 25000);
+  await bigTargets("a message not confirmed");
+  await shot("sent-not-confirmed");
+  await w.control("sendmode/0", { mode: "ok" });
+  const again = await js(`(() => { const e = ${META("said while the runner restarts")}; const x = e.querySelector("button"); x.click(); return x.textContent + "|" + x.disabled; })()`);
+  check("Send again: 'Sending…' at once", again === "Sending…|true", again);
+  await waitFor("…then sent: no warning left", `(() => { const e = ${META("said while the runner restarts")}; return !e || !e.querySelector(".unconf, .bad, button"); })()`, 20000);
+  await sleep(1500); await bob.sync();
+  check("bob has it once (the same sealed message, kept once)", bob.messages("d:alice").filter(y => y.text === "said while the runner restarts").length === 1);
+  await w.control("sendmode/0", { mode: "silent" });
+  await typeIt("unanswered, then bob writes"); await click(".cmp .go");
+  await waitFor("not confirmed again", `(() => { const e = ${META("unanswered, then bob writes")}; return !!e && !!e.querySelector(".unconf"); })()`, 25000);
+  await w.control("sendmode/0", { mode: "ok" });
+  await sleep(1100); await bob.send("d:alice", "got it, thanks");
+  await waitFor("bob writes after it: it shows as sent, the warning gone", `document.querySelector(".cv-in").innerText.includes("got it, thanks") && (() => { const e = ${META("unanswered, then bob writes")}; return !e || !e.querySelector(".unconf"); })()`, 20000);
+  await w.control("sendmode/0", { mode: "error" });
+  await typeIt("this one the network refuses"); await click(".cmp .go");
+  await waitFor("a real error from the network: red 'Not sent', with Retry", `(() => { const e = ${META("this one the network refuses")}; return !!e && !!e.querySelector(".bad") && e.querySelector(".bad").textContent === "Not sent" && [...e.querySelectorAll("button")].some(x => x.textContent === "Retry"); })()`, 20000);
+  await shot("not-sent-error");
+  await w.control("sendmode/0", { mode: "ok" });
+  await js(`(() => { const e = ${META("this one the network refuses")}; [...e.querySelectorAll("button")].find(x => x.textContent === "Retry").click(); return true; })()`);
+  await waitFor("Retry with the network back: sent", `(() => { const e = ${META("this one the network refuses")}; return !e || !e.querySelector(".bad"); })()`, 20000);
+  await js(`history.back(); true`);
+  await waitFor("back on the list", `!document.querySelector(".ov")`);
+}
 // a lock clears all of it from the page (with Requests and Blocked filled in first)
 await click("#mg-me"); await stWait("Settings > Messages", "msg");
 await click("#mgs-go-blocked"); await mgsWait("Blocked", "blocked");

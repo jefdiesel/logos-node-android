@@ -2579,11 +2579,14 @@ def outbox_round():
             elif "propagated" in kinds and x["state"] == "sending":
                 x.update(state="propagated", at=now)
             elif now - x.get("posted", now) > SEND_WAIT:
-                # no last event: a node without reliability stops at propagated, and one that restarted forgot it
+                # no last event: a node without reliability stops at propagated, and one that restarted (on a local
+                # mesh the runner restarts on every network change) forgot the request, though the message most
+                # likely went out. Not "failed": only an "error" event says it wasn't sent. "unconfirmed" keeps
+                # its payload, so the page can offer "Send again" (the receiver drops the same payload twice).
                 if x["state"] == "propagated":
                     x.update(done=True, payload=None)
                 else:
-                    x.update(state="failed", at=now, error="no answer from the messaging network")
+                    x.update(state="unconfirmed", at=now, error="")
             else:
                 continue
             outbox_touch(item)
@@ -2833,7 +2836,7 @@ def messaging_post(path, body, req):
                 return 404, {"error": "That message isn't in the outbox any more."}
             again = 0
             for x in item["sends"]:
-                if x["state"] == "failed" and x.get("payload"):
+                if x["state"] in ("failed", "unconfirmed") and x.get("payload"):
                     x.update(state="queued", error="", rid=None, at=None)
                     again += 1
             if again:
@@ -2930,6 +2933,9 @@ def messaging_post(path, body, req):
                     if x.get("topic") in topics and x["state"] in ("queued", "failed") and x.get("payload"):
                         x.update(state="cancelled", payload=None, error="cancelled", at=time.time())
                         n += 1; hit = True
+                    elif x.get("topic") in topics and x["state"] == "unconfirmed" and x.get("payload"):
+                        x.update(payload=None)          # most likely gone already: it stays as it is, without "Send again"
+                        hit = True
                 if hit:
                     outbox_touch(item)
             if n:
@@ -3435,7 +3441,7 @@ def chat_restore(chat, replace_store):
         for r in chat.get("outbox") or []:
             if isinstance(r, dict) and _b64_ok(r.get("copy"), COPY_MAX) and r["copy"] not in have:
                 have.add(r["copy"])
-                states = [st if st in ("sent", "propagated", "failed") else "failed" for st in (r.get("states") or ["sent"])][:SENDS_MAX]
+                states = [st if st in ("sent", "propagated", "failed", "unconfirmed") else "failed" for st in (r.get("states") or ["sent"])][:SENDS_MAX]
                 item = {"n": outbox["next"], "copy": r["copy"], "at": str(r.get("at") or "")[:32],
                         "sends": [{"topic": "", "payload": None, "state": st, "error": "", "at": None, "done": True} for st in states]}
                 outbox["next"] += 1

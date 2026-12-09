@@ -626,7 +626,9 @@ print(json.dumps([[i.get("k"), i["read"]] for i in server.inbox["items"]]))`, jo
   await until("70 strangers claiming 70 unregistered names are sorted", async () => { await q.sync(); return !(await qitems()).some(i => !i.k); }, 20000);
   for (let i = 0; i < 6; i++) await q.sync();
   check("claimed names that weren't read count against the caps (only the oldest 10 are held unread): 60 requests, 10 dropped", q.requests().length === CORE.REQ.SENDERS + CORE.REQ.HOLD && q.dropped().caps === 10, [q.requests().length, q.dropped()]);
-  check("names read in the background: at most 3 a day here (20 by default)", calls.length === 3 && new Set(calls).size === 3, calls);
+  // (quinn's own name is read once a page as well, until the saved chats keep its link for no internet: keepReadings)
+  const strangers = calls.filter(n => n !== "quinn");
+  check("names read in the background: at most 3 a day here (20 by default), and my own name at most once", strangers.length === 3 && new Set(strangers).size === 3 && calls.length - strangers.length <= 1, calls);
   await q.checkRequests(100);
   const asked = calls.length;
   await q.checkRequests(100);
@@ -1337,6 +1339,28 @@ print(json.dumps(res))`);
     Buffer.from(pRaw.payload, "base64")[0] === 2 && Buffer.from(pRaw.payload, "base64").length === 17033);
   check("both sides now report Post-quantum: on (last message each way was v2)",
     p.isPostQuantum("d:quinn") && q.isPostQuantum("d:paula"));
+
+  // no internet (a local mesh: the name service can't be reached): quinn's pinned post-quantum key, kept in paula's
+  // saved chats by her syncs, still seals v2 to the saved address
+  await p.sync();
+  const keptEk = p.savedPqEk(p.pinnedPq("quinn"));
+  check("paula's saved chats keep quinn's full post-quantum key, under the pinned hash", keptEk !== null && hex(keptEk) === hex(pqQ.ek));
+  const pOff = await chatOf(w, P);
+  pOff.lookupWait = 300; pOff.resolveRaw = () => Promise.reject(new Error("no route to the name service")); pOff.chain.clear();
+  let offInfo = {};
+  await pOff.send("d:quinn", "pq with no name service", offInfo);
+  let qOff = null;
+  await until("quinn gets paula's message sent with no name service", async () => {
+    qOff = (await Q.call("/api/messages/inbox")).d.items.find(i => { const o = MC.openMessage(Q.id.secretKey, Buffer.from(i.payload, "base64"), pqQ.dk); return o && o.text === "pq with no name service"; });
+    return !!qOff;
+  });
+  check("…to the saved address, post-quantum (0x02), no classic fallback said", JSON.stringify(offInfo.saved) === '["quinn"]' && JSON.stringify(offInfo.classic) === "[]" && Buffer.from(qOff.payload, "base64")[0] === 2, offInfo);
+  const keptPq = pOff.store.pq; pOff.store.pq = { [pOff.pinnedPq("quinn")]: "00".repeat(1184) };
+  offInfo = {};
+  await pOff.send("d:quinn", "with a kept key that isn't quinn's", offInfo);
+  check("a kept key that doesn't hash to the pin is never used: classic (v1), and said so", JSON.stringify(offInfo.classic) === '["quinn"]' && pOff.messages("d:quinn").filter(m => m.dir === "out").pop().wireV === 1, offInfo);
+  pOff.store.pq = keptPq;
+  await p.sync(); await p.loadStore();
 
   // v1 fallback: bob only publishes msg (no msg.pq.*) -> paula sends v1 and isPostQuantum is false
   await p.startDirect("bob");

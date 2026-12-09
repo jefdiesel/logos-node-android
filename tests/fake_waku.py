@@ -13,7 +13,10 @@ back, gets what it missed ("history"). The control port: POST /down/<i>, /up/<i>
 subscriptions start again), /init/<i> (a restart, then /messaging answers 404 "not available while
 initializing" for {"seconds"}, default 3), /dup/<i> (deliver the last record again), /inject/<i> with
 {"topic", "payload"} (deliver anything); GET /sent (count of messages on the network), GET /subs/<i>
-(a node's subscriptions) and GET /posts/<i> (when each message was posted to a node, and its topic). As on a real node, a send subscribes the sender to the topic, so it gets its own
+(a node's subscriptions) and GET /posts/<i> (when each message was posted to a node, and its topic);
+POST /sendmode/<i> with {"mode"}: "ok" (as above), "silent" (the message goes out, but no send events come back:
+a runner that restarted and forgot the request), "slow" (as "ok", but the events only come 2 s later: a /restart
+meanwhile forgets them, as a real runner restarting mid-send does) or "error" (it doesn't go out; one "error" event). As on a real node, a send subscribes the sender to the topic, so it gets its own
 message back.
 """
 import base64, hashlib, http.server, json, re, sys, threading, time
@@ -26,6 +29,7 @@ network = []                      # every message ever sent: {"hash", "topic", "
 class Node:
     def __init__(self, port):
         self.port, self.server, self.running = port, None, False
+        self.mode = "ok"                  # how sends answer (POST /sendmode/<i>); a restart doesn't change it
         self.reset()
 
     def reset(self):
@@ -88,7 +92,12 @@ class Node:
                         return self.out(200, out)
                     m = re.match(r"^/messaging/v1/events/send/(.+)$", self.path)
                     if m:
-                        st = node.sends.pop(m.group(1), None)
+                        st = node.sends.get(m.group(1))
+                        if st and st.get("after", 0) > time.time():   # "slow": not there yet
+                            st = None
+                        if st:
+                            node.sends.pop(m.group(1), None)
+                            st = {k: v for k, v in st.items() if k != "after"}
                         return self.out(200, st) if st else self.out(404, text="No send events for requestId: " + m.group(1))
                 return self.out(404, text="not found")
 
@@ -117,6 +126,10 @@ class Node:
                             return self.out(400, text="bad message")
                         ts = time.time_ns()
                         node.posts.append([time.time(), body["contentTopic"]])
+                        if node.mode == "error":                        # not sent: an error event only
+                            rid = hashlib.sha256(str(ts).encode()).hexdigest()[:32]
+                            node.sends[rid] = {"requestId": rid, "events": [{"kind": "error", "messageHash": "", "error": "no peers to send to", "timestamp": ts}]}
+                            return self.out(200, {"requestId": rid})
                         h = "0x" + hashlib.sha256(body["contentTopic"].encode() + raw + str(ts).encode()).hexdigest()
                         msg = {"hash": h, "topic": body["contentTopic"], "payload": base64.b64encode(raw).decode(), "ts": ts}
                         network.append(msg)
@@ -125,9 +138,13 @@ class Node:
                             if other.running and msg["topic"] in other.subs:
                                 other.deliver(msg, "live")
                         rid = hashlib.sha256(h.encode()).hexdigest()[:32]
+                        if node.mode == "silent":                       # went out; its events are lost
+                            return self.out(200, {"requestId": rid})
                         node.sends[rid] = {"requestId": rid, "events": [
                             {"kind": "propagated", "messageHash": h, "error": "", "timestamp": ts},
                             {"kind": "sent", "messageHash": h, "error": "", "timestamp": ts}]}
+                        if node.mode == "slow":                         # its events come 2 s later (a restart meanwhile loses them)
+                            node.sends[rid]["after"] = time.time() + 2
                         return self.out(200, {"requestId": rid})
                 return self.out(404, text="not found")
 
@@ -152,7 +169,7 @@ class Control(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
 
     def do_POST(self):
-        m = re.match(r"^/(down|up|restart|dup|inject|init)/(\d+)$", self.path)
+        m = re.match(r"^/(down|up|restart|dup|inject|init|sendmode)/(\d+)$", self.path)
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
         node = nodes[int(m.group(2))]
         act = m.group(1)
@@ -171,6 +188,9 @@ class Control(http.server.BaseHTTPRequestHandler):
             with lock:
                 node.reset()
                 node.init_until = time.time() + float((body or {}).get("seconds", 3))
+        elif act == "sendmode":
+            with lock:
+                node.mode = (body or {}).get("mode", "ok")
         elif act == "inject":
             with lock:
                 ts = time.time_ns()

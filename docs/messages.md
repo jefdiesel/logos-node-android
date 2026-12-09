@@ -236,6 +236,16 @@ each one. Under your message a clock means it's waiting or on its way, one tick 
 they're online; the app can't tell when they read it. A message written while you're offline waits and goes
 when you're back. Message details (tap a message) show the state for each recipient.
 
+**Sent? Not confirmed** (grey, with **Send again**) means the messaging node never answered for it, usually because
+it restarted (on a local mesh it does at every network change); the message most likely went. Send again sends the
+same sealed message, which the other phone keeps once. It shows as sent once that person writes in the chat after
+it. Only an error from the network is **Not sent**.
+
+With no internet (a local mesh) the name service can't be reached. A contact whose messaging address is saved on
+this phone is then sent to that address, post-quantum as usual (the saved chats keep each contact's post-quantum
+key with the pin), and the line above the message box says so; someone with no saved address can't be written to
+until the name service is reached again.
+
 ## Limits
 
 - The unread count that the Android app can show (`messaging_inbox_count()`) counts incoming messages the

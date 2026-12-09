@@ -121,6 +121,7 @@ body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
 .meta.out{align-self:flex-end;justify-content:flex-end}.meta.in{align-self:flex-start}
 .meta .bad{color:var(--bad);font-weight:600}.meta .warn{color:var(--warn);font-weight:600}
 .meta button{min-height:44px;padding:0 14px;font-size:13px;font-weight:600;color:var(--bad);border-color:var(--bad);border-radius:999px}
+.meta .unconf{color:var(--dim)}.meta button.again{color:var(--ink);border-color:var(--line);font-weight:550}
 .meta.note-w{font-size:13px;color:var(--warn)}.meta .ic{color:var(--dim)}
 .cv-empty{margin:auto;text-align:center;color:var(--dim);font-size:14px;padding:30px 20px;max-width:320px}
 .cv-empty .av{margin:0 auto 12px}
@@ -132,6 +133,7 @@ body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
 .cmp .go{width:46px;height:46px;min-height:46px;border-radius:50%;padding:0;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);display:inline-flex;align-items:center;justify-content:center;flex:none}
 .cmp .go:disabled{background:var(--field);border-color:var(--line);color:var(--dim);opacity:1}
 .cmp .count{font-size:11.5px;color:var(--dim);align-self:center}
+.cmp-line{flex:none;margin:0;padding:8px 16px;background:var(--card);border-top:1px solid var(--line);font-size:13.5px;color:var(--dim);overflow-wrap:anywhere}.cmp-line.bad{color:var(--bad)}
 .cmp-note{flex:none;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);font-size:14px;color:var(--dim);text-align:center}
 .cmp-note button{margin-left:8px;min-height:44px;font-size:13px;padding:4px 14px}
 .pv-scroll{flex:1;overflow-y:auto;padding:16px 16px 40px}.pv-in{max-width:520px;margin:0 auto}
@@ -870,8 +872,11 @@ function openConvo(id, fromNew = false) {
   const count = el("span", { className: "count", hidden: true });
   const cmp = el("form", { className: "cmp" }, el("div", { className: "wrap" }, ta, count, go));
   const note = el("div", { className: "cmp-note", hidden: true });
-  const box = el("div", { className: "ov", role: "dialog", ariaModal: "true" }, el("div", { className: "ov-top bar" }, back, who), ban, scroll, cmp, note);
-  cv.node = { box, who, ban, inner, scroll, ta, go, cmp, note, count, blocker: null };
+  // what the last press of Send came to, when there is something to say (sending slowly, sent to a saved address
+  // because the name service couldn't be reached, not sent and why): one plain line right on the composer
+  const line = el("p", { className: "cmp-line", role: "status", hidden: true });
+  const box = el("div", { className: "ov", role: "dialog", ariaModal: "true" }, el("div", { className: "ov-top bar" }, back, who), ban, scroll, line, cmp, note);
+  cv.node = { box, who, ban, inner, scroll, ta, go, cmp, note, line, count, blocker: null };
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 3, 150) + "px";
     go.disabled = !ta.value.trim() || !!cv.node.blocker; const left = MAX_TEXT - ta.value.length;
     count.hidden = left > 200; count.textContent = String(left); };
@@ -885,18 +890,27 @@ function openConvo(id, fromNew = false) {
   renderConvo(true); checkSend(true);
   if (!matchMedia("(pointer:coarse)").matches) ta.focus();
 }
+/** The composer's one line: `cls` "" (plain) or "bad"; no text hides it. */
+function cmpLine(n, text, cls = "") { if (!n || !n.line) return; n.line.className = "cmp-line" + (cls ? " " + cls : ""); n.line.textContent = text || ""; n.line.hidden = !text; }
+const namesSaid = list => list.length < 2 ? list.join("") : list.slice(0, -1).join(", ") + " and " + list[list.length - 1];
 async function sendNow() {
   const n = cv.node; if (!n) return;
   const text = n.ta.value;
   if (!text.trim() || n.blocker) return;
   n.go.disabled = true;
+  cmpLine(n, "Sending…");                             // at once: reading names first can take a moment (5 s with no internet)
   try {
-    await chat.send(cv.id, text);
+    const info = {};
+    await chat.send(cv.id, text, info);
     n.ta.value = ""; n.ta.style.height = ""; n.count.hidden = true;
+    const saved = (info.saved || []).map(x => chat.label(x)), classic = (info.classic || []).map(x => chat.label(x));
+    cmpLine(n, !saved.length ? "" : "Couldn't reach the name service. Sent to " + namesSaid(saved) + "'s saved address"
+      + (classic.length ? ", without the post-quantum layer this time." : "."));
     renderConvo(true);
   } catch (e) {
     if (e.status === 401) return lockedNow();
-    if (e.code) checkSend(false); else sheetNote("Not sent", e.message || "The message wasn't sent.");
+    cmpLine(n, "Not sent: " + (e.message || "the message wasn't sent."), "bad");
+    if (e.code) checkSend(false);
   } finally { if (cv.node) cv.node.go.disabled = !cv.node.ta.value.trim() || !!cv.node.blocker; }
 }
 /** Whether this chat can send now: a banner or a note instead of the composer when it can't. */
@@ -955,12 +969,16 @@ function renderWho() {
   n.who.replaceChildren(convoIcon(c, 40),
     el("span", { className: "t" }, el("b", { textContent: chat.title(c) }), el("small", { className: cls, textContent: sub })));
 }
-const STATES = { queued: "Waiting to send", sending: "Sending", propagated: "Sent", sent: "Sent", failed: "Not sent", cancelled: "Not sent: cancelled" };
+const STATES = { queued: "Waiting to send", sending: "Sending", propagated: "Sent", sent: "Sent", failed: "Not sent", cancelled: "Not sent: cancelled", unconfirmed: "Sent? Not confirmed" };
+// "unconfirmed": the messaging node never answered for it (it restarted, as on a local mesh at each network change);
+// it most likely went. Quiet (grey, "Send again"), never red: only a real error from the network is "Not sent".
+// A later message from them in the chat counts as the answer (chat.sendStates).
 function sendState(m) {
-  const s = m.sends.map(x => x.state);
+  const s = chat.sendStates(m);
   if (s.includes("cancelled")) return { text: "Not sent: cancelled", bad: true, cancelled: true };
   if (s.includes("failed")) return { text: "Not sent", bad: true };
   if (s.every(x => x === "sent" || x === "propagated")) return { done: true, label: "Sent", bad: false };
+  if (s.every(x => x === "sent" || x === "propagated" || x === "unconfirmed")) return { unconfirmed: true, text: "Sent? Not confirmed", label: "Sent? Not confirmed", bad: false };
   return { wait: true, label: status && status.node.reachable === false ? "Sends when you're back online" : "Sending", bad: false };
 }
 function renderConvo(toBottom = false) {
@@ -999,12 +1017,23 @@ function renderConvo(toBottom = false) {
       const meta = el("div", { className: "meta " + m.dir }, el("span", { textContent: new Date(m.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }));
       if (st) {
         if (st.bad) meta.append(el("span", { className: "bad", textContent: st.text }));
+        else if (st.unconfirmed) meta.append(el("span", { className: "unconf", textContent: st.text }));
         else { const ic = svg(st.done ? P.tick : P.clock, 15); ic.setAttribute("role", "img"); ic.setAttribute("aria-label", st.label); ic.title = st.label; meta.append(ic); }
         if (st.bad && !st.cancelled && m.sends.some(x => x.state === "failed" && x.resend)) {
           const r = el("button", { type: "button", textContent: "Retry" });
           r.addEventListener("click", async () => {
             r.disabled = true;
             try { await chat.retry(m.n); } catch (e) { if (e.status === 401) return lockedNow(); if (e.code) checkSend(true); sheetNote("Not sent", e.message || "The message wasn't sent."); }
+            renderConvo();
+          });
+          meta.append(r);
+        }
+        else if (st.unconfirmed && m.sends.some(x => x.state === "unconfirmed" && x.resend)) {
+          // the same sealed message again (the receiver keeps it once); "Sending…" at once, then its state
+          const r = el("button", { type: "button", className: "again", textContent: "Send again" });
+          r.addEventListener("click", async () => {
+            r.disabled = true; r.textContent = "Sending…";
+            try { await chat.retry(m.n); } catch (e) { if (e.status === 401) return lockedNow(); if (e.code) checkSend(true); cmpLine(cv.node, "Not sent: " + (e.message || "the message wasn't sent."), "bad"); }
             renderConvo();
           });
           meta.append(r);
@@ -1079,6 +1108,7 @@ function details(m) {
       const one = m.to.length === 1, who = one ? chat.label(m.to[0].name || "k:" + m.to[0].key) : "they", st = sendState(m);
       const reads = " This app can't tell when " + who + (one ? " reads" : " read") + " it.";
       help = (st.bad ? "Not sent."
+        : st.unconfirmed ? "Sent, most likely, but the messaging network never confirmed it (its node restarted, or didn't answer). Send again if you're not sure: " + who + (one ? " gets" : " get") + " it once, not twice." + reads
         : st.done && m.sends.every(x => x.state === "sent") ? "Sent. The network holds it so " + who + (one ? " gets" : " get") + " it next time they're online." + reads
         : st.done ? "Sent: it reached the network." + reads
         : status && status.node.reachable === false ? "Not sent yet. It goes when you're back online." : "Sending.") + " " + help;

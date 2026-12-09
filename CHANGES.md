@@ -11,6 +11,21 @@
 - Where the LEZ account came from, "Private: not on this phone yet" and Remove moved under "About this LEZ account"
   (closed) at the bottom.
 - A scanned LEZ 0.4.1 Receive code (66-hex key) is read as a LEZ account; only the rc3 form (64-hex) was before.
+- **Chat Send with no internet (local mesh)**: when the name service can't be reached (or doesn't answer within 5 s),
+  a contact with a saved (pinned) address is sent to that address, and one line on the composer says so ("Couldn't
+  reach the name service. Sent to android's saved address."). It stays post-quantum (v2): the saved chats keep each
+  contact's full post-quantum key next to the pin (used only if it hashes to the pinned hash); with none kept yet the
+  line adds "without the post-quantum layer this time". A contact with nothing saved is never sent to offline:
+  "Not sent: …" says why. A changed address still needs accepting. The own name's link is kept from the last reading,
+  so offline messages still come from the name (not a nameless address). The Send button never waits on a name
+  lookup, "Sending…" shows at once, and a send that fails always says why on the composer. Name reads in the
+  background (unknown senders, requests, queued-send checks) give up after 5 s as well, so a name service that never
+  answers can't hold up syncing or a send's result.
+- **"Sent? Not confirmed" instead of a false "Not sent"**: a send the messaging node never answers for (its runner
+  restarted, as on a mesh at each network change) is no longer marked failed after 150 s. It shows grey "Sent? Not
+  confirmed" with "Send again" (the receiver keeps the same message once), and turns to sent once that person writes
+  in the chat after it (by when it arrived here, not the other phone's clock). Only a real error from the network
+  shows red "Not sent".
 
 ## Android 0.5.54 (versionCode 65)
 

@@ -238,6 +238,7 @@ export class Chat {
     this.unread = new Set();
     this.inAfter = 0; this.outAfter = 0; this.outSince = 0;
     this.chain = new Map();                // name -> { registered, key, avatar, color, display, at }
+    this.lookupWait = 5000;                // ms a send waits for the name service before going on without it (lookupSoon)
     this.failed = new Map();               // name -> when reading it from the chain last failed
     this.tags = new Map();                 // n -> the server's sort of an incoming message: "c" chat, "r" request, "" not yet
     this.own = new Set();                  // n of incoming copies of my own messages
@@ -266,7 +267,15 @@ export class Chat {
   /** What goes in `from` on the wire: my LNS name once its msg entry is this phone's address (read on chain),
    *  otherwise the stand-in for a sender with no name. A name typed in but not linked is never used. */
   fromName() { return this.nameLinked() ? this.me.name : nameless(this.me.public); }
-  nameLinked() { const c = this.me.name && this.chain.get(this.me.name); return Boolean(c && c.key === this.me.public); }
+  /** With no reading of my name on this page yet (no internet: the name service can't be reached), the last
+   *  reading that linked it, kept in the store (store.me, keepReadings), stands in for it. */
+  nameLinked() {
+    const n = this.me.name; if (!n) return false;
+    const c = this.chain.get(n);
+    if (c) return c.key === this.me.public;
+    const saved = this.store && this.store.me;
+    return Boolean(saved && saved.name === n && saved.key === this.me.public);
+  }
 
   // -- store --
   async loadStore() {
@@ -332,6 +341,15 @@ export class Chat {
                   display: typeof texts.display === "string" ? texts.display.slice(0, 64) : "", at: Date.now() };
     this.chain.set(pid, out);
     return out;
+  }
+  /**
+   * lookup, given up after `lookupWait` ms: throws { code: "offline" } then (with no internet, on a local mesh, the
+   * name service may never answer; a send mustn't wait for it). The read still lands in the cache if it comes later.
+   */
+  lookupSoon(pid, fresh = false, bg = false) {
+    let t;
+    const late = new Promise((_, no) => { t = setTimeout(() => no(Object.assign(new Error("Couldn't reach the name service."), { code: "offline" })), this.lookupWait); });
+    return Promise.race([this.lookup(pid, fresh, bg), late]).finally(() => clearTimeout(t));
   }
   chainOf(pid) { return isAddressId(pid) ? { registered: false, address: true, key: pid.slice(2), pqEk: null, pqHash: null } : this.chain.get(pid) || null; }
 
@@ -567,10 +585,10 @@ export class Chat {
     const unknown = [...new Set(all.filter(each(m => !isAddressId(m.sender) && !this.chainOf(m.sender)
       && !((this.profile(m.sender) || {}).keys || []).some(k => k.key === m.senderKey)
       && (m.n < this.sortFrom || this.isContactName(m.sender)))).map(m => m.sender))];
-    for (const pid of unknown) {
-      if (Date.now() - (this.failed.get(pid) || 0) < 30000) continue;
-      try { await this.lookup(pid, false, true); this.failed.delete(pid); } catch (e) { this.failed.set(pid, Date.now()); }
-    }
+    // (all at once, each given up after lookupWait: with no internet the name service may never answer, and a sync
+    // that waited on it would hold up everything after it, a send's result included)
+    await Promise.all(unknown.filter(pid => Date.now() - (this.failed.get(pid) || 0) >= 30000).map(pid =>
+      this.lookupSoon(pid, false, true).then(() => { this.failed.delete(pid); }, () => { this.failed.set(pid, Date.now()); })));
     if (await this.sortIncoming()) changed = true;
     all = this.storeOk ? all.filter(m => this.chatN.has(m.n) && !this.reqEver.has(m.n) && !this.wasDropped.has(m.n)) : [];
     // chats for people who wrote first: from before Requests, or someone already known (their chat was deleted
@@ -601,7 +619,42 @@ export class Chat {
     // a blocked sender's messages count as read straight away
     const quiet = fresh.filter(m => this.chatN.has(m.n) && !this.bad.has(m.n)).filter(each(m => this.unread.has(m.n) && this.convo(this.threadOf(m)) && this.isBlocked(this.convo(this.threadOf(m)))));
     if (quiet.length) await this.markRead(null, quiet.map(m => m.n));
+    // my own name, read once a page while what's kept for no internet doesn't match it yet (keepReadings)
+    const meName = this.me.name, kept = this.store.me;
+    if (meName && this.storeOk && this.hadBlob && !this.chain.get(meName) && !(kept && kept.name === meName && kept.key === this.me.public)
+        && Date.now() - (this.failed.get(meName) || 0) >= 30000) {
+      try { await this.lookupSoon(meName, false, true); this.failed.delete(meName); } catch (e) { this.failed.set(meName, Date.now()); }
+    }
+    await this.keepReadings();
     return changed;
+  }
+  /**
+   * Keeps in the saved chats what a send needs with no internet (the name service can't be reached; send() then goes
+   * to the pinned address): whether my name's msg entry is this phone's address (store.me, for fromName), and the
+   * full post-quantum key of each contact's pinned address (store.pq, by its hash: a pin keeps only the hash; a key
+   * that doesn't hash to it is never used, savedPqEk). From this page's chain readings; written only on a change.
+   */
+  async keepReadings(bg = true) {
+    if (!this.storeOk || !this.hadBlob) return;      // (never makes saved chats just for this: with none, there's no one to write to)
+    const st = this.store, mine = this.me.name ? this.chain.get(this.me.name) : null;
+    const meNow = mine ? (mine.key === this.me.public ? { name: this.me.name, key: this.me.public } : null) : undefined;   // undefined: not read
+    const meChange = meNow !== undefined && JSON.stringify(meNow) !== JSON.stringify(st.me || null);
+    const want = dict(), prev = dict(st.pq);
+    for (const pid of Object.keys(st.profiles || {})) {
+      const h = this.pinnedPq(pid); if (!h) continue;
+      if (this.savedPqEk(h)) { want[h] = prev[h]; continue; }
+      const c = this.chain.get(pid);
+      if (c && c.pqEk && c.pqHash === h) want[h] = toHex(c.pqEk);
+    }
+    const pqChange = Object.keys(want).length !== Object.keys(prev).length || Object.keys(want).some(h => prev[h] !== want[h]);
+    if (!meChange && !pqChange) return;
+    try { await this.mutate(s => { if (meChange) { if (meNow) s.me = meNow; else delete s.me; } if (pqChange) s.pq = Object.assign({}, want); }, bg); } catch (e) {}
+  }
+  /** The post-quantum key kept for a pinned hash (keepReadings), or null; only a key that hashes to it. */
+  savedPqEk(hash) {
+    const hx = hash && own(this.store.pq, hash);
+    if (typeof hx !== "string") return null;
+    try { const ek = fromHex(hx); return toHex(sha256(ek)) === hash ? ek : null; } catch (e) { return null; }
   }
 
   // -- requests --
@@ -882,7 +935,7 @@ export class Chat {
    */
   async readClaim(name, bg) {
     let c;
-    try { c = await this.lookup(name, false, bg); this.failed.delete(name); } catch (e) { this.failed.set(name, Date.now()); return false; }
+    try { c = await this.lookupSoon(name, false, bg); this.failed.delete(name); } catch (e) { this.failed.set(name, Date.now()); return false; }
     try {
       await this.mutate(s => {
         const q = s.req = Object.assign({}, s.req), names = dict(q.names);
@@ -998,6 +1051,24 @@ export class Chat {
              wireV: c.wireV === 2 ? 2 : 1,
              sends: item.sends.map(x => ({ state: x.state, error: x.error || "", at: x.at, resend: x.resend !== false })) };
   }
+  /**
+   * Each send's state as the page shows it: "unconfirmed" (the messaging node gave no answer: it most likely
+   * restarted, as it does on a local mesh at each network change, and forgot the send; the message most likely went)
+   * counts as "sent" once that recipient wrote in this chat after it. Nothing in the protocol confirms delivery
+   * (no receipts), so a later message from them is the only sign.
+   */
+  sendStates(m) {
+    const states = (m.sends || []).map(x => x.state);
+    if (!states.includes("unconfirmed")) return states;
+    // (after it by this phone's clock: when theirs arrived, not the time their phone put on it, which may be behind)
+    const later = this.messages(this.threadOf(m)).filter(x => x.dir === "in" && (x.received || x.ts) > m.ts && this.trust(x) !== "unverified");
+    return states.map((st, i) => {
+      if (st !== "unconfirmed") return st;
+      const t = (m.to || [])[i];                     // (sends and `to` are in the same order)
+      const from = x => !t || (t.name ? x.sender === t.name : x.senderKey === t.key);
+      return later.some(from) ? "sent" : st;
+    });
+  }
   /** Whether the last message each way in this conversation used Names Messages v2 (post-quantum). */
   isPostQuantum(id) {
     const list = this.messages(id);
@@ -1066,7 +1137,9 @@ export class Chat {
 
   /**
    * Why sending to this conversation can't happen right now, or null: { code, name, text }.
-   * Reads each named member's key on chain (cached a minute).
+   * Reads each named member's key on chain (cached a minute), all at once, each given up after `lookupWait`.
+   * A name that couldn't be read is { code: "offline", names }, returned only when nothing else stands in the way:
+   * send() then goes to the address pinned for it (sendTargets), or says why not.
    */
   async sendBlocker(id, fresh = false, bg = false) {
     const convo = this.convo(id);
@@ -1075,11 +1148,12 @@ export class Chat {
     if (this.isBlocked(convo)) { const pid = this.peer(convo); return { code: "blocked", name: pid, text: "You blocked " + this.label(pid) + "." }; }
     const bk = this.blockedKeyOf(convo);
     if (bk) return { code: "blocked-key", key: bk, text: "You blocked this messaging address." };
-    for (const m of convo.members) {
+    const reads = await Promise.all(convo.members.map(m => m.name ? this.lookupSoon(m.name, fresh, bg).then(c => ({ c }), () => ({ c: null })) : null));
+    let offline = null;
+    for (const [i, m] of convo.members.entries()) {
       if (!m.name) continue;                              // an address: nothing to check on chain
-      const name = m.name;
-      let c;
-      try { c = await this.lookup(name, fresh, bg); } catch (e) { return { code: "offline", name, text: "Couldn't reach the name service." }; }
+      const name = m.name, c = reads[i].c;
+      if (!c) { offline = offline || { code: "offline", name, names: [], text: "Couldn't reach the name service." }; offline.names.push(name); continue; }
       if (!c.registered) return { code: "unregistered", name, text: name + " isn't a registered name any more." };
       if (!c.key) return { code: "nokey", name, text: name + " has turned off messages." };
       const pinned = this.pinned(name), pinnedPq = this.pinnedPq(name);
@@ -1090,15 +1164,19 @@ export class Chat {
         return { code: "changed-checked", name, text: name + "'s messaging address changed since you checked it." };
       }
     }
-    return null;
+    return offline;
   }
   /**
    * The address to seal to for each member, checked again synchronously right before sealing: the convo still
    * there and not blocked; for a name, its pinned address (or, at first contact, the one just read on chain),
    * and the chain's current reading still that same address (and v2 PQ key hash). Throws { code } like sendBlocker otherwise.
    * (A retry resends the payload sealed at the time; nothing is sealed again.)
+   * `offline`: the names the name service couldn't be read for just now (sendBlocker). For each, with no reading this
+   * session, the pinned address is used (a reading still in memory must agree with it, as above), with the pinned
+   * post-quantum key kept in the store (savedPqEk), else classic (v1) sealing; such a target is marked `saved` (and
+   * `classic` when a post-quantum key is pinned but none was kept). A name with nothing pinned is never sent to without a reading: { code: "offline-new" }.
    */
-  sendTargets(id) {
+  sendTargets(id, offline = []) {
     const convo = this.convo(id), fail = (code, text) => { throw Object.assign(new Error(text), { code }); };
     if (!convo) fail("gone", "This chat was deleted.");
     if (convo.unverified) fail("unverified", "You can't reply here.");
@@ -1107,25 +1185,38 @@ export class Chat {
     return convo.members.map(m => {
       if (!m.name) return { name: null, key: m.key, pqEk: null, pqHash: null };
       const c = this.chain.get(m.name), pinned = this.pinned(m.name), pinnedPq = this.pinnedPq(m.name);
+      if (offline.includes(m.name) && !pinned) fail("offline-new", "The name service can't be reached, and no messaging address is saved for " + m.name + " on this phone yet. It can be sent once the name service is reached.");
+      if (offline.includes(m.name) && !c) {
+        const ek = this.savedPqEk(pinnedPq);           // the pinned post-quantum key, kept from an earlier reading
+        return { name: m.name, key: pinned, pqEk: ek, pqHash: ek ? pinnedPq : null, saved: true, classic: Boolean(pinnedPq) && !ek };
+      }
       if (!c || !c.registered || !c.key) fail("offline", "Couldn't read " + m.name + " from the name service.");
       if (pinned && (c.key !== pinned || (c.pqHash || null) !== pinnedPq)) {
         fail(this.isChecked(m.name) ? "changed-checked" : "changed", m.name + "'s messaging address changed.");
       }
-      return { name: m.name, key: pinned || c.key, pqEk: c.pqEk || null, pqHash: c.pqHash || null };
+      return { name: m.name, key: pinned || c.key, pqEk: c.pqEk || null, pqHash: c.pqHash || null, saved: offline.includes(m.name) };
     });
   }
-  /** Seals `text` to every member, keeps an encrypted copy, and hands both to the server's sender. */
-  async send(id, text) {
+  /**
+   * Seals `text` to every member, keeps an encrypted copy, and hands both to the server's sender. `info` (optional)
+   * gets `saved`: the names sent to their pinned address because the name service couldn't be reached, and `classic`:
+   * those of them sealed without their pinned post-quantum key (none kept on this phone yet).
+   */
+  async send(id, text, info = {}) {
     if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) throw new Error("A message is 1 to " + MAX_TEXT + " characters.");
+    // the members' names and my own read at once: with no internet each gives up after lookupWait, not one after another
+    const mine = this.me.name ? this.lookupSoon(this.me.name).catch(() => null) : null;   // (for fromName; kept for no internet by sync: keepReadings)
     const why = await this.sendBlocker(id);
-    if (why) throw Object.assign(new Error(why.text), { code: why.code });
-    if (this.me.name) { try { await this.lookup(this.me.name); } catch (e) {} }
+    await mine;
+    if (why && why.code !== "offline") throw Object.assign(new Error(why.text), { code: why.code });
     // From here to the last seal nothing awaits: the check sees exactly the state the seals use, so a chain read
     // finishing meanwhile (opening the chat, a sync) can't slip a new, unaccepted address in.
-    const targets = this.sendTargets(id);
+    const targets = this.sendTargets(id, why ? why.names : []);
+    info.saved = targets.filter(t => t.saved).map(t => t.name);
+    info.classic = targets.filter(t => t.saved && t.classic).map(t => t.name);
     const ts = Date.now(), to = [], ids = [], sends = [], from = this.fromName();
     let allV2 = targets.length > 0;
-    for (const { name, key, pqEk, pqHash } of targets) {
+    for (const { name, key, pqEk, pqHash } of targets) {   // (pqEk null: classic sealing, v1)
       const sealed = pqEk
         ? sealV2({ to: fromHex(key), toEk: pqEk, from, fromSecret: this.me.secret, text, ts })
         : sealPadded({ to: fromHex(key), from, fromSecret: this.me.secret, text, ts });
@@ -1176,7 +1267,7 @@ export class Chat {
         seen.add(t.name);
         if (now - (this.guarded.get(t.name) || 0) < 15000) continue;
         this.guarded.set(t.name, now);
-        let c; try { c = await this.lookup(t.name, true, true); } catch (e) { continue; }
+        let c; try { c = await this.lookupSoon(t.name, true, true); } catch (e) { continue; }
         // as sendBlocker: only another address (or v2 PQ key) on chain is a change; "not registered" or "no address" cancels nothing
         const pqChanged = ("pq" in t) && (c.pqHash || null) !== (t.pq || null);
         if (c.registered && c.key && (c.key !== t.key || pqChanged)) { const n = await this.cancelSendsTo([t.key], true); if (n !== null) this.cancelledFor.add(t.key); }
