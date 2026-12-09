@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased (one-connect)
+## Android 0.5.59 (versionCode 70), web app 0.9.54
 
 - One way to connect two phones: "Connect to a phone" (Connections) replaces Pair a new device, Start hotspot, Scan its
   code and Reconnect. Both phones show their code and scan the other's; the code decides: it carries the other phone's
