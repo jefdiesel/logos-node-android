@@ -17,9 +17,11 @@ phone. Unofficial community work, testnet only.
   settings from a labelled row at its end (Wallet settings: Names, Hide balances; Messages settings), ending in "All
   settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`): its gear opens a small menu,
   Browser settings or All settings (main Settings, back in the wallet as an activity result). Connections (the local
-  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. Connections and Pair a
-  device (0.5.57) draw in the app's look (`AppLook.kt`: BrowserPalette, light/dark from the page's Appearance via
-  `files/appearance.txt`); their words are in `MeshText.kt`, the per-mode cards in `MeshCards` (hosting a hotspot only
+  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. Connections, Pair a
+  device (0.5.57) and the Node screen draw in the app's look (`AppLook.kt`: BrowserPalette, light/dark from the page's
+  Appearance via `files/appearance.txt`); the Node screen's cards (height or "Last known: block N", one status line,
+  State / Nodes connected / New blocks a minute) take their words from `NodeScreenText.kt`, its log and build lines
+  sit under a closed Details; their words are in `MeshText.kt`, the per-mode cards in `MeshCards` (hosting a hotspot only
   under Bridge), nicknames are `PairedDevice.label` (fallback: LNS claim, then the phone model sent as `dev` in the
   pairing code). After an app restart `MeshResume.kt` + `files/mesh/resume.json` restart the host's hotspot (new
   name: the other phone scans once) or rejoin the saved hotspot (joiner); `files/mesh/live.json` feeds Settings >

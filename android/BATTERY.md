@@ -31,7 +31,7 @@ Android app, where Settings → Node opens the native Node screen: its **Mobile 
   full profile while charging.
 - **Off** runs the node's own defaults, as before this change.
 - From adb: `am start-foreground-service -n io.github.jefdiesel.logosnode/.NodeService -a io.github.jefdiesel.logosnode.MOBILE_MODE --es mode on|off`.
-- The Node screen shows a line with the setting and the profile the node runs.
+- The Node screen shows a line with the setting and the profile the node runs, under Details.
 
 ## The two profiles
 
