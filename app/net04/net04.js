@@ -242,9 +242,28 @@
   // the Wallet itself is on screen (not locked, not Settings, not another screen of the bar)
   const onScreen = () => !$("v-open").hidden && !$("page-main").hidden;
 
+  // while this phone's own account hasn't been read yet or a read is under way on the server, ask again every 3 s
+  // instead of waiting for the 30 s tick, for at most 90 s (then back to 30 s)
+  let fast = null, fastSince = 0, wantReload = false;
+  const stopFast = () => { clearTimeout(fast); fast = null; fastSince = 0; };
+  function followRead(d) {
+    const own = d && d.accounts ? d.accounts.find(a => a.own) : null;
+    const waiting = !!(d && (d.reading || (own && own.status === "not read yet")));
+    clearTimeout(fast); fast = null;
+    if (!waiting) { fastSince = 0; return; }
+    const now = Date.now();
+    if (!fastSince) fastSince = now;
+    if (now - fastSince >= 90000) return;
+    fast = setTimeout(() => {
+      fast = null;
+      if (started && onScreen() && document.visibilityState === "visible") load();
+    }, 3000);
+  }
+
   // `once`: a read the person asked for (an unlock, a change of what is watched), from Settings too
   async function load(once = false) {
-    if (busy || $("v-open").hidden || (!once && !onScreen())) return;
+    if ($("v-open").hidden || (!once && !onScreen())) return;
+    if (busy) { if (once) wantReload = true; return; }
     busy = true;
     const g = gen;
     try {
@@ -253,10 +272,13 @@
       const r = await api("/api/wallet/net04");
       if (g !== gen || r.stale || $("v-open").hidden) return;     // locked or left meanwhile: nothing
       if (r.status === 401) return lockedNow();
-      if (r.ok) render(r.data);
+      if (r.ok) { render(r.data); followRead(r.data); }
       else $("n4-wait").hidden = true, $("n4-state").hidden = false, $("n4-state").textContent = plainSays(r.data.error || "Can't read the network now.");
       if (s4) await s4;
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+      if (wantReload && g === gen && !$("v-open").hidden) { wantReload = false; load(true); }
+    }
   }
 
   // after an unlock: the network in use, then the view, then every 30 s while the Wallet is on screen
@@ -268,7 +290,11 @@
     load(true);
     // the first look starts a read in the background; its answer comes a moment later: read it then, if the Wallet or
     // Settings > Network is still on screen
-    setTimeout(() => { if (onScreen() || (!$("page-settings").hidden && sec.offsetParent !== null)) load(true); }, 3000);
+    setTimeout(() => {
+      if (!started) return;
+      if (!$("page-settings").hidden && sec.offsetParent !== null) load(true);
+      else if (onScreen() && !fast) load();
+    }, 3000);
     clearInterval(timer); timer = setInterval(tick, 30000);
   }
   function tick() {             // only while the Wallet shows and the page is visible
@@ -285,7 +311,7 @@
     for (const id of ["n4-accts", "n4-watch-m", "n4-state", "n4-private", "n4-watched", "n4-net-m", "n4-net-now"]) $(id).replaceChildren();
     $("n4-watch-m").className = "msg"; $("n4-net-m").className = "msg"; $("n4-state").hidden = true; $("n4-na").hidden = true;
     for (const id of ["n4-watch", "n4-net-url", "n4-net-id", "n4-net-zone", "n4-net-reg", "n4-net-nft", "n4-net-faucet"]) $(id).value = "";
-    clearInterval(timer); timer = null; started = false; netRead = false;
+    clearInterval(timer); timer = null; stopFast(); wantReload = false; started = false; netRead = false;
     rowNative = null; rowSays = "loading"; rowOwn = false; drawRow();
   }
 
@@ -333,13 +359,14 @@
   });
   // back on the Wallet (after an unlock, from Settings or another screen, or the app shown again): read now, and once more
   // a moment later, when the background read the first one started has its answer
-  const back = () => { tick(); setTimeout(() => { if (started && onScreen() && document.visibilityState === "visible") load(); }, 3000); };
+  const back = () => { tick(); setTimeout(() => { if (started && !fast && onScreen() && document.visibilityState === "visible") load(); }, 3000); };
   document.addEventListener("visibilitychange", back);
   const seen = new MutationObserver(back);
   seen.observe($("v-open"), { attributes: true, attributeFilter: ["hidden"] });
   seen.observe($("page-main"), { attributes: true, attributeFilter: ["hidden"] });
   // net() stays for the files that ask it (LEZ 0.4 is the only network now)
   window.NET04 = { render, redrawRow: () => drawRow(), redrawAccts: () => { if (lastD) render(lastD); },
-    own: () => (lastD && lastD.accounts.find(a => a.own)) || null, lock, state: () => "LEZ 0.4 · " + host, net: () => "04", reload: () => load(true) };
+    own: () => (lastD && lastD.accounts.find(a => a.own)) || null, lock, state: () => "LEZ 0.4 · " + host, net: () => "04",
+    reload: () => { stopFast(); return load(true); } };
   start();
 })();

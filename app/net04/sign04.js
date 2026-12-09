@@ -254,6 +254,7 @@
   }
 
   function render(v) {
+    const becameReady = !!(v && v.ready && last && last.deriving && !last.ready);
     last = v;
     if (typeof nameNudge === "function") nameNudge(v);         // (index.html: "Add a name…" on the Wallet)
     box.hidden = !v || window.NET04.net() !== "04";
@@ -319,6 +320,7 @@
       have();
     } else { $("s4-send").hidden = true; $("s4-recv").hidden = true; }
     if (window.NET04.redrawAccts) window.NET04.redrawAccts();      // (the card shows the phone's LNS name)
+    if (becameReady && window.NET04.reload) window.NET04.reload();
   }
 
   async function load() {
@@ -373,6 +375,7 @@
     $("s4-restore-m").className = "msg ok"; $("s4-restore-m").textContent = text || "Wallet ready. Address " + short(r.data.account) + ".";
     setupMode = null;
     render(r.data);
+    window.NET04.reload();
   };
   // Make it from this wallet's keys (pressed: after a Remove, or when it couldn't be made by itself)
   $("s4-derive").addEventListener("click", async () => {
@@ -401,7 +404,6 @@
     if (r.status === 401) return lockedNow();
     if (!r.ok) { m.className = "msg bad"; m.textContent = plain(r.data.error || "The wallet couldn't be restored. Nothing was kept."); return; }
     ready(r);
-    window.NET04.reload();
   });
   $("s4-use").addEventListener("click", () => {
     $("s4-restore-m").replaceChildren(); setupMode = "use"; setupShow();
@@ -462,7 +464,6 @@
     m.replaceChildren();
     bkPrompt = true;
     ready(r);
-    window.NET04.reload();
   });
   const toBackup = () => { bkPrompt = false; setupShow(); openSettings("s-bk"); };
   $("s4-c-bk-go").addEventListener("click", toBackup);

@@ -935,11 +935,12 @@ class Net04:
         return self.state
 
     def look(self, own, earlier=()):
-        """The page looked: read again in the background if the last read is POLL seconds old (one read at a time,
-        and not while the endpoint asked to wait)."""
+        """The page looked: read again in the background if the last read is POLL seconds old, or at once when
+        this phone's own account hasn't been read yet (one read at a time, and not while the endpoint asked to wait)."""
         now = self.clock()
         with self.lock:
-            if self.reading or now - self.last_try < POLL or now < self.backoff_until:
+            own_new = bool(own) and own not in (self.state.get("accounts") or {})
+            if self.reading or (not own_new and now - self.last_try < POLL) or now < self.backoff_until:
                 return False
             self.reading, self.last_try = True, now
 
@@ -963,7 +964,7 @@ class Net04:
                "reset": RESET_TEXT if s.get("reset_at") and self.clock() - s["reset_at"] < 86400 else None, "unreachable": s.get("mismatch") or (UNREACHABLE_TEXT if s.get("unreachable") or slow else None),
                "mismatch": bool(s.get("mismatch")), "lez_version": self.config().get("lez_version"),
                "height": s.get("height") if type(s.get("height")) is int else None,
-               "read_at": s.get("read_at"), "accounts": []}
+               "read_at": s.get("read_at"), "reading": bool(self.reading), "accounts": []}
         # `earlier`: this phone's earlier LEZ accounts, set aside when a backup replaced the keys they were made from
         # (signer04.set_aside): shown with their balance, view-only here
         earlier = [e for e in list(earlier)[:8] if e != own]

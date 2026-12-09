@@ -248,6 +248,16 @@ n.last_try = 0.0
 check("the first look starts a read", n.look(None) is True)
 time.sleep(0.3)
 check("a second look within 30 s doesn't", n.look(None) is False)
+NEW_OWN = lez04.b58encode(bytes([42] * 32))
+check("a new own account starts a read even within 30 s", n.look(NEW_OWN) is True)
+time.sleep(0.3)
+check("once that own account is read, a look within 30 s doesn't", n.look(NEW_OWN) is False)
+n.reading = True
+check("a new own account never runs a second read at the same time", n.look(lez04.b58encode(bytes([43] * 32))) is False)
+n.reading = False
+n.backoff_until = now[0] + 10
+check("a new own account still respects backoff", n.look(lez04.b58encode(bytes([43] * 32))) is False)
+n.backoff_until = 0.0
 now[0] += 31
 check("after 30 s it does again", n.look(None) is True)
 time.sleep(0.3)
