@@ -21,7 +21,13 @@
 // - Send (to an account, a public key, an account and its key as one item, or an LNS name) and Receive (the account and
 //   its public key as one item to copy or scan: a first payment to an account the network hasn't seen needs the key),
 //   a "Get free test LEZ" button (the faucet, once per wallet). Every press says at once what it is
-//   doing ("Restoring…", "Sending…", "Asking the faucet…"), then how it ended.
+//   doing ("Restoring…", "Sending…", "Scanning…", "Asking the faucet…"), then how it ended.
+// - Send and Receive open right under their buttons, as the Logos coins' do. Send is laid out as the Logos Send: To with
+//   a Scan button beside it (the Android app's scanner, index.html's startScan), Amount, Send, one short line. A scan
+//   fills To only with a LEZ account (another phone's LEZ Receive code: the account and its key); a Logos address, a
+//   messaging address or anything else gets one plain line instead, and To stays as it was. Collectibles' NFT Send
+//   uses the same scan (SIGN04.scan), with the account only. Where this account came from, "Private: not here yet"
+//   and Remove sit under "About this LEZ account" at the bottom, closed.
 // - window.SIGN04 lets Collectibles (nft.js) run its jobs the same way: claiming an LNS name's NFT, receiving and
 //   sending an NFT. One job at a time, followed until it ends.
 // - When a transaction went out and its answer was lost, the job ends "It may have been sent. Check … before you try
@@ -45,7 +51,9 @@
 -webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 #s4-words li{counter-increment:w;background:var(--field);border:1px solid var(--field-line);border-radius:8px;padding:6px 6px;font-size:14px;overflow-wrap:anywhere}
 #s4-words li::before{content:counter(w) ". ";color:var(--dim);font-size:12px}
-#s4-c-check input{width:100%}#s4-box .msg{overflow-wrap:anywhere}#s4-rm{margin-top:12px}#s4-rm-f{margin-top:10px}`;
+#s4-c-check input{width:100%}#s4-box .msg,#s4-send .msg,#s4-recv .msg,#s4-about .msg{overflow-wrap:anywhere}#s4-rm{margin-top:12px}#s4-rm-f{margin-top:10px}
+#s4-send,#s4-recv{margin-top:12px}#s4-send h3,#s4-recv h3{margin:0 0 6px;font-size:17px}#s4-send label:first-of-type{margin-top:4px}
+#s4-about{margin-top:18px}#s4-about summary{min-height:44px;display:flex;align-items:center;font-weight:600}`;
   document.head.append(style);
   state.insertAdjacentHTML("afterend", `<div id="s4-box" hidden>
     <p class="msg bad" id="s4-unsure" role="status" hidden></p>
@@ -94,12 +102,13 @@
     </div>
     <div class="card" id="s4-send" hidden>
       <h3>Send LEZ</h3>
-      <label for="s4-to">To</label>
-      <input id="s4-to" type="text" placeholder="Public/… with its key, a public key, or an LNS name" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="160">
-      <label for="s4-amt" style="margin-top:10px;display:block">Amount</label>
-      <input id="s4-amt" type="text" inputmode="numeric" placeholder="1000" autocomplete="off" maxlength="45">
-      <p class="note">Public: the network shows this account, the amount and who gets it. A first payment to an account the network hasn't seen needs its public key.</p>
-      <button type="button" id="s4-send-go" style="margin-top:10px">Send</button>
+      <label for="s4-to">To: an account or a name</label>
+      <div class="pwrow"><input id="s4-to" type="text" placeholder="Public/… or a name" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="160"><button type="button" id="s4-scan" hidden>Scan</button></div>
+      <p class="msg" id="s4-scan-m" role="status" hidden></p>
+      <label for="s4-amt">Amount, in LEZ</label>
+      <input id="s4-amt" type="text" inputmode="numeric" autocomplete="off" maxlength="45">
+      <button type="button" class="primary" id="s4-send-go">Send</button>
+      <p class="runs">Public, on the LEZ 0.4 test network.</p>
       <p class="msg" id="s4-send-m" role="status"></p>
     </div>
     <div class="card" id="s4-recv" hidden>
@@ -110,6 +119,7 @@
       <div class="s4-f" id="s4-copy"></div>
       <div id="s4-qr"></div>
     </div>
+    <details id="s4-about" hidden><summary>About this LEZ account</summary>
     <p class="note" id="s4-origin" hidden></p>
     <p class="note" id="s4-private">Private sends and balances: not on this phone yet.</p>
     <div id="s4-rm" hidden>
@@ -123,7 +133,10 @@
         <p class="msg" id="s4-rm-m" role="status"></p>
       </div>
     </div>
+    </details>
   </div>`);
+  // Send and Receive open right under their buttons (net04.js's row); "About this LEZ account" goes last
+  { const after = $("n4-na") || view.lastElementChild; after.after($("s4-send"), $("s4-recv"), $("s4-about")); }
 
   // the Android app's screen protection while the phrase box is in use (absent in a browser: nothing to do)
   let secured = false;
@@ -180,6 +193,8 @@
     $("s4-origin").textContent = !(v && v.ready) ? "" : v.derived
       ? "Made from this wallet's own keys: an app backup brings it back together with the Logos coins."
       : "Its own recovery phrase, made separately from the Logos coins' keys: that phrase, or an app backup, brings it back.";
+    // "About this LEZ account" (closed): where it came from, private not here yet, Remove; once there are keys here
+    $("s4-about").hidden = !v || !v.available || !(v.ready || v.stored);
     if (!v) { $("s4-rm").hidden = true; return; }
     // the keys are here (restored, or a restore that stopped part way): they can be removed, with the PIN; what brings
     // them back depends on where they came from (review: a derived account has no phrase of its own to type)
@@ -193,7 +208,7 @@
     const stuck = v.stored && !v.ready;
     $("s4-rm-why").hidden = !stuck;
     $("s4-rm-why").textContent = stuck ? "An earlier restore on this phone didn't finish. Remove what it left here, then restore again." : "";
-    if (stuck && $("s4-rm-f").hidden) { $("s4-rm-f").hidden = false; $("s4-rm-open").setAttribute("aria-expanded", "true"); }
+    if (stuck && $("s4-rm-f").hidden) { $("s4-about").open = true; $("s4-rm-f").hidden = false; $("s4-rm-open").setAttribute("aria-expanded", "true"); }
     // a job that may have been sent, and that no press on this page showed (the page was reloaded or locked while it
     // ran, or the app stopped): said at the top, with what it was, until the next job
     const j = v.job || {};
@@ -396,7 +411,7 @@
       : wasDerived
       ? "Removed. This phone has no LEZ 0.4 account now, and none is made by itself. \"Make it from this wallet's keys\" (below) brings it back."
       : "Removed. This phone has no LEZ 0.4 accounts now. Add a LEZ 0.4 account again (Use a recovery phrase) to bring them back.";
-    for (const id of ["s4-acct", "s4-pk", "s4-qr", "s4-send-m", "s4-faucet-m", "s4-copy"]) $(id).replaceChildren();
+    for (const id of ["s4-acct", "s4-pk", "s4-qr", "s4-send-m", "s4-scan-m", "s4-faucet-m", "s4-copy"]) $(id).replaceChildren();
     render(r.data);
     window.NET04.reload();
   });
@@ -408,16 +423,63 @@
     if (!to) { m.className = "msg bad"; m.textContent = "Who gets it? Paste their account, their public key, or type their LNS name."; return; }
     if (!/^[0-9]+$/.test(amount) || /^0+$/.test(amount)) { m.className = "msg bad"; m.textContent = "Enter an amount above 0, in digits."; return; }
     run("/api/wallet/lez04/send", { to, amount }, $("s4-send-go"), m, "Sending…",
-      () => "Sent " + Number(amount).toLocaleString("en-US") + " to " + to + ". It is in a block.",
+      () => "Sent " + Number(amount).toLocaleString("en-US") + " to " + to.split(/\s+/)[0] + ". It is in a block.",
       () => { $("s4-to").value = ""; $("s4-amt").value = ""; window.NET04.reload(); },
       () => { $("s4-to").value = ""; $("s4-amt").value = ""; window.NET04.reload(); });
   });
+
+  // Scan for whom to send to (LEZ Send here, NFT Send in nft.js): the Logos Send's scanner (index.html's startScan,
+  // parseScan). Only a LEZ account fills To: another phone's LEZ Receive code ("Public/<id> <key>"), or an account
+  // alone. `accountOnly` (an NFT goes to an account, never to a key): the account without its key. Anything else
+  // gets one plain line, and To stays as it was; a cancel changes nothing. Scanned text is untrusted.
+  const canScan = () => typeof SCAN !== "undefined" && SCAN && typeof startScan === "function" && typeof parseScan === "function";
+  const shortAcct = a => a.length > 22 ? a.slice(0, 13) + "…" + a.slice(-4) : a;
+  function readScan(text, accountOnly) {
+    const p = parseScan(text), what = accountOnly ? "an NFT" : "LEZ";
+    if (p.kind === "lez") {
+      const [acct, key] = p.value.split(" ");
+      if (last && last.account && acct === "Public/" + last.account) return { error: "That's this phone's own LEZ account. Scan the code on their LEZ Receive." };
+      return accountOnly ? { value: acct, said: "Scanned " + shortAcct(acct) + ". Check it, then send." }
+        : { value: p.value, said: "Scanned " + shortAcct(acct) + (key ? ", with its key" : "") + ". Check it, then enter the amount." };
+    }
+    if (p.kind === "wallet") return { error: "That's a Logos wallet address, for Logos coins: " + what + " can't go to it. Ask for their LEZ account (the code on their LEZ Receive)." };
+    if (p.kind === "msg") return { error: "That's a messaging address, for Messages: " + what + " can't go to it. Ask for their LEZ account (the code on their LEZ Receive)." };
+    return { error: "That code isn't a LEZ account. Ask them for the code on their LEZ Receive." };
+  }
+  // `get()` gives { btn, input, msg } as they are drawn when the answer comes (NFTs may be drawn again meanwhile)
+  function scan(get, accountOnly, then, onBusy) {
+    const g = gen, now = () => get() || {};
+    const busy = on => { if (onBusy) onBusy(on); const b = now().btn; if (b) { b.disabled = on; b.textContent = on ? "Scanning…" : "Scan"; } };
+    const say = (cls, text) => { const m = now().msg; if (!m) return; m.className = "msg " + cls; m.textContent = text; m.hidden = !text; };
+    say("", ""); busy(true);
+    const started = startScan({
+      end: () => { if (g === gen) busy(false); },
+      ok: text => {
+        if (g !== gen) return;                      // answered after a lock: it fills nothing
+        const r = readScan(text, accountOnly);
+        if (r.error) return say("bad", r.error);
+        const i = now().input; if (!i) return;
+        i.value = r.value; i.dispatchEvent(new Event("input"));
+        say("ok", r.said);
+        if (then) then();
+      },
+      fail: msg => { if (g === gen) say("bad", msg); } });
+    if (!started) { busy(false); say("bad", "The scanner didn't open. Type or paste their account instead."); }
+  }
+  $("s4-scan").hidden = !canScan();
+  $("s4-scan").addEventListener("click", () => scan(() => ({ btn: $("s4-scan"), input: $("s4-to"), msg: $("s4-scan-m") }), false, () => {
+    const m = $("s4-send-m");                       // an earlier send's line is about another To (kept: "may have been sent")
+    if (!/^It may have been sent/.test(m.textContent)) { m.className = "msg"; m.textContent = ""; }
+    $("s4-amt").focus();
+  }));
+  $("s4-to").addEventListener("input", e => { if (e.isTrusted) { $("s4-scan-m").hidden = true; $("s4-scan-m").textContent = ""; } });
 
   // Send / Receive on the Wallet (net04.js's buttons): the panels, once the accounts are restored
   function panel(which) {
     if (!last || !last.ready) return false;
     const s = which === "send", show = s ? $("s4-send") : $("s4-recv"), other = s ? $("s4-recv") : $("s4-send");
     other.hidden = true; show.hidden = !show.hidden;
+    if ($("s4-restore-m").classList.contains("ok")) $("s4-restore-m").replaceChildren();   // (an earlier "Restored." is done)
     if (!s && !show.hidden && last.account) qrSvg(receiveItem(last)).then(q => { if (!show.hidden) $("s4-qr").replaceChildren(q); }).catch(() => {});
     if (!show.hidden) show.scrollIntoView({ block: "nearest" });
     return true;
@@ -426,7 +488,7 @@
   // A LEZ account scanned elsewhere (the Logos Send's Scan): LEZ 0.4's Send, with it filled in
   function sendTo(text) {
     if (!last || !last.ready) return false;
-    $("s4-recv").hidden = true; $("s4-send").hidden = false; $("s4-to").value = text;
+    $("s4-recv").hidden = true; $("s4-send").hidden = false; $("s4-to").value = text; $("s4-scan-m").hidden = true;
     $("s4-send").scrollIntoView({ block: "nearest" }); $("s4-amt").focus();
     return true;
   }
@@ -434,11 +496,12 @@
   function lock() {
     gen++; clearTimeout(follow); clearTimeout(deriveTimer); last = null; active = false; setupMode = null; bkPrompt = false; forgetNew();
     $("s4-deriving").hidden = $("s4-origin").hidden = true;
-    for (const id of ["s4-restore-m", "s4-faucet-m", "s4-send-m", "s4-acct", "s4-pk", "s4-qr", "s4-rm-m", "s4-unsure", "s4-copy"]) $(id).replaceChildren();
+    for (const id of ["s4-restore-m", "s4-faucet-m", "s4-send-m", "s4-scan-m", "s4-acct", "s4-pk", "s4-qr", "s4-rm-m", "s4-unsure", "s4-copy"]) $(id).replaceChildren();
+    $("s4-scan-m").hidden = true; $("s4-scan").disabled = false; $("s4-scan").textContent = "Scan"; $("s4-about").hidden = true; $("s4-about").open = false;
     for (const id of ["s4-phrase", "s4-to", "s4-amt", "s4-rm-pin"]) $(id).value = "";
     $("s4-send").hidden = $("s4-recv").hidden = true; $("s4-rm").hidden = $("s4-rm-f").hidden = $("s4-unsure").hidden = true; box.hidden = true;
     $("s4-setup").hidden = $("s4-restore").hidden = $("s4-create").hidden = $("s4-c-bk").hidden = $("s4-bk-needed").hidden = true;
     secure(false);
   }
-  window.SIGN04 = { load, run, lock, panel, sendTo, setup: setupOpenNow, running: () => active, ready: () => !!(last && last.ready), available: () => !!(last && last.available), view: () => last, render };
+  window.SIGN04 = { load, run, lock, panel, sendTo, scan, readScan, canScan, setup: setupOpenNow, running: () => active, ready: () => !!(last && last.ready), available: () => !!(last && last.available), view: () => last, render };
 })();

@@ -4,7 +4,11 @@
 // "Add a LEZ 0.4 account" (a small row; the phrase box only after a tap, Cancel closes it emptied),
 // the restore ("Restoring…" at once, the box emptied as the request goes, the phrase in no request but that one and
 // nowhere in the page after), "Get free test LEZ" ("Asking the faucet…", then the amount, then gone), Send ("Sending…",
-// then in a block), Receive (the account and its public key as one item: one Copy, one QR code), Your name (a name
+// then in a block), Scan beside Send's To (the Android app's scanner stood in: scanQr counts, the test answers with
+// logosScanned / logosScanFailed as the app does): another phone's LEZ Receive code fills To and sends, a Logos address,
+// a messaging address, other text or this phone's own account get one plain line, a cancel changes nothing; the same
+// on an NFT's Send sheet, kept open with what was scanned while the list is drawn again;
+// Receive (the account and its public key as one item: one Copy, one QR code), Your name (a name
 // registered for the phone's own account, the name only: checked first, then the job's own lines), NFTs: "Claim NFT
 // (free)" on a name
 // the wallet holds with no NFT, "Claiming…" with the job's progress, then the card; an NFT's Send sheet and the
@@ -78,7 +82,7 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 let shotN = 0;
 const shot = async (name, sel) => { await noGreenOrBlue(js, check, name); if (!SHOTS) return; if (sel) await js(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: "center" }); true`);
   const r = await cdp("Page.captureScreenshot", { format: "png" }); writeFileSync(join(SHOTS, `sign04-${String(++shotN).padStart(2, "0")}-${name}.png`), Buffer.from(r.result.data, "base64")); };
-await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.LogosAndroid = { scanQr() {}, openNode() {}, unlockWithFingerprint() {}, setTheme() {}, "
+await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.LogosAndroid = { scanQr() { window.__scans = (window.__scans || 0) + 1; }, openNode() {}, unlockWithFingerprint() {}, setTheme() {}, "
   + "secureScreen(on) { (window.__secure = window.__secure || []).push(on); }, clearClipboard() { window.__cleared = (window.__cleared || 0) + 1; } };" });
 const secureNow = () => js(`(window.__secure || []).slice(-1)[0] === true`);
 
@@ -192,7 +196,8 @@ check("the phrase is nowhere in the page now", !(await js(`document.documentElem
 await waitFor("the card and the row go; Get free test LEZ shows, once per wallet", `document.getElementById("s4-restore").offsetParent === null && document.getElementById("s4-setup").offsetParent === null && document.getElementById("s4-faucet").offsetParent !== null
   && /^Once per wallet: 10,000,000 test LEZ, to this phone's account\\./.test(document.getElementById("s4-faucet-n").textContent)`);
 await waitFor("the Wallet shows the restored account as this phone's", `document.getElementById("n4-accts").innerText.includes(${JSON.stringify(MAIN)}) && /This phone's LEZ account/.test(document.getElementById("n4-accts").innerText)`, 20000);
-check("private: not on this phone yet", (await text("#s4-private")) === "Private sends and balances: not on this phone yet.");
+check("private: not on this phone yet (under 'About this LEZ account', closed)", (await js(`document.getElementById("s4-private").textContent`)) === "Private sends and balances: not on this phone yet."
+  && (await shown("#s4-about")) && !(await js(`document.getElementById("s4-about").open`)) && !(await js(`document.getElementById("s4-private").checkVisibility()`)));
 await shot("restored", "#s4-fund");
 
 // ---- the faucet ----
@@ -200,7 +205,9 @@ const p2 = await pressNow("#s4-faucet");
 check("Get free test LEZ: 'Asking the faucet…' at once", p2 === "Asking the faucet…|true", p2);
 await waitFor("then: the amount, sent to this phone's account", `document.getElementById("s4-faucet-m").textContent === "10,000,000 test LEZ sent to this phone's account. The balance shows them in a moment." && document.getElementById("s4-faucet-m").className === "msg ok"`);
 check("the 'restore first' line is gone", !(await shown("#n4-na")));
-check("one line about private, not two", (await shown("#s4-private")) && !(await shown("#n4-private")));
+await js(`document.querySelector("#s4-about summary").click(); true`);
+check("one line about private, not two (About this LEZ account, opened)", (await shown("#s4-private")) && !(await shown("#n4-private")) && (await shown("#s4-rm-open")));
+await js(`document.querySelector("#s4-about summary").click(); true`);
 await shot("faucet", "#s4-fund");
 await waitFor("the balance shows them", `document.getElementById("n4-accts").innerText.includes("LEZ: 10,000,000")`, 20000);
 check("the faucet's answer stays, its button doesn't come back", (await shown("#s4-faucet-m")) && !(await shown("#s4-faucet")));
@@ -208,6 +215,12 @@ check("the faucet's answer stays, its button doesn't come back", (await shown("#
 // ---- Send ----
 await click("#n4-send");
 await waitFor("Send opens its panel (no 'not available' line)", `document.getElementById("s4-send").offsetParent !== null && document.getElementById("n4-na").offsetParent === null`);
+check("…right under the Send and Receive buttons, as the Logos Send opens under its own", await js(`(() => { const r = document.getElementById("n4-send").parentElement, s = document.getElementById("s4-send");
+  return !!(r.compareDocumentPosition(s) & Node.DOCUMENT_POSITION_FOLLOWING) && s.getBoundingClientRect().top >= r.getBoundingClientRect().bottom; })()`));
+check("the send card: To (with Scan), Amount, Send, and one short line; no test notes in it", await js(`(() => { const c = document.getElementById("s4-send");
+  return [...c.querySelectorAll("label")].map(l => l.textContent).join("|") === "To: an account or a name|Amount, in LEZ" && c.querySelectorAll(".note").length === 0
+    && [...c.querySelectorAll("p.runs")].map(p => p.textContent).join("|") === "Public, on the LEZ 0.4 test network."; })()`));
+await shot("send-open", "#s4-send");
 await ctl("balance", { account: "Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB", amount: 5 });
 await val("#s4-to", "Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB"); await val("#s4-amt", "250,000");
 const p3 = await pressNow("#s4-send-go");
@@ -217,6 +230,58 @@ await waitFor("then: in a block, said plainly", `document.getElementById("s4-sen
 await val("#s4-to", "Public/" + "2".repeat(44)); await val("#s4-amt", "5");
 await click("#s4-send-go");
 await waitFor("an account the network hasn't seen: refused with what to do instead", `/can only be paid by its public key/.test(document.getElementById("s4-send-m").textContent) && document.getElementById("s4-send-m").className === "msg bad"`);
+
+// ---- Scan: To filled from another phone's LEZ Receive code; anything else gets one plain line ----
+const PAIR = "Public/BKgnBsexZxbX4Y1m6b586GEGLTSBgH9V1Vk723tCNLtN " + "cd".repeat(32);   // an account and its key (rc3: 64 hex), as LEZ Receive gives them
+const PAIR041 = "Public/4AE9agDJwgaZvPX6Z33erD7uBQ94oafAZGWVyQpeUV9h 00" + "cd".repeat(32);  // the same on LEZ 0.4.1 (66 hex)
+check("Send: To has a Scan button beside it, 44 px", (await shown("#s4-scan")) && (await tall("#s4-scan"))
+  && (await js(`document.getElementById("s4-scan").previousElementSibling.id === "s4-to"`)));
+const scanPress = async (what) => { const n = await js(`window.__scans || 0`); const r = await pressNow("#s4-scan");
+  check(what + ": Scan says 'Scanning…' at once and opens the scanner", r === "Scanning…|true" && (await js(`window.__scans`)) === n + 1, r); };
+const scanBack = () => js(`(() => { const b = document.getElementById("s4-scan"); return b.textContent === "Scan" && !b.disabled; })()`);
+const scanLine = () => js(`(() => { const m = document.getElementById("s4-scan-m"); return m.hidden ? "" : m.className + "|" + m.textContent; })()`);
+await val("#s4-to", ""); await val("#s4-amt", "");
+await scanPress("a Logos address");
+await js(`window.logosScanned(${JSON.stringify("ab".repeat(32))}); true`);
+check("…a Logos wallet address: one plain line saying what it is and where it belongs; To stays empty; Scan is back",
+  (await scanLine()) === "msg bad|That's a Logos wallet address, for Logos coins: LEZ can't go to it. Ask for their LEZ account (the code on their LEZ Receive)."
+  && (await js(`document.getElementById("s4-to").value`)) === "" && (await scanBack()), await scanLine());
+await shot("scan-logos-refused", "#s4-send");
+await scanPress("a messaging address");
+await js(`window.logosScanned("msg:" + "ef".repeat(32)); true`);
+check("…a messaging address: refused, plainly", /^msg bad\|That's a messaging address, for Messages: LEZ can't go to it\./.test(await scanLine()) && (await scanBack()));
+await scanPress("other text");
+await js(`window.logosScanned("https://example.com/pay?to=me"); true`);
+check("…anything else: 'That code isn't a LEZ account'", (await scanLine()) === "msg bad|That code isn't a LEZ account. Ask them for the code on their LEZ Receive." && (await scanBack()));
+await scanPress("this phone's own code");
+await js(`window.logosScanned("Public/" + ${JSON.stringify(MAIN)}); true`);
+check("…this phone's own account: said, not filled", /^msg bad\|That's this phone's own LEZ account\./.test(await scanLine()) && (await js(`document.getElementById("s4-to").value`)) === "");
+await val("#s4-to", "typed before"); await val("#s4-amt", "3");
+await scanPress("a cancelled scan");
+await js(`window.logosScanFailed(""); true`);
+check("…cancelled: nothing changes (To and Amount as they were, no line), Scan is back", (await js(`document.getElementById("s4-to").value + "|" + document.getElementById("s4-amt").value`)) === "typed before|3"
+  && (await scanLine()) === "" && (await scanBack()));
+await scanPress("the camera refused");
+await js(`window.logosScanFailed("The camera isn't allowed for this app."); true`);
+check("…the scanner's own reason, when it gives one", (await scanLine()) === "msg bad|The camera isn't allowed for this app." && (await scanBack()));
+check("a LEZ 0.4.1 Receive code (its key is 66 hex) is a LEZ account too, here and on the Logos Send's Scan",
+  await js(`(() => { const r = window.SIGN04.readScan(${JSON.stringify(PAIR041)}, false), n = window.SIGN04.readScan(${JSON.stringify(PAIR041)}, true);
+    return r.value === ${JSON.stringify(PAIR041)} && n.value === "Public/4AE9agDJwgaZvPX6Z33erD7uBQ94oafAZGWVyQpeUV9h" && parseScan(${JSON.stringify(PAIR041)}).kind === "lez"; })()`));
+await val("#s4-to", ""); await val("#s4-amt", "");
+await scanPress("another phone's LEZ Receive code");
+await js(`window.SIGN04.load(); window.NET04.reload(); document.dispatchEvent(new Event("visibilitychange")); true`);   // (the app back from the scanner: the Wallet reads again)
+await sleep(800);
+await js(`window.logosScanned(${JSON.stringify(PAIR)}); true`);
+check("…To filled with the account and its key, said in one line, the amount next; Scan is back",
+  (await js(`document.getElementById("s4-to").value`)) === PAIR && (await scanLine()) === "msg ok|Scanned Public/BKgnBs…NLtN, with its key. Check it, then enter the amount."
+  && (await js(`document.activeElement && document.activeElement.id === "s4-amt"`)) && (await scanBack()), await scanLine());
+await shot("scan-filled", "#s4-send");
+await val("#s4-amt", "12");
+const p3s = await pressNow("#s4-send-go");
+check("Send: 'Sending…' at once", p3s === "Sending…|true", p3s);
+await waitFor("then: sent to the scanned account (by its key, a first payment), in a block; the key isn't repeated in the line",
+  `document.getElementById("s4-send-m").textContent === "Sent 12 to Public/BKgnBsexZxbX4Y1m6b586GEGLTSBgH9V1Vk723tCNLtN. It is in a block." && document.getElementById("s4-send-m").className === "msg ok"`, 20000);
+await shot("scan-sent", "#s4-send");
 check("the send panel: 44 px, fits", (await tall("#s4-send button, #s4-send input")) && (await fits()));
 await shot("send", "#s4-send");
 await ctl("mode", { mode: "lose_send" });           // the network takes it, its answer is lost on the way back
@@ -328,8 +393,33 @@ await waitFor("the phone's NFT: a tile", `[...document.querySelectorAll("#n4-gri
 await js(`[...document.querySelectorAll("#n4-grid .n4-tile")].find(b => /this phone/.test(b.innerText)).click(); true`);
 await waitFor("the phone's NFT, with Send", `(() => { const t = document.getElementById("n4-groups"); return !document.getElementById("n4-detail").hidden && /this phone/.test(t.innerText) && [...t.querySelectorAll("button")].some(b => b.textContent === "Send"); })()`, 15000);
 await js(`[...document.querySelectorAll("#n4-groups button")].find(b => b.textContent === "Send").click(); true`);
-await waitFor("the send sheet: To and Send NFT", `[...document.querySelectorAll("#n4-groups button")].some(b => b.textContent === "Send NFT" && b.offsetParent !== null)`);
-await js(`(() => { const i = [...document.querySelectorAll("#n4-groups input")].find(x => x.offsetParent !== null); i.value = "Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB"; return true; })()`);
+await waitFor("the send sheet: To with Scan beside it, and Send NFT", `[...document.querySelectorAll("#n4-groups button")].some(b => b.textContent === "Send NFT" && b.offsetParent !== null)
+  && (document.querySelector("#n4-groups [data-sheet] .pwrow button") || {}).textContent === "Scan" && document.querySelector("#n4-groups [data-sheet] .pwrow").offsetParent !== null`);
+const nftScan = () => js(`(() => { const b = document.querySelector("#n4-groups [data-sheet] .pwrow button"); b.click(); return b.textContent + "|" + b.disabled; })()`);
+const nftNow = () => js(`(() => { const w = document.querySelector("#n4-groups [data-sheet]"), m = w.querySelector("p.msg"), b = w.querySelector(".pwrow button");
+  return { to: w.querySelector(".pwrow input").value, said: m.hidden ? "" : m.className + "|" + m.textContent, btn: b.textContent + "|" + b.disabled, open: w.querySelector(".pwrow").offsetParent !== null }; })()`);
+const nftRedraw = async (why) => { await js(`document.querySelector("#n4-groups [data-sheet] .pwrow input").dataset.old = "1"; document.dispatchEvent(new Event("visibilitychange")); true`);
+  await waitFor(why, `!document.querySelector("#n4-groups input[data-old]") && !!document.querySelector("#n4-groups [data-sheet] .pwrow input")`, 20000); };
+let ns = await nftScan();
+check("NFT Send's Scan: 'Scanning…' at once", ns === "Scanning…|true", ns);
+await js(`window.logosScanned(${JSON.stringify("ab".repeat(32))}); true`);
+let nv = await nftNow();
+check("…a Logos wallet address: one plain line in the sheet, To empty, Scan back", nv.said === "msg bad|That's a Logos wallet address, for Logos coins: an NFT can't go to it. Ask for their LEZ account (the code on their LEZ Receive)."
+  && nv.to === "" && nv.btn === "Scan|false", nv);
+await nftScan(); await js(`window.logosScanFailed(""); true`);
+nv = await nftNow();
+check("…cancelled: nothing changes", nv.to === "" && nv.said === "" && nv.btn === "Scan|false", nv);
+await nftScan();
+await nftRedraw("(the app back from the scanner: NFTs read again, the details drawn again)");
+nv = await nftNow();
+check("…drawn again while the scanner is open: the sheet stays open, Scan still 'Scanning…'", nv.open && nv.btn === "Scanning…|true", nv);
+await js(`window.logosScanned("Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB " + "cd".repeat(32)); true`);   // (a Receive code: an NFT goes to the account, the key is left out)
+nv = await nftNow();
+check("…a LEZ Receive code: To filled with the account only, said in one line, Scan back", nv.to === "Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB"
+  && nv.said === "msg ok|Scanned Public/Fx1yhU…r1QB. Check it, then send." && nv.btn === "Scan|false", nv);
+await nftRedraw("(NFTs read again with the sheet filled)");
+nv = await nftNow();
+check("…drawn again: still open, with what was scanned and its line", nv.open && nv.to === "Public/Fx1yhUrJ2aZ1jW4b6nqJ3H8tpsHrwrz3yuPEqsfGr1QB" && /^msg ok\|Scanned/.test(nv.said), nv);
 check("the sheet: 44 px, fits", (await tall("#n4-groups button, #n4-groups input")) && (await fits()));
 await shot("nft-send-sheet", "#n4-groups");
 const p5 = await js(`(() => { const b = [...document.querySelectorAll("#n4-groups button")].find(b => b.textContent === "Send NFT"); b.click(); return b.textContent + "|" + b.disabled; })()`);
@@ -349,6 +439,7 @@ await shot("nft-receive", "#n4-recv");
 
 // ---- Remove the LEZ 0.4 accounts from this phone: the PIN typed again ----
 await click("#nav-wallet");
+await js(`document.getElementById("s4-about").open = true; true`);                 // (About this LEZ account)
 await waitFor("Remove is offered once the accounts are here", `document.getElementById("s4-rm-open").offsetParent !== null && document.getElementById("s4-rm-f").offsetParent === null`);
 await click("#s4-rm-open");
 await val("#s4-rm-pin", "135799");

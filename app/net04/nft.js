@@ -318,22 +318,43 @@
   }
 
   const signs = () => !!(window.SIGN04 && window.SIGN04.ready());
-  // Send, under an NFT one of the wallet's accounts holds: To, then "Sending…" until it is in a block
+  // Send, under an NFT one of the wallet's accounts holds: To (typed, pasted or scanned: SIGN04.scan, the account
+  // only), then "Sending…" until it is in a block. The list is drawn again on every read (every 30 s, and when the app
+  // comes back from the scanner), so an open sheet, what is typed in it and its scan line are kept in `sheet` and
+  // drawn again with it; a scan's answer goes to the sheet as drawn then.
+  let sheet = null;                 // { key, value, said: [class, text] } of the open sheet, or null
   function sendSheet(from, t) {
-    const wrap = el("div"), open = el("button", "small", "Send"); open.type = "button"; open.style.marginTop = "8px";
+    const key = from + ":" + t.program + ":" + (t.definition || "");
+    const wrap = el("div"); wrap.dataset.sheet = key;
+    const open = el("button", "small", "Send"); open.type = "button"; open.style.marginTop = "8px";
     const f = el("div"); f.hidden = true;
+    const row = el("div", "pwrow"); row.style.marginTop = "8px";
     const i = el("input"); i.type = "text"; i.placeholder = "Public/… or an LNS name"; i.setAttribute("aria-label", "Send this NFT to");
-    i.autocomplete = "off"; i.setAttribute("autocapitalize", "off"); i.spellcheck = false; i.maxLength = 90; i.style.marginTop = "8px";
-    const go = el("button", null, "Send NFT"); go.type = "button"; go.style.marginTop = "8px";
+    i.autocomplete = "off"; i.setAttribute("autocapitalize", "off"); i.spellcheck = false; i.maxLength = 90;
+    const sc = el("button", null, "Scan"); sc.type = "button"; sc.hidden = !(window.SIGN04 && window.SIGN04.canScan());
+    const said = el("p", "msg"); said.setAttribute("role", "status"); said.hidden = true;
+    const go = el("button", "primary", "Send NFT"); go.type = "button"; go.style.marginTop = "10px";
     const m = $("n4-send-m");          // (above the list: the list is drawn again once the NFT has moved)
-    f.append(el("p", "note", "Public: the network shows both accounts. The account it goes to must be ready for this collection."), i, go);
-    open.addEventListener("click", () => { f.hidden = !f.hidden; if (!f.hidden) i.focus(); });
+    row.append(i, sc);
+    f.append(el("p", "note", "Public. Their account must be ready for this collection."), row, said, go);
+    if (sheet && sheet.key === key) {                 // drawn again while open: as it was
+      f.hidden = false; i.value = sheet.value || "";
+      if (sheet.said) { said.className = "msg " + sheet.said[0]; said.textContent = sheet.said[1]; said.hidden = !sheet.said[1]; }
+    }
+    const keep = () => { if (sheet && sheet.key === key) { sheet.value = i.value; sheet.said = said.hidden ? null : [said.className.replace(/^msg ?/, ""), said.textContent]; } };
+    open.addEventListener("click", () => { f.hidden = !f.hidden; sheet = f.hidden ? null : { key, value: i.value, said: null }; if (!f.hidden) i.focus(); });
+    i.addEventListener("input", e => { if (e.isTrusted) said.hidden = true; keep(); });
+    const now = () => { const w = [...document.querySelectorAll("#n4-groups [data-sheet]")].find(x => x.dataset.sheet === key);
+      return w ? { btn: w.querySelector(".pwrow button"), input: w.querySelector(".pwrow input"), msg: w.querySelector("p.msg") } : null; };
+    if (sheet && sheet.key === key && sheet.scanning) { sc.disabled = true; sc.textContent = "Scanning…"; }
+    sc.addEventListener("click", () => window.SIGN04.scan(now, true, null, on => { if (sheet && sheet.key === key) sheet.scanning = on; }));
+    new MutationObserver(keep).observe(said, { childList: true, characterData: true, subtree: true, attributes: true });
     go.addEventListener("click", () => {
       const to = i.value.trim();
-      if (!to) { m.className = "msg bad"; m.textContent = "Who gets it? Paste their account, or type their LNS name."; return; }
+      if (!to) { m.className = "msg bad"; m.textContent = "Who gets it? Paste or scan their account, or type their LNS name."; return; }
       window.SIGN04.run("/api/wallet/lez04/nft/send", { program: t.program, from, to }, go, m, "Sending…",
-        () => "Sent to " + to + ". It is in a block.", () => { i.value = ""; f.hidden = true; load(true); setTimeout(() => load(true), 4000); },
-        () => { i.value = ""; load(true); });       // (it may have been sent: To is typed again, if at all)
+        () => "Sent to " + to + ". It is in a block.", () => { sheet = null; i.value = ""; f.hidden = true; load(true); setTimeout(() => load(true), 4000); },
+        () => { sheet = null; i.value = ""; load(true); });       // (it may have been sent: To is typed again, if at all)
     });
     wrap.append(open, f);
     return wrap;
@@ -400,7 +421,7 @@
     if (!again) { window.scrollTo(0, 0); $("n4-back").focus(); }
   }
   function closeDetail() {
-    detailKey = null; $("n4-groups").replaceChildren(); $("n4-detail").hidden = true; $("n4-grid").hidden = false;
+    detailKey = null; sheet = null; $("n4-groups").replaceChildren(); $("n4-detail").hidden = true; $("n4-grid").hidden = false;
   }
   $("n4-back").addEventListener("click", () => { const k = detailKey; closeDetail(); const t = k && $("n4-grid").querySelector('[data-key="' + CSS.escape(k) + '"]'); if (t) t.focus(); });
 

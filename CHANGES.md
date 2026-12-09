@@ -1,5 +1,17 @@
 # Changes
 
+## Unreleased (branch send-fix)
+
+- **LEZ Send is laid out as the Logos Send**: it opens right under the Send / Receive buttons, To has a **Scan** button
+  ("Scanning…" while the scanner is open), then Amount, Send and one short line ("Public, on the LEZ 0.4 test network.").
+  A scan fills To only with a LEZ account (another phone's LEZ Receive code: the account and its key); a Logos address,
+  a messaging address, this phone's own account or anything else gets one plain line and To stays as it was.
+- NFT Send has the same Scan (the account only, never the key). The NFT details are drawn again every 30 s and when the
+  app comes back from the scanner; an open Send sheet now keeps what was typed or scanned (it used to close, emptied).
+- Where the LEZ account came from, "Private: not on this phone yet" and Remove moved under "About this LEZ account"
+  (closed) at the bottom.
+- A scanned LEZ 0.4.1 Receive code (66-hex key) is read as a LEZ account; only the rc3 form (64-hex) was before.
+
 ## Android 0.5.54 (versionCode 65)
 
 - **Local mesh (test build)**: new Connections screen with three modes: Online (as before), Mesh only (no internet; the
