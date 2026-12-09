@@ -10,6 +10,7 @@ source, as a separate artifact, so the two can be compared.
 | `logos-blockchain-node-android-arm64-<version>` | official source, no patches |
 | `logos-blockchain-node-android-arm64-<version>-patched` | the same source with the patches below; `PATCHES.txt` lists them with their sha256 |
 | `logos-blockchain-node-android-arm64-<version>-api` | the same source with patches 0002 and 0003 (`apply-patches.sh <dir> --only <patches...>`), so the API and Android DNS fixes can ship without 0001 |
+| `logos-blockchain-node-android-arm64-<version>-gate` | `api` plus patch 0004 (optional peer gate, off by default), for the local mesh |
 
 The patched node keeps the upstream version string (`--version` prints the same as unpatched).
 It names its patches and its build id in the log at every start:
@@ -323,3 +324,30 @@ port 53, without touching `read_system_conf()`.
 **Trade-off.** On Android, DNS lookups made by the node's libp2p transport (e.g. DNS bootstrap
 multiaddrs) go over plain UDP/TCP port 53 to Cloudflare and Google rather than the device's
 configured network DNS or Private DNS.
+
+## 0004-peer-gate
+
+**Why.** For the local mesh (phones on a private hotspot or Wi-Fi with no internet), a node should talk only
+to the phones it was paired with. libp2p already checks a peer's id on every connection; this patch adds a
+list of allowed peer ids to the node's main libp2p swarm.
+
+**What it changes.** A new optional config key `network.backend.peer_gate` with `mode` and `peers`:
+
+- `off` (the default, and what a config without the key gets): no change from upstream.
+- `all`: only peers in `peers` may connect, in or out. An empty list refuses everyone.
+- `local`: peers in `peers` may connect; other peers are refused only when they come from a local address
+  (10/8, 172.16/12, 192.168/16, 169.254/16, 127/8, fe80::/10, fc00::/7, ::1). Internet peers are allowed as
+  upstream. This is the mesh "Bridge" mode.
+
+`POST /network/allowed_peers {"mode": "off|all|local", "peers": [...]}` on the node API (the Unix socket
+when 0002's `LOGOS_API_UNIX_SOCKET` is set) replaces the setting until the next start (it is not saved) and
+closes the open connections it now refuses. It answers `{"mode": ..., "peers": [...], "disconnected": [...]}`.
+The node logs `logos-node-android patch 0004-peer-gate: mode ..., N allowed peers: [...]` at start and on
+every change. The Blend network runs its own swarm and is not gated.
+
+A refused dial can still return the peer id (the handshake finishes before the gate refuses it), so callers
+check the connected peers, not the dial reply.
+
+**Tests** (run by `patched-crate-tests`): unit tests in `logos-blockchain-libp2p` (the gate behaviour),
+`logos-blockchain-network-service` (runtime change, refused dials) and `logos-blockchain-node` (config
+parsing, OpenAPI). Against 0.4.2 (db43fdf) after 0002 and 0003.

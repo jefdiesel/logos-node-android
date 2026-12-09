@@ -1,6 +1,7 @@
 name: native-build
-# Compiles the official Logos node for Android (arm64) with the NDK: unpatched, and with patches 0002 (API on a
-# Unix socket) and 0003 (Android DNS config) ("api"; patch 0001 is not rebased for 0.4.0, native/patches/not-rebased).
+# Compiles the official Logos node for Android (arm64) with the NDK: unpatched, with patches 0002 (API on a
+# Unix socket) and 0003 (Android DNS config) ("api"; patch 0001 is not rebased for 0.4.0, native/patches/not-rebased),
+# and with 0002 + 0003 + 0004 (optional peer gate, off by default) ("gate").
 # Also runs upstream's tests of the patched crates (with the patches' own tests), and
 # builds both variants for Linux arm64 (for replay measurements on a Linux arm64 machine).
 # To build a newer node, change NODE_VERSION below; the circuits tag, rapidsnark and circom
@@ -12,10 +13,10 @@ on:
     inputs:
       node_version:
         description: Node release tag to build
-        default: "0.4.0"
+        default: "0.4.2"
       node_commit:
         description: The commit that tag must point at (the build fails otherwise)
-        default: "445493b010c45601f4f38fb99e4b124f0668aa1c"
+        default: "db43fdf417706816338b661916cb9a30507259bf"
 permissions:
   contents: read
 # "shell: bash" runs every step with -eo pipefail (the default is -e only), so a failing command
@@ -24,9 +25,9 @@ defaults:
   run:
     shell: bash
 env:
-  NODE_VERSION: ${{ inputs.node_version || '0.4.0' }}
+  NODE_VERSION: ${{ inputs.node_version || '0.4.2' }}
   # the commit tag NODE_VERSION must resolve to: a tag can be moved, a commit can't (native/check-source.sh)
-  NODE_COMMIT: ${{ inputs.node_commit || '445493b010c45601f4f38fb99e4b124f0668aa1c' }}
+  NODE_COMMIT: ${{ inputs.node_commit || 'db43fdf417706816338b661916cb9a30507259bf' }}
   ANDROID_API: "28"
   # pinned NDK; installed with sdkmanager if the runner image does not have it
   NDK_VERSION: "30.0.16248370"
@@ -38,8 +39,8 @@ jobs:
       fail-fast: false
       matrix:
         # 0.4.0: patch 0001 (fast replay) isn't rebased (native/patches/not-rebased), so "patched" is 0002+0003 too:
-        # only upstream and api are built
-        variant: [upstream, api]
+        # only upstream, api and gate (api + 0004 peer gate) are built
+        variant: [upstream, api, gate]
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -59,6 +60,11 @@ jobs:
             native/apply-patches.sh node --only \
               native/patches/0002-api-unix-socket.patch \
               native/patches/0003-android-dns-config.patch
+          elif [ "${{ matrix.variant }}" = gate ]; then
+            native/apply-patches.sh node --only \
+              native/patches/0002-api-unix-socket.patch \
+              native/patches/0003-android-dns-config.patch \
+              native/patches/0004-peer-gate.patch
           else
             native/apply-patches.sh node
           fi
@@ -192,16 +198,16 @@ jobs:
           workspaces: node
           key: linux-arm64-tests-${{ env.NODE_VERSION }}
           cache-on-failure: true
-      - name: cargo test (libp2p, node binary)
+      - name: cargo test (libp2p, network service, node binary)
         working-directory: node
         run: |
           # the job runs bash with pipefail (see defaults), so a failing test fails the step
-          cargo test --locked -p logos-blockchain-node -p logos-blockchain-libp2p --no-fail-fast 2>&1 | tee ../test.log
+          cargo test --locked -p logos-blockchain-node -p logos-blockchain-libp2p -p logos-blockchain-network-service --no-fail-fast 2>&1 | tee ../test.log
       - name: Test summary
         if: always()
         run: |
           grep -E "^test result:|^     Running|FAILED|panicked" test.log | tail -80 || true
-          echo "patch tests:"; grep -E "replay|trusted|fast_and_full|unix_socket|android_dns" test.log || true
+          echo "patch tests:"; grep -E "replay|trusted|fast_and_full|unix_socket|android_dns|peer_gate" test.log || true
 
   # Linux arm64 builds (glibc), unpatched and patched, from the same runner and toolchain, so the
   # replay can be compared on a Linux arm64 machine against the official release binary too.
@@ -211,7 +217,8 @@ jobs:
       matrix:
         # profile = patched + the bench-only timing patch in native/bench-patches (never shipped)
         # api = patches 0002 and 0003, as the app ships it: install-test runs it with its socket (review S6)
-        variant: [upstream, api]
+        # gate = api + 0004 (optional peer gate)
+        variant: [upstream, api, gate]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     steps:
@@ -230,6 +237,11 @@ jobs:
             native/apply-patches.sh node --only \
               native/patches/0002-api-unix-socket.patch \
               native/patches/0003-android-dns-config.patch
+          elif [ "${{ matrix.variant }}" = gate ]; then
+            native/apply-patches.sh node --only \
+              native/patches/0002-api-unix-socket.patch \
+              native/patches/0003-android-dns-config.patch \
+              native/patches/0004-peer-gate.patch
           else
             native/apply-patches.sh node
           fi
