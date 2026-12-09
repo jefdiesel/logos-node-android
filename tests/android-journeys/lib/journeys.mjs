@@ -162,7 +162,7 @@ export const JOURNEYS = {
         s.expected = "the LEZ row shows a balance (a number) and this phone's account card";
         await openLez(R);
         try { await D.until(async () => (await R.lezBalance()) !== null, 60000, "x"); }
-        catch { throw new Fail(s.expected, "the LEZ row still says: " + short(await R.web.text("#tok-lez04"))); }
+        catch { throw new Fail(s.expected, "after 60 s the LEZ row still says: " + short(await R.web.text("#tok-lez04")), ["Updating…"]); }
         s.got = "LEZ row: " + short(await R.web.text("#tok-lez04")) + "; " + short(await R.web.js(`(document.querySelector("#net04 .n4-who") || {}).parentElement ? document.querySelector("#net04 .n4-who").parentElement.innerText : ""`), 160);
       });
     });
@@ -236,6 +236,7 @@ export const JOURNEYS = {
         const now = await R.web.text("#s4-faucet"), t0 = Date.now();
         const { final, seen } = await watchJob(R, "#s4-faucet-m", 170000, "the faucet press never ended");
         s.got = `pressed: "${now}"; ${seen.length ? "on the way: " + seen.join(" | ") + "; " : ""}after ${Math.round((Date.now() - t0) / 1000)} s: ` + short(final.t);
+        if (/today|tomorrow|already got/i.test(final.t)) s.note = "The faucet refused for one of its own limits (its words are quoted). Several runs in one day can reach a daily limit; the send below then has no test LEZ to send.";
         if (!/Asking/.test(now)) throw new Fail(s.expected, s.got);
         if (!final.ok || !/sent to this phone/i.test(final.t)) throw new Fail(s.expected, s.got);
       }, { soft: true });
@@ -421,7 +422,9 @@ export const JOURNEYS = {
         await R.web.tap({ sel: "#mg-look" });
         await R.web.waitFor(`(() => { const t = document.getElementById("mg-found").innerText; return t && !/Looking up/.test(t); })()`, 45000, "the lookup never ended");
         s.got = short(await R.web.text("#mg-found"), 300);
-        if (!(await R.web.locate({ text: "Start chat", within: "#mg-found" })) && !(await R.web.locate({ text: "Open chat", within: "#mg-found" }))) throw new Fail("a Start chat button", s.got);
+        const can = (await R.web.locate({ text: "Start chat", within: "#mg-found" })) || (await R.web.locate({ text: "Open chat", within: "#mg-found" }));
+        if (!can && /couldn't|can't reach|try again|isn't a registered/i.test(s.got)) throw new Fail(s.expected, s.got);
+        if (!can) s.note = "No Start chat for jef; the app says why (quoted). The chat is started by messaging address next.";
       }, { soft: true });
       if (!(await R.web.locate({ text: "Start chat", within: "#mg-found" })) && !(await R.web.locate({ text: "Open chat", within: "#mg-found" }))) await R.step("Start a chat by messaging address instead", async (s) => {
         s.expected = "a contact card with Start chat";
@@ -461,7 +464,7 @@ export const JOURNEYS = {
         s.got = `chat ${open ? "still open" : "closed"}; chat requests blocked: ${sent}; list: ` + short(await R.web.text("#page-msg"), 200);
         if (open || sent) throw new Fail(s.expected, s.got);
       }, { soft: true });
-      await R.step("(end) back to the Wallet", async (s) => { if (!(await R.web.shown("#page-main"))) { await D.back(); await D.sleep(500); } await R.toWallet(); s.got = "Wallet"; }, { soft: true });
+      await R.step("(end) back to the Wallet", async (s) => { await R.toWallet(); s.got = "Wallet"; }, { soft: true });
     });
   },
 

@@ -21,9 +21,12 @@ export class Web {
   async connect({ reforward = true } = {}) {
     this.close();
     if (reforward) await this.tunnel.forward();
+    const t0 = Date.now();
     const target = await until(async () => {
       const list = await (await fetch(this.base + "/json/list", { signal: AbortSignal.timeout(5000) })).json();
-      return list.find((t) => t.type === "page" && t.url.startsWith(APP_URL));
+      const pages = list.filter((t) => t.type === "page" && t.url.startsWith(APP_URL));
+      const vis = (t) => { try { return JSON.parse(t.description || "{}").visible === true; } catch { return false; } };
+      return pages.find(vis) || (pages.length === 1 && Date.now() - t0 > 8000 ? pages[0] : null);   // the page on screen (an old WebView may linger)
     }, 60000, "the wallet page never showed in DevTools");
     this.targetId = target.id;
     this.ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -113,6 +116,7 @@ export class Web {
    *  centre (Input.dispatchTouchEvent). Throws Fail when a person couldn't tap it. Never taps a chat Send button. */
   async tap(t, { timeout = 8000 } = {}) {
     const label = t.text ? JSON.stringify(t.text) : t.sel;
+    if (await this.js(`document.visibilityState !== "visible"`)) throw new RunnerError("the wallet page is not on screen (the app is in the background or another screen is in front)");
     let info = null;
     try { info = await until(async () => { const i = await this.locate(t); return i && i.visible && !i.disabled ? i : null; }, timeout, "x", 300); }
     catch (e) {
@@ -152,7 +156,8 @@ export class Web {
     const p = [{ x: at.x, y: at.y, radiusX: 4, radiusY: 4, force: 1, id: 1 }];
     await this.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: p });
     await sleep(60);
-    await this.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    // a tap that opens a native screen pauses the WebView before it answers: the touch went in, so no answer is fine
+    await this.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, 5000).catch((e) => { if (!/no answer/.test(e.message)) throw e; });
     return info;
   }
   /** Types into a field: focus, empty it, then Input.insertText (input events as a keyboard makes). No Enter. */

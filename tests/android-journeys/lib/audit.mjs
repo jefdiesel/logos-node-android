@@ -9,7 +9,7 @@ export const RULES = {
   "android-share": "the AndroidShare_ device name",
   "jargon": "\"LEZ 0.4\", \"beta\", \"devnet\" or \"testnet\" in body text",
   "long-block": "one text block over 25 words",
-  "raw-widget": "a raw Android widget (default AlertDialog parts) on a native screen",
+  "raw-widget": "a system dialog button not in the app's look (grey or the system's colours, not its orange accent)",
 };
 const words = (t) => t.split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w)).length;
 
@@ -34,8 +34,17 @@ export function audit(blocks) {
   }
   return out;
 }
-/** Native-only: default AlertDialog parts in a UI dump. */
-export function rawWidgets(nodes) {
-  return nodes.filter((n) => /^android:id\/(button[123]|alertTitle|message|switch_widget)$/.test(n.rid))
-    .map((n) => ({ rule: "raw-widget", text: n.text || n.desc || n.rid, match: n.rid + " (" + n.cls.split(".").pop() + ")", near: n.rid }));
+/** Native-only: a system dialog's buttons (android:id/button1-3) not in the app's look. The app's own dialogs
+ *  (AppLook) draw their buttons in its orange accent; a default one draws them grey or in the system's colours.
+ *  `colourOf(bounds)` gives the most saturated colour in a box of the full-size screenshot. */
+export function rawWidgets(nodes, colourOf) {
+  const out = [];
+  for (const n of nodes.filter((x) => /^android:id\/button[123]$/.test(x.rid))) {
+    let c = null; try { c = colourOf ? colourOf(n.bounds) : null; } catch {}
+    const ours = c && c.sat >= 0.35 && (c.hue <= 40 || c.hue >= 345);       // the app's orange
+    if (ours) continue;
+    out.push({ rule: "raw-widget", text: n.text || n.desc || n.rid, near: n.rid,
+      match: `${n.rid} (${n.cls.split(".").pop()}) drawn ${c ? (c.sat < 0.2 ? "grey" : c.hex + ", hue " + c.hue) : "in an unknown colour"}, not the app's accent` });
+  }
+  return out;
 }

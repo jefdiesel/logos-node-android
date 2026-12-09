@@ -9,9 +9,9 @@ import { RULES } from "./audit.mjs";
 const SEARCH = ["app", "android/app/src/main"];
 const SKIP = /^app\/(bip39|noble-curves|qr|names\/noble|messages\/noble)|\.min\.js$/;
 
-function gitGrep(repo, frag) {
+function gitGrep(repo, frag, paths = SEARCH) {
   try {
-    const out = execFileSync("git", ["-C", repo, "grep", "-n", "-I", "-F", "-e", frag, "--", ...SEARCH], { encoding: "utf8", maxBuffer: 8 << 20 });
+    const out = execFileSync("git", ["-C", repo, "grep", "-n", "-I", "-F", "-e", frag, "--", ...paths], { encoding: "utf8", maxBuffer: 8 << 20 });
     return out.split("\n").filter(Boolean).map((l) => { const m = /^([^:]+):(\d+):/.exec(l); return m ? m[1] + ":" + m[2] : null; }).filter((x) => x && !SKIP.test(x));
   } catch { return []; }
 }
@@ -63,7 +63,13 @@ export function writeReport(run) {
     const e = byKey.get(k); if (!e.screens.includes(s.screen)) e.screens.push(s.screen);
   }
   const findings = [...byKey.values()];
-  for (const f of findings) f.location = locate(repo, [], f.text, f.near);
+  for (const f of findings) {
+    if (f.rule === "raw-widget") {          // a default dialog: where the screen builds its AlertDialogs
+      const kt = (f.screens[0] || "").replace(/^.*\./, "");
+      const hits = gitGrep(repo, "AlertDialog", [`android/app/src/main/java/io/github/jefdiesel/logosnode/${kt}.kt`]);
+      f.location = hits.length ? { frag: `AlertDialog in ${kt}.kt`, hits: hits.slice(0, 6) } : locate(repo, [], f.text, "");
+    } else f.location = locate(repo, [], f.text, f.near);
+  }
   findings.sort((a, b) => Object.keys(RULES).indexOf(a.rule) - Object.keys(RULES).indexOf(b.rule));
 
   const json = { ...run.meta, journeys: run.journeys.map((j) => ({ name: j.name, status: j.status, stoppedAt: j.stoppedAt || null,

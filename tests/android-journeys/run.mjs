@@ -16,6 +16,7 @@ import { execFileSync } from "node:child_process";
 import * as D from "./lib/device.mjs";
 import { Web, Fail } from "./lib/web.mjs";
 import { audit, rawWidgets } from "./lib/audit.mjs";
+import { accentIn } from "./lib/png.mjs";
 import { writeReport } from "./lib/report.mjs";
 import { JOURNEYS } from "./lib/journeys.mjs";
 
@@ -100,13 +101,13 @@ class Run {
     if (D.looksBlack(png)) { s.secured = true; writeFileSync(file, png); }
     else if (await this.web.js(`(() => { const w = document.getElementById("s4-words"); return !!w && w.children.length > 0 && w.getClientRects().length > 0; })()`).catch(() => false)) {
       s.note = (s.note ? s.note + " " : "") + "Screenshot not saved: the recovery words were on screen and capturable.";   // never on disk
-      s.shot = null; return this.captureText(s, f, inApp);
+      s.shot = null; return this.captureText(s, f, inApp, null);
     }
     else { writeFileSync(file, png); try { execFileSync("sips", ["--resampleWidth", "540", file], { stdio: "ignore" }); } catch {} }
     s.shot = file;
-    return this.captureText(s, f, inApp);
+    return this.captureText(s, f, inApp, png);
   }
-  async captureText(s, f, inApp) {
+  async captureText(s, f, inApp, png) {
     let blocks = [], findings = [];
     if (inApp && f.activity === "WalletActivity" && this.web.ws) {
       const c = await this.web.capture();
@@ -117,7 +118,7 @@ class Run {
       const nodes = await D.uiDump().catch((e) => { s.dumpError = e.message; return []; });
       blocks = nodes.filter((n) => n.text && n.text.trim()).map((n) => ({ text: n.text, rid: n.rid, small: false }));
       s.visible = blocks.map((b) => b.text).join("\n").slice(0, 6000);
-      findings.push(...rawWidgets(nodes));
+      findings.push(...rawWidgets(nodes, png ? (b) => accentIn(png, b) : null));
       if (!inApp) s.note = (s.note ? s.note + " " : "") + `The screen in front is not the app: ${f.raw}.`;
     }
     findings.push(...audit(blocks));
@@ -148,8 +149,11 @@ class Run {
   async ensurePage() {
     const f = await D.focus();
     if (f.pkg !== D.PKG || f.activity !== "WalletActivity") { await D.launch(); await D.until(async () => (await D.focus()).activity === "WalletActivity", 20000, "the Wallet screen didn't come to the front"); }
-    if (!this.web.ws) await this.web.connect();
-    else { try { await this.web.js("1"); } catch { await this.web.connect(); } }
+    // connected to the page on screen: after Back closed the Wallet screen and it was opened again, the old page
+    // may still answer while a new WebView shows
+    let ok = false;
+    if (this.web.ws) { try { ok = (await this.web.js(`document.visibilityState`, 5000)) === "visible"; } catch {} }
+    if (!ok) { await D.sleep(1000); await this.web.connect(); }
   }
   /** A clean page for a journey that doesn't start fresh: the page loaded again (no panel left open by the last one). */
   async resetPage() {

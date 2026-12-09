@@ -38,3 +38,20 @@ export function blackShare(buf) {
   }
   return dark / n;
 }
+
+/** The most saturated colour inside a box [x1, y1, x2, y2] of the screen: { hex, hue, sat } (sat 0 for a grey box). */
+export function accentIn(buf, box) {
+  const { w, h, bpp, px } = decode(buf);
+  let best = { hex: "", hue: 0, sat: 0 };
+  for (let y = Math.max(0, box[1]); y < Math.min(h, box[3]); y += 2) for (let x = Math.max(0, box[0]); x < Math.min(w, box[2]); x += 2) {
+    const i = (y * w + x) * bpp, r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), sat = mx ? (mx - mn) / mx : 0;
+    if (sat > best.sat && mx > 0.25) {
+      const d = mx - mn || 1;
+      let hue = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      hue = (hue * 60 + 360) % 360;
+      best = { hex: "#" + [px[i], px[i + 1], px[i + 2]].map((v) => v.toString(16).padStart(2, "0")).join(""), hue: Math.round(hue), sat: Math.round(sat * 100) / 100 };
+    }
+  }
+  return best;
+}
