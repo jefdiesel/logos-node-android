@@ -36,6 +36,14 @@ sealed class PairConnectResult {
     data class Failed(val message: String) : PairConnectResult()
 }
 
+/** Result of waiting for the node (and messaging runner, if running) to restart bound to a joined hotspot. */
+enum class RestartWaitStatus {
+    READY,
+    CANCELLED,
+    TIMED_OUT,
+    HOTSPOT_LOST,
+}
+
 /**
  * Single-flight coalescing scheduler for mesh syncs: at most one sync runs at a time,
  * and a newer request submitted while one is running replaces any queued older request
@@ -375,6 +383,51 @@ class MeshController(
     }
 
     /**
+     * Waits up to [timeoutMs] (default 60 s) after joining a peer hotspot until the blockchain node
+     * (and messaging runner, when [waitWaku] is true) has restarted with [targetHandle] and answers
+     * its local API, before the 90 s pairing connect window starts.
+     */
+    fun waitForHotspotRestart(
+        targetHandle: Long,
+        currentHandle: () -> Long?,
+        nodeBoundHandle: () -> Long?,
+        nodeReady: () -> Boolean,
+        waitWaku: Boolean,
+        wakuBoundHandle: () -> Long?,
+        wakuReady: () -> Boolean,
+        timeoutMs: Long = DEFAULT_RESTART_WAIT_MS,
+        pollIntervalMs: Long = 500L,
+        onProgress: (String) -> Unit = {},
+        cancelled: () -> Boolean = { false },
+        sleep: (Long) -> Unit = { Thread.sleep(it) },
+    ): RestartWaitStatus {
+        onProgress(RESTART_PROGRESS_MESSAGE)
+        val deadline = nowMs() + timeoutMs
+        while (true) {
+            if (cancelled() || Thread.currentThread().isInterrupted) {
+                return RestartWaitStatus.CANCELLED
+            }
+            if (currentHandle() != targetHandle) {
+                return RestartWaitStatus.HOTSPOT_LOST
+            }
+            val nodeOk = nodeBoundHandle() == targetHandle && nodeReady()
+            val wakuOk = !waitWaku || (wakuBoundHandle() == targetHandle && wakuReady())
+            if (nodeOk && wakuOk) {
+                return RestartWaitStatus.READY
+            }
+            if (nowMs() >= deadline) {
+                return RestartWaitStatus.TIMED_OUT
+            }
+            try {
+                sleep(pollIntervalMs)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return RestartWaitStatus.CANCELLED
+            }
+        }
+    }
+
+    /**
      * Dials a scanned device on both nodes and waits up to [timeoutMs] (default 90 s) until its
      * peer id(s) appear in the connected-peer lists.
      * Registers the scanned peer ids as pending so any concurrent [sync] keeps them in the gate.
@@ -694,6 +747,8 @@ class MeshController(
     }
 
     companion object {
+        const val DEFAULT_RESTART_WAIT_MS = 60_000L
+        const val RESTART_PROGRESS_MESSAGE = "Restarting the node on the hotspot…"
         const val DEFAULT_PAIR_TIMEOUT_MS = 90_000L
         const val DEFAULT_DIAL_WAIT_MS = 2_000L
         val DEFAULT_BACKOFF_MS = listOf(0L, 2_000L, 5_000L)

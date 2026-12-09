@@ -166,6 +166,28 @@ object MeshNetworkPolicy {
         detectedSupport ?: (nodeVariant == "gate")
 }
 
+/**
+ * Child-process environment additions for binding the blockchain node and messaging runner to a
+ * joined peer hotspot via libmeshbind.so (LD_PRELOAD + LOGOS_BIND_NETWORK).
+ * Returns an empty map when no handle is set or libmeshbind.so is absent (byte-identical Online env).
+ */
+object MeshBindEnv {
+    const val LIB_NAME = "libmeshbind.so"
+    const val ENV_LD_PRELOAD = "LD_PRELOAD"
+    const val ENV_BIND_NETWORK = "LOGOS_BIND_NETWORK"
+
+    fun build(networkHandle: Long?, libDir: String, libExists: Boolean): Map<String, String> {
+        if (networkHandle == null || networkHandle == 0L || !libExists || libDir.isBlank()) {
+            return emptyMap()
+        }
+        val cleanDir = libDir.trimEnd('/', '\\')
+        return linkedMapOf(
+            ENV_LD_PRELOAD to "$cleanDir/$LIB_NAME",
+            ENV_BIND_NETWORK to java.lang.Long.toUnsignedString(networkHandle),
+        )
+    }
+}
+
 /** Backoff schedule for runtime gate retries after blockchain node or Waku startup. */
 object MeshGateRetry {
     val FAILED_BACKOFF_MS = listOf(5_000L, 10_000L, 30_000L, 60_000L)
@@ -296,11 +318,12 @@ class PrivateWifiMark<T : Any> {
 }
 
 /**
- * Tracks blockchain-node restarts required when mesh mode changes to or from [MeshMode.MESH_ONLY]:
- * - Remembers the [MeshMode] written into user_config.yaml and the mode the running process uses.
+ * Tracks blockchain-node restarts required when mesh mode changes to or from [MeshMode.MESH_ONLY]
+ * or when the joined peer hotspot network binding changes:
+ * - Remembers the [MeshMode] written into user_config.yaml and the mode + bind handle the running process uses.
  * - Flags restarts requested while the node is starting (process not up yet) so they run once it is up.
  * - Defers restarts while the wallet is busy (retrying every [RETRY_INTERVAL_MS]) until the wallet
- *   is free, the node stops, or the saved mode returns to one that matches the running config.
+ *   is free, the node stops, or the saved mode and binding return to match the running process.
  */
 class MeshNodeRestartTracker {
     sealed class Action {
@@ -313,12 +336,14 @@ class MeshNodeRestartTracker {
     private val lock = Object()
     private var configWrittenMode: MeshMode? = null
     private var runningMode: MeshMode? = null
+    private var runningBindHandle: Long? = null
     private var pendingWhileStarting: String? = null
     private var retryReason: String? = null
     private var statusMessage: String? = null
 
     val writtenMode: MeshMode? get() = synchronized(lock) { configWrittenMode }
     val activeRunningMode: MeshMode? get() = synchronized(lock) { runningMode }
+    val activeBindHandle: Long? get() = synchronized(lock) { runningBindHandle }
     val message: String? get() = synchronized(lock) { statusMessage }
     val pendingBusyReason: String? get() = synchronized(lock) { retryReason }
     val hasPendingStartRestart: Boolean get() = synchronized(lock) { pendingWhileStarting != null }
@@ -334,18 +359,21 @@ class MeshNodeRestartTracker {
         MeshMode.requiresNodeRestart(written, currentMode)
     }
 
-    fun onProcessStarted(mode: MeshMode) = synchronized(lock) {
+    fun onProcessStarted(mode: MeshMode, bindHandle: Long? = null) = synchronized(lock) {
         runningMode = mode
+        runningBindHandle = bindHandle
     }
 
     fun onProcessStopped() = synchronized(lock) {
         runningMode = null
+        runningBindHandle = null
         retryReason = null
         statusMessage = null
     }
 
     fun onSupervisorStopped() = synchronized(lock) {
         runningMode = null
+        runningBindHandle = null
         configWrittenMode = null
         pendingWhileStarting = null
         retryReason = null
@@ -354,16 +382,23 @@ class MeshNodeRestartTracker {
 
     /**
      * Called once the node process has started. Consumes any restart flag recorded while starting
-     * and checks whether [currentMode] differs in MESH_ONLY-ness from the config this process started with.
+     * and checks whether [currentMode] differs in MESH_ONLY-ness or [currentBindHandle] differs
+     * from what this process started with.
      * Returns the restart reason to pass to [requestRestart], or null if no restart is needed.
      */
-    fun consumePostStartReason(currentMode: MeshMode): String? = synchronized(lock) {
+    fun consumePostStartReason(currentMode: MeshMode, currentBindHandle: Long? = null): String? = synchronized(lock) {
         val pending = pendingWhileStarting
         pendingWhileStarting = null
         if (retryReason != null) return null
         val runMode = runningMode ?: configWrittenMode ?: return null
-        if (!MeshMode.requiresNodeRestart(runMode, currentMode)) return null
-        pending ?: "mode changed during startup (${runMode.key} -> ${currentMode.key})"
+        val modeDiffers = MeshMode.requiresNodeRestart(runMode, currentMode)
+        val bindDiffers = runningMode != null && runningBindHandle != currentBindHandle
+        if (!modeDiffers && !bindDiffers) return null
+        when {
+            pending != null -> pending
+            bindDiffers -> REASON_NETWORK_BINDING_CHANGED
+            else -> "mode changed during startup (${runMode.key} -> ${currentMode.key})"
+        }
     }
 
     /**
@@ -377,6 +412,7 @@ class MeshNodeRestartTracker {
         blockedByLifecycle: Boolean,
         currentMode: MeshMode,
         walletBusyReason: () -> String?,
+        currentBindHandle: Long? = null,
     ): Action {
         val runningSnapshot: MeshMode?
         synchronized(lock) {
@@ -397,11 +433,13 @@ class MeshNodeRestartTracker {
                 return Action.Skip("node is not running")
             }
             runningSnapshot = runningMode
-            if (runningSnapshot != null && !MeshMode.requiresNodeRestart(runningSnapshot, currentMode)) {
+            val modeDiffers = runningSnapshot == null || MeshMode.requiresNodeRestart(runningSnapshot, currentMode)
+            val bindDiffers = runningSnapshot != null && runningBindHandle != currentBindHandle
+            if (!modeDiffers && !bindDiffers) {
                 pendingWhileStarting = null
                 retryReason = null
                 statusMessage = null
-                return Action.Skip("mode already matches running config (${runningSnapshot.key})")
+                return Action.Skip("mode and network binding already match running process (${runningSnapshot?.key})")
             }
         }
 
@@ -427,6 +465,7 @@ class MeshNodeRestartTracker {
 
     companion object {
         const val RETRY_INTERVAL_MS = 30_000L
+        const val REASON_NETWORK_BINDING_CHANGED = "network binding changed"
 
         fun busyMessage(reason: String): String =
             "Not restarting now: $reason. It restarts when the wallet is done."

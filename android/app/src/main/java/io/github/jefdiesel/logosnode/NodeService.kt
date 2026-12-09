@@ -202,6 +202,20 @@ class NodeService : Service() {
         @Volatile var meshStatus: MeshSyncState = MeshSyncState()
         /** Shown on Connections when a mesh mode node restart is deferred while the wallet is busy. */
         @Volatile var meshRestartMessage: String? = null
+        /** Network handle the currently running blockchain node process was launched with (null if unbound or stopped). */
+        @Volatile var nodeBoundHandle: Long? = null
+        /** Network handle the currently running messaging runner process was launched with (null if unbound or stopped). */
+        @Volatile var wakuBoundHandle: Long? = null
+
+        fun hasMeshBindLib(context: android.content.Context): Boolean =
+            File(context.applicationInfo.nativeLibraryDir, MeshBindEnv.LIB_NAME).isFile
+
+        /** Whether the messaging runner is running or expected to run once joined to an unmetered peer hotspot. */
+        fun wakuExpectedOnHotspot(context: android.content.Context): Boolean {
+            if (messaging?.running == true) return true
+            if (!messagingPrefs(context).getBoolean("enabled", false)) return false
+            return messagingUsage?.capReached() != true
+        }
 
         private val meshLock = Object()
         @Volatile private var meshRuntimeInstance: MeshRuntime? = null
@@ -253,6 +267,8 @@ class NodeService : Service() {
     private val meshRestartTracker = MeshNodeRestartTracker()
     @Volatile private var startingMeshMode: MeshMode = MeshMode.DEFAULT
     private var meshRestartCallback: ((String) -> Unit)? = null
+    @Volatile private var lastObservedBindHandle: Long? = null
+    private var meshHandleListener: ((Long?) -> Unit)? = null
     private val meshRestartRetry = Runnable {
         if (!serviceDestroyed) {
             batteryWork.execute {
@@ -277,7 +293,40 @@ class NodeService : Service() {
         }
         meshRestartCallback = cb
         meshRuntime.onNodeRestart = cb
+        lastObservedBindHandle = effectiveBindHandle()
+        val handleListener: (Long?) -> Unit = { rawHandle ->
+            if (!serviceDestroyed) {
+                onJoinedNetworkHandleChanged(rawHandle)
+            }
+        }
+        meshHandleListener = handleListener
+        MeshWifi.addNetworkHandleListener(handleListener)
         watchMeshNetwork()
+    }
+
+    private fun effectiveBindHandle(raw: Long? = MeshWifi.joinedNetworkHandle): Long? =
+        if (raw != null && raw != 0L && hasMeshBindLib(this)) raw else null
+
+    private fun onJoinedNetworkHandleChanged(rawHandle: Long?) {
+        val effective = effectiveBindHandle(rawHandle)
+        val prev = lastObservedBindHandle
+        if (rawHandle != null && rawHandle != 0L && effective == null) {
+            log.app("mesh: joined hotspot network handle ${java.lang.Long.toUnsignedString(rawHandle)}, but ${MeshBindEnv.LIB_NAME} is missing in ${applicationInfo.nativeLibraryDir}")
+        }
+        if (effective == prev) {
+            // Re-evaluate messaging in case joinedHotspot changed the metered policy even without libmeshbind.so.
+            if (messagingEnabled() || messagingRunning()) evaluateMessaging()
+            return
+        }
+        lastObservedBindHandle = effective
+        val prevStr = prev?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+        val nextStr = effective?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+        log.app("mesh: joined hotspot network handle changed ($prevStr -> $nextStr)")
+        batteryWork.execute {
+            restartNodeForMesh(MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED)
+            main.post { stopIfIdle() }
+        }
+        updateMessagingForBindingChange()
     }
 
     private fun syncMeshAsync(reason: String, onDone: (() -> Unit)? = null) {
@@ -298,11 +347,14 @@ class NodeService : Service() {
         restartNodeForMesh(reason)
     }
 
-    /** Once [p] has started, checks whether mesh mode changed in MESH_ONLY-ness during startup. */
+    /** Once [p] has started, checks whether mesh mode or network binding changed during startup. */
     private fun checkMeshRestartAfterStart(p: Process) {
         batteryWork.execute {
             if (p.isAlive && process === p) {
-                val reason = meshRestartTracker.consumePostStartReason(meshRuntime.meshFiles.readMode())
+                val reason = meshRestartTracker.consumePostStartReason(
+                    meshRuntime.meshFiles.readMode(),
+                    effectiveBindHandle(),
+                )
                 if (reason != null) {
                     restartNodeForMesh(reason)
                 }
@@ -311,8 +363,9 @@ class NodeService : Service() {
     }
 
     /**
-     * Restarts the running blockchain node using the planned-restart path so it reloads user_config.yaml.
-     * Defers while the node is starting (restarts once up if MESH_ONLY-ness still differs) or while the
+     * Restarts the running blockchain node using the planned-restart path so it reloads user_config.yaml
+     * or picks up a changed joined-hotspot network binding.
+     * Defers while the node is starting (restarts once up if mode or binding still differs) or while the
      * wallet is busy (keeps the mode saved, shows the reason on Connections, and retries every 30 s).
      */
     private fun restartNodeForMesh(reason: String) {
@@ -321,6 +374,7 @@ class NodeService : Service() {
         val nodeStarting = !processRunning && supervisor?.isAlive == true
         val blocked = hold || importRunning || stopping || stopRequested || serviceDestroyed
         val currentMode = meshRuntime.meshFiles.readMode()
+        val currentBind = effectiveBindHandle()
         val action = meshRestartTracker.requestRestart(
             reason = reason,
             processRunning = processRunning,
@@ -328,18 +382,25 @@ class NodeService : Service() {
             blockedByLifecycle = blocked,
             currentMode = currentMode,
             walletBusyReason = { walletBusy(System.currentTimeMillis()) },
+            currentBindHandle = currentBind,
         )
         meshRestartMessage = meshRestartTracker.message
         when (action) {
             is MeshNodeRestartTracker.Action.RestartNow -> {
                 cancelMeshRestartRetry()
-                log.app("mesh (${action.reason}): restarting the node to read the updated config")
-                plannedRestart = "mesh mode (${action.reason})"
+                val why = if (action.reason == MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED) {
+                    val h = currentBind?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                    "restarting the node for network binding (handle $h)"
+                } else {
+                    "restarting the node to read the updated config"
+                }
+                log.app("mesh (${action.reason}): $why")
+                plannedRestart = "mesh (${action.reason})"
                 killNode()
             }
             is MeshNodeRestartTracker.Action.DeferredUntilStarted -> {
                 cancelMeshRestartRetry()
-                log.app("mesh (${action.reason}): node is starting; will restart once it is up if mode still differs")
+                log.app("mesh (${action.reason}): node is starting; will restart once it is up if mode or binding still differs")
             }
             is MeshNodeRestartTracker.Action.DeferredWalletBusy -> {
                 log.app("mesh (${action.reason}): not restarting now: ${action.busyReason} (retrying in ${MeshNodeRestartTracker.RETRY_INTERVAL_MS / 1000} s)")
@@ -463,13 +524,15 @@ class NodeService : Service() {
         null
     }
 
-    private fun unmeteredNow(): Boolean? = try {
-        val cm = getSystemService(android.net.ConnectivityManager::class.java)
-        cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-    } catch (_: Exception) {
-        null
-    }
+    private fun unmeteredNow(): Boolean? =
+        if (MeshWifi.isJoinedHotspot) true
+        else try {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        } catch (_: Exception) {
+            null
+        }
 
     private fun readOrNull(f: File): String? = try { if (f.isFile) f.readText() else null } catch (_: Exception) { null }
 
@@ -697,6 +760,11 @@ class NodeService : Service() {
                 runnerPids().forEach { android.os.Process.sendSignal(it, 9) }
                 // the wallet's calls on a Unix socket in a 0700 folder; the library's REST API is off
                 mf.privateApiDir()
+                val bindHandle = effectiveBindHandle()
+                val bindEnv = MeshBindEnv.build(bindHandle, libDir, File(libDir, MeshBindEnv.LIB_NAME).isFile)
+                if (bindEnv.isNotEmpty()) {
+                    log.app("messaging: binding runner to network handle ${bindEnv[MeshBindEnv.ENV_BIND_NETWORK]}")
+                }
                 ProcessBuilder(File(libDir, "libwakurunner.so").path, config.path,
                     "--status-every", MessagingSettings.STATUS_EVERY_SECONDS.toString(),
                     "--api-socket", mf.apiSocket.absolutePath)
@@ -707,8 +775,11 @@ class NodeService : Service() {
                         environment()["LD_LIBRARY_PATH"] = libDir
                         environment()["HOME"] = mf.dir.path
                         environment()["TMPDIR"] = File(mf.dir, "tmp").apply { mkdirs() }.path
+                        if (bindEnv.isNotEmpty()) environment().putAll(bindEnv)
                     }
-                    .start()
+                    .start().also {
+                        wakuBoundHandle = bindHandle
+                    }
             },
             log = { log.app(it) },
             onChange = { updateNotification() },
@@ -719,7 +790,8 @@ class NodeService : Service() {
                 val peers = rt.pairedStore.list().mapNotNull { it.allowedWakuId }.distinct()
                 val includeGate = MeshNetworkPolicy.writeWakuGateKeys(rt.controller.wakuGateDetected, BuildConfig.NODE_VARIANT)
                 WakuStartGateConfig(mode = mode, allowedPeers = peers, includePeerGate = includeGate)
-            })
+            },
+            onStopped = { wakuBoundHandle = null })
         messaging = sup
         messagingUsage = usage
         messagingController = MessagingController(usage, { sup.running }, { sup.start() }, { sup.stop(it) })
@@ -758,7 +830,36 @@ class NodeService : Service() {
         val mobile = messagingPrefs(this).getBoolean("mobile", false)
         messagingWork.execute {
             try {
-                messagingController?.update(enabled, metered, mobile)
+                messagingController?.update(enabled, metered, mobile, MeshWifi.isJoinedHotspot)
+                messagingBlocker = messagingController?.blocker
+            } catch (e: Exception) {
+                log.app("messaging: $e")
+            }
+            killUnownedRunners()
+            main.post { stopIfIdle() }
+        }
+    }
+
+    /** Restarts a running messaging runner when the joined-hotspot binding changes, or re-evaluates policy. */
+    private fun updateMessagingForBindingChange() {
+        val enabled = messagingEnabled()
+        if (!enabled && !messagingRunning()) return
+        setUpMessaging()
+        if (enabled) watchNetwork() else unwatchNetwork()
+        val mobile = messagingPrefs(this).getBoolean("mobile", false)
+        messagingWork.execute {
+            try {
+                val sup = messaging
+                val joined = MeshWifi.isJoinedHotspot
+                val currentHandle = effectiveBindHandle()
+                val blocker = MessagingPolicy.blocker(enabled, metered, mobile, messagingUsage?.capReached() == true, joined)
+                if (sup != null && sup.running && blocker == null && wakuBoundHandle != currentHandle) {
+                    val prevStr = wakuBoundHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                    val nextStr = currentHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                    log.app("messaging: restarting runner (${MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED}: $prevStr -> $nextStr)")
+                    sup.stop(MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED)
+                }
+                messagingController?.update(enabled, metered, mobile, joined)
                 messagingBlocker = messagingController?.blocker
             } catch (e: Exception) {
                 log.app("messaging: $e")
@@ -1098,6 +1199,8 @@ class NodeService : Service() {
         stopRequested = true
         cancelMeshRestartRetry()
         if (meshRuntime.onNodeRestart === meshRestartCallback) meshRuntime.onNodeRestart = null
+        meshHandleListener?.let { MeshWifi.removeNetworkHandleListener(it) }
+        meshHandleListener = null
         meshRestartTracker.onSupervisorStopped()
         meshRestartMessage = null
         nodeGateRetryThread?.interrupt()
@@ -1110,6 +1213,7 @@ class NodeService : Service() {
         unwatchMeshNetwork()
         messaging?.let { m -> if (m.running) thread(name = "messaging-stop-on-destroy") { m.stop("the app's service stopped") } }
         messaging = null
+        wakuBoundHandle = null
         active = false
         status = "stopped"
         super.onDestroy()
@@ -1332,13 +1436,16 @@ class NodeService : Service() {
         }
     }
 
-    private fun processBuilder(command: List<String>) = ProcessBuilder(command)
+    private fun processBuilder(command: List<String>, bindNetworkHandle: Long? = null) = ProcessBuilder(command)
         .directory(files.home)
         .redirectErrorStream(true)
         .apply {
             environment()["HOME"] = files.home.path
             environment()["TMPDIR"] = files.tmp.path
             environment()["RUST_BACKTRACE"] = "1"
+            val libDir = applicationInfo.nativeLibraryDir
+            val bindEnv = MeshBindEnv.build(bindNetworkHandle, libDir, File(libDir, MeshBindEnv.LIB_NAME).isFile)
+            if (bindEnv.isNotEmpty()) environment().putAll(bindEnv)
         }
 
     private fun runNode(): Int {
@@ -1354,10 +1461,13 @@ class NodeService : Service() {
         try { files.replayInfo.delete() } catch (_: Exception) {}
         onlineSince = 0L
         try {
+            var launchedBindHandle: Long? = null
             val p = synchronized(startLock) {
                 if (hold || stopRequested) return -1                    // an import took the state meanwhile
-                meshRestartTracker.onProcessStarted(startingMeshMode)
-                processBuilder(listOf(launcher.path, files.config.name))
+                val bindHandle = effectiveBindHandle()
+                launchedBindHandle = bindHandle
+                meshRestartTracker.onProcessStarted(startingMeshMode, bindHandle)
+                processBuilder(listOf(launcher.path, files.config.name), bindNetworkHandle = bindHandle)
                     .apply { if (forceFull) environment()["LOGOS_REPLAY_VERIFY"] = "full" }
                     .apply {
                         // patch 0002: the API on a Unix socket in a 0700 folder, no TCP port; the node stops
@@ -1367,7 +1477,10 @@ class NodeService : Service() {
                             environment()["LOGOS_API_UNIX_SOCKET"] = files.apiSocket.path
                         }
                     }
-                    .start().also { process = it }
+                    .start().also {
+                        process = it
+                        nodeBoundHandle = bindHandle
+                    }
             }
             servicesStarted = false
             if (NodeApi.onSocket) watchTcp(p)
@@ -1375,7 +1488,8 @@ class NodeService : Service() {
             runningProfile = startingProfile
             lastRunProfile = startingProfile
             nodeStartedAt = System.currentTimeMillis()
-            log.app("node started on the ${startingProfile.key} profile (mobile mode ${mobileMode(this).key}, mesh mode ${startingMeshMode.key})")
+            val bindNote = launchedBindHandle?.let { ", bind handle ${java.lang.Long.toUnsignedString(it)}" } ?: ""
+            log.app("node started on the ${startingProfile.key} profile (mobile mode ${mobileMode(this).key}, mesh mode ${startingMeshMode.key}$bindNote)")
             publishMobileState()
             setStatus(if (startingProfile == NodeProfile.LIGHT) "node running (light)" else "node running")
             checkMeshRestartAfterStart(p)
@@ -1395,6 +1509,7 @@ class NodeService : Service() {
             return code
         } finally {
             process = null
+            nodeBoundHandle = null
             runningProfile = null
             onlineSince = 0L
             cancelMeshRestartRetry()

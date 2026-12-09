@@ -1,5 +1,16 @@
 # Changes
 
+## Android 0.5.55 (versionCode 66)
+
+- **Hotspot mesh works on the joining phone**: Android does not make a joined private hotspot the default network, so
+  separate child processes couldn't reach peers on it. When joined to a peer hotspot, the app now binds the blockchain
+  node and the messaging runner to that hotspot (`libmeshbind.so`), restarts them so they pick up the network (waiting
+  for them to answer again before pairing dials), and treats a joined peer hotspot as unmetered so messaging runs on it
+  without mobile data. Online mode keeps the same configs and process environment as before.
+- **Messaging connects after the first pair**: a paired device's valid messaging id from a scanned QR now goes into the
+  messaging peer gate right away instead of waiting to be seen connected first, so messaging can connect after pairing;
+  `(not checked)` stays a label on Connections until that device is seen connected.
+
 ## Android 0.5.54 (versionCode 65)
 
 - **Local mesh (test build)**: new Connections screen with three modes: Online (as before), Mesh only (no internet; the

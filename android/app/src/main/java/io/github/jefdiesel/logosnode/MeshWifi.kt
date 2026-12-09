@@ -36,7 +36,7 @@ object MeshWifi {
         data class HotspotReady(val wifi: MeshQr.WifiInfo) : WifiEvent()
         data class HotspotError(val message: String) : WifiEvent()
         object HotspotStopped : WifiEvent()
-        data class JoinReady(val wifi: MeshQr.WifiInfo) : WifiEvent()
+        data class JoinReady(val wifi: MeshQr.WifiInfo, val networkHandle: Long? = null) : WifiEvent()
         data class JoinError(val message: String) : WifiEvent()
         object JoinLost : WifiEvent()
         object StateChanged : WifiEvent()
@@ -46,6 +46,7 @@ object MeshWifi {
     private val main = Handler(Looper.getMainLooper())
     private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
     private val eventListeners = CopyOnWriteArraySet<(WifiEvent) -> Unit>()
+    private val networkHandleListeners = CopyOnWriteArraySet<(Long?) -> Unit>()
 
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var hotspotStartCancelled = false
@@ -54,6 +55,10 @@ object MeshWifi {
 
     private var joinedCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile var joinedWifi: MeshQr.WifiInfo? = null
+        private set
+    @Volatile var joinedNetwork: Network? = null
+        private set
+    @Volatile var joinedNetworkHandle: Long? = null
         private set
 
     /** Private Wi-Fi mark keyed strictly on Android's Network object; cleared on any change of default network. */
@@ -78,6 +83,26 @@ object MeshWifi {
 
     fun removeEventListener(listener: (WifiEvent) -> Unit) {
         eventListeners.remove(listener)
+    }
+
+    /** Registers a main-thread listener called whenever [joinedNetworkHandle] appears, changes, or clears. */
+    fun addNetworkHandleListener(listener: (Long?) -> Unit) {
+        networkHandleListeners.add(listener)
+    }
+
+    fun removeNetworkHandleListener(listener: (Long?) -> Unit) {
+        networkHandleListeners.remove(listener)
+    }
+
+    private fun notifyNetworkHandleChanged(handle: Long?) {
+        main.post {
+            for (listener in networkHandleListeners) {
+                try {
+                    listener(handle)
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     private fun notifyStateChanged() {
@@ -288,27 +313,42 @@ object MeshWifi {
             return
         }
 
-        // TODO: The joining phone's children (blockchain node and Waku runner) use the default network
-        // rather than this requested hotspot Network until the node/runner support binding/routing to it.
         val done = AtomicBoolean(false)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                val prevHandle: Long?
+                val nextHandle = network.networkHandle
                 synchronized(lock) {
                     if (joinedCallback !== this) return
+                    prevHandle = joinedNetworkHandle
                     joinedWifi = wifi
+                    joinedNetwork = network
+                    joinedNetworkHandle = nextHandle
+                }
+                if (prevHandle != nextHandle) {
+                    notifyNetworkHandleChanged(nextHandle)
                 }
                 notifyStateChanged()
                 if (done.compareAndSet(false, true)) {
-                    notifyEvent(WifiEvent.JoinReady(wifi))
+                    notifyEvent(WifiEvent.JoinReady(wifi, nextHandle))
                 }
             }
 
             override fun onUnavailable() {
+                val prevHandle: Long?
                 synchronized(lock) {
                     if (joinedCallback === this) {
+                        prevHandle = joinedNetworkHandle
                         joinedCallback = null
                         joinedWifi = null
+                        joinedNetwork = null
+                        joinedNetworkHandle = null
+                    } else {
+                        prevHandle = null
                     }
+                }
+                if (prevHandle != null) {
+                    notifyNetworkHandleChanged(null)
                 }
                 notifyStateChanged()
                 if (done.compareAndSet(false, true)) {
@@ -322,11 +362,18 @@ object MeshWifi {
 
             override fun onLost(network: Network) {
                 val wasJoined: Boolean
+                val prevHandle: Long?
                 synchronized(lock) {
-                    wasJoined = joinedCallback === this && joinedWifi != null
+                    wasJoined = joinedCallback === this && (joinedWifi != null || joinedNetwork != null || joinedNetworkHandle != null)
+                    prevHandle = if (joinedCallback === this) joinedNetworkHandle else null
                     if (joinedCallback === this) {
                         joinedWifi = null
+                        joinedNetwork = null
+                        joinedNetworkHandle = null
                     }
+                }
+                if (prevHandle != null) {
+                    notifyNetworkHandleChanged(null)
                 }
                 if (wasJoined) {
                     NodeService.requestMeshSync(app, "peer hotspot lost")
@@ -341,9 +388,20 @@ object MeshWifi {
         try {
             cm.requestNetwork(request, cb, 30_000)
         } catch (e: Exception) {
+            val prevHandle: Long?
             synchronized(lock) {
-                if (joinedCallback === cb) joinedCallback = null
-                joinedWifi = null
+                if (joinedCallback === cb) {
+                    prevHandle = joinedNetworkHandle
+                    joinedCallback = null
+                    joinedWifi = null
+                    joinedNetwork = null
+                    joinedNetworkHandle = null
+                } else {
+                    prevHandle = null
+                }
+            }
+            if (prevHandle != null) {
+                notifyNetworkHandleChanged(null)
             }
             if (done.compareAndSet(false, true)) {
                 notifyEvent(WifiEvent.JoinError("Couldn't request hotspot Wi-Fi: ${e.message ?: e.javaClass.simpleName}."))
@@ -354,11 +412,15 @@ object MeshWifi {
     fun leaveHotspot(context: Context) {
         val cb: ConnectivityManager.NetworkCallback?
         val wasActive: Boolean
+        val prevHandle: Long?
         synchronized(lock) {
             cb = joinedCallback
-            wasActive = joinedCallback != null || joinedWifi != null
+            prevHandle = joinedNetworkHandle
+            wasActive = joinedCallback != null || joinedWifi != null || joinedNetwork != null || joinedNetworkHandle != null
             joinedCallback = null
             joinedWifi = null
+            joinedNetwork = null
+            joinedNetworkHandle = null
         }
         if (cb != null) {
             try {
@@ -366,6 +428,9 @@ object MeshWifi {
                     ?.unregisterNetworkCallback(cb)
             } catch (_: Exception) {
             }
+        }
+        if (prevHandle != null) {
+            notifyNetworkHandleChanged(null)
         }
         if (wasActive) {
             notifyStateChanged()
