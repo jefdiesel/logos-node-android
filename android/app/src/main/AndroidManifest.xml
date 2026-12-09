@@ -101,7 +101,8 @@
             android:launchMode="singleTop" />
         <activity
             android:name=".MeshPairActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
         <!-- whether the wallet is unlocked (server.native_unlocked), for the Node screen in the main process: in the
              wallet's process, not exported, so only this app's own processes can ask -->

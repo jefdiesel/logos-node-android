@@ -97,6 +97,7 @@ class NodeFiles(context: Context) {
         target: File = config,
         meshMode: MeshMode = MeshMode.ONLINE,
         allowedPeers: List<String> = emptyList(),
+        includePeerGate: Boolean = supportsPeerGate,
     ) {
         val overrides = try {
             bootstrapOverrides.readLines()
@@ -111,6 +112,7 @@ class NodeFiles(context: Context) {
                 meshMode = meshMode,
                 allowedPeers = allowedPeers,
                 bootstrapOverrideLines = overrides,
+                includePeerGate = includePeerGate,
             )
         )
     }
@@ -131,6 +133,9 @@ class NodeFiles(context: Context) {
         private val DURATION = Regex("^\\d{1,6}(s|m|h)$")
         private val YAML_PEER_ID = Regex("^[A-Za-z0-9]+$")
 
+        /** Only the "gate" node binary knows network.backend.peer_gate (patch 0004). */
+        val supportsPeerGate: Boolean get() = BuildConfig.NODE_VARIANT == "gate"
+
         fun gracePeriodFor(mode: MeshMode): String? = when (mode) {
             MeshMode.ONLINE -> GRACE_PERIOD
             MeshMode.MESH_ONLY, MeshMode.BRIDGE -> MESH_GRACE_PERIOD
@@ -143,8 +148,12 @@ class NodeFiles(context: Context) {
                 listOf("    initial_peers:") + INITIAL_PEERS.map { "    - $it" }
             }
 
-        fun peerGateLines(mode: MeshMode, allowedPeers: List<String> = emptyList()): List<String> {
-            if (mode == MeshMode.ONLINE) return emptyList()
+        fun peerGateLines(
+            mode: MeshMode,
+            allowedPeers: List<String> = emptyList(),
+            includePeerGate: Boolean = supportsPeerGate,
+        ): List<String> {
+            if (!includePeerGate || mode == MeshMode.ONLINE) return emptyList()
             val clean = allowedPeers.map { it.trim() }.filter { YAML_PEER_ID.matches(it) }.distinct()
             val out = mutableListOf(
                 "    peer_gate:",
@@ -166,10 +175,11 @@ class NodeFiles(context: Context) {
             meshMode: MeshMode = MeshMode.ONLINE,
             allowedPeers: List<String> = emptyList(),
             bootstrapOverrideLines: List<String> = emptyList(),
+            includePeerGate: Boolean = supportsPeerGate,
         ): String {
             val lines = listOf("network:", "  backend:") +
                 initialPeersLines(meshMode) +
-                peerGateLines(meshMode, allowedPeers) +
+                peerGateLines(meshMode, allowedPeers, includePeerGate) +
                 swarm +
                 listOf(
                     "api:",

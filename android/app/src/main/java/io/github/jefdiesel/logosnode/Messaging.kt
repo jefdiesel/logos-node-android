@@ -110,10 +110,11 @@ class MessagingFiles(val dir: File) {
         key: String,
         meshMode: MeshMode = MeshMode.ONLINE,
         allowedPeers: List<String> = emptyList(),
+        includePeerGate: Boolean = false,
     ): String? {
-        val text = MessagingConfig.build(key, data.absolutePath, meshMode, allowedPeers)
+        val text = MessagingConfig.build(key, data.absolutePath, meshMode, allowedPeers, includePeerGate)
         writePrivate(config, text)
-        return MessagingConfig.problem(config.readText(), key, meshMode)
+        return MessagingConfig.problem(config.readText(), key, meshMode, includePeerGate)
     }
 
     companion object {
@@ -136,12 +137,20 @@ class MessagingFiles(val dir: File) {
     }
 }
 
+/** Start-time peer-gate configuration for the Waku runner's config.json. */
+data class WakuStartGateConfig(
+    val mode: MeshMode = MeshMode.ONLINE,
+    val allowedPeers: List<String> = emptyList(),
+    val includePeerGate: Boolean = false,
+)
+
 object MessagingConfig {
     fun build(
         key: String,
         dataPath: String,
         meshMode: MeshMode = MeshMode.ONLINE,
         allowedPeers: List<String> = emptyList(),
+        includePeerGate: Boolean = false,
     ): String {
         val o = JSONObject()
         o.put("mode", MessagingSettings.MODE)
@@ -153,11 +162,16 @@ object MessagingConfig {
         o.put("local-storage-path", dataPath)
         o.put("nodekey", key)
         for ((k, v) in MessagingSettings.EXTRA) {
+            // Note: logos-delivery treats an empty entryNodes list as unset, so the logos.test preset
+            // still applies its own public entry nodes; peer-gate-mode "all" is what refuses them in Mesh only.
             val value = if (k == "entryNodes" && meshMode == MeshMode.MESH_ONLY) emptyList<String>() else v
             o.put(k, if (value is List<*>) JSONArray(value) else value)
         }
-        if (meshMode != MeshMode.ONLINE) {
-            val clean = allowedPeers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (includePeerGate && meshMode != MeshMode.ONLINE) {
+            val clean = allowedPeers
+                .map { it.trim() }
+                .filter { MeshQr.isValidBase58PeerId(it) }
+                .distinct()
             o.put("peer-gate-mode", meshMode.gateMode)
             o.put("allowed-peers", JSONArray(clean))
         }
@@ -165,7 +179,12 @@ object MessagingConfig {
     }
 
     /** Null if `text` parses and holds what the node needs (flat shape, our key), else what is wrong. */
-    fun problem(text: String, key: String, meshMode: MeshMode = MeshMode.ONLINE): String? {
+    fun problem(
+        text: String,
+        key: String,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        includePeerGate: Boolean = false,
+    ): String? {
         val o = try { JSONObject(text) } catch (_: Exception) { return "the messaging config doesn't parse" }
         if (o.has("messagingOverrides")) return "the messaging config isn't in the flat shape"
         if (o.optString("mode") != MessagingSettings.MODE || o.optString("preset") != MessagingSettings.PRESET) return "the messaging config has the wrong mode or preset"
@@ -177,9 +196,11 @@ object MessagingConfig {
             val want = if (expected is List<*>) JSONArray(expected).toString() else expected.toString()
             if (!o.has(k) || o.get(k).toString() != want) return "the messaging config's $k isn't as set"
         }
-        if (meshMode != MeshMode.ONLINE) {
+        if (includePeerGate && meshMode != MeshMode.ONLINE) {
             if (o.optString("peer-gate-mode") != meshMode.gateMode) return "the messaging config's peer-gate-mode isn't as set"
             if (o.opt("allowed-peers") !is JSONArray) return "the messaging config's allowed-peers isn't a list"
+        } else {
+            if (o.has("peer-gate-mode") || o.has("allowed-peers")) return "the messaging config shouldn't carry peer gate keys"
         }
         return null
     }
@@ -383,7 +404,7 @@ class MessagingSupervisor(
     private val onChange: () -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
     private val onStarted: (Process) -> Unit = {},
-    private val meshGateConfig: () -> Pair<MeshMode, List<String>> = { MeshMode.ONLINE to emptyList() },
+    private val meshGateConfig: () -> WakuStartGateConfig = { WakuStartGateConfig() },
 ) {
     @Volatile var status = MessagingStatus(); private set
     /** "starting", "connected, N peers", "stopped: <reason>" ... for the screen. */
@@ -479,8 +500,8 @@ class MessagingSupervisor(
         while (!stopRequested) {
             files.mkdirs()
             val k = files.nodeKey(random).also { key = it }
-            val (meshMode, allowedPeers) = meshGateConfig()
-            files.writeConfig(k, meshMode, allowedPeers)?.let { problem ->
+            val gateCfg = meshGateConfig()
+            files.writeConfig(k, gateCfg.mode, gateCfg.allowedPeers, gateCfg.includePeerGate)?.let { problem ->
                 log("messaging: not started, $problem")
                 setState("stopped: $problem")
                 return

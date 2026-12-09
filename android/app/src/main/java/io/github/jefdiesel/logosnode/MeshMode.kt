@@ -40,6 +40,13 @@ enum class MeshMode(
             "bridge", "local" -> BRIDGE
             else -> null
         }
+
+        /**
+         * Changing to or from [MESH_ONLY] changes initial_peers in user_config.yaml,
+         * so a running blockchain node must restart to read the new config.
+         */
+        fun requiresNodeRestart(from: MeshMode, to: MeshMode): Boolean =
+            from != to && (from == MESH_ONLY || to == MESH_ONLY)
     }
 }
 
@@ -149,6 +156,99 @@ object MeshNetworkPolicy {
         wakuGateSupported: Boolean,
         wakuRunning: Boolean,
     ): Boolean = nodeGateSupported && (!wakuRunning || wakuGateSupported)
+
+    /**
+     * Whether to write Waku peer-gate keys (peer-gate-mode / allowed-peers) into config.json.
+     * Uses the detected runner support when known; if unknown at config time, writes them only for
+     * NODE_VARIANT "gate", which ships the gated runner.
+     */
+    fun writeWakuGateKeys(detectedSupport: Boolean?, nodeVariant: String): Boolean =
+        detectedSupport ?: (nodeVariant == "gate")
+}
+
+/** Backoff schedule for runtime gate retries after blockchain node or Waku startup. */
+object MeshGateRetry {
+    val FAILED_BACKOFF_MS = listOf(5_000L, 10_000L, 30_000L, 60_000L)
+
+    /**
+     * Sleep duration before the next retry.
+     * While still waiting for startup / Offline ([failedAttempts] == 0), polls every 2 s (5 s after 60 s).
+     * After persistent HTTP / gate failures ([failedAttempts] >= 1), backs off 5 s, 10 s, 30 s, then every 60 s.
+     */
+    fun nextDelayMs(elapsedMs: Long, failedAttempts: Int): Long {
+        if (failedAttempts <= 0) {
+            return if (elapsedMs > 60_000L) 5_000L else 2_000L
+        }
+        val idx = minOf(failedAttempts - 1, FAILED_BACKOFF_MS.lastIndex)
+        return FAILED_BACKOFF_MS[idx]
+    }
+}
+
+/**
+ * Tracks a pairing hotspot / joined peer hotspot kept alive after a successful pair under MeshRuntime.
+ * Released when the node stops or after [idleTimeoutMs] (default 30 min) with no paired peer connected.
+ */
+class KeptHotspotTracker(
+    private val idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS,
+) {
+    data class ReleaseAction(
+        val stopHotspot: Boolean = false,
+        val leaveHotspot: Boolean = false,
+    ) {
+        val any: Boolean get() = stopHotspot || leaveHotspot
+    }
+
+    private val lock = Object()
+    private var keptHosted = false
+    private var keptJoined = false
+    private var idleSinceMs: Long? = null
+
+    val hasKeptNetwork: Boolean get() = synchronized(lock) { keptHosted || keptJoined }
+
+    fun adopt(hosted: Boolean, joined: Boolean) = synchronized(lock) {
+        if (hosted) keptHosted = true
+        if (joined) keptJoined = true
+        if (hosted || joined) idleSinceMs = null
+    }
+
+    fun clear(hosted: Boolean = true, joined: Boolean = true) = synchronized(lock) {
+        if (hosted) keptHosted = false
+        if (joined) keptJoined = false
+        if (!keptHosted && !keptJoined) idleSinceMs = null
+    }
+
+    fun releaseAll(): ReleaseAction = synchronized(lock) {
+        val action = ReleaseAction(stopHotspot = keptHosted, leaveHotspot = keptJoined)
+        keptHosted = false
+        keptJoined = false
+        idleSinceMs = null
+        action
+    }
+
+    fun checkIdle(hasConnectedPairedPeer: Boolean, nowMs: Long): ReleaseAction = synchronized(lock) {
+        if (!keptHosted && !keptJoined) return ReleaseAction()
+        if (hasConnectedPairedPeer) {
+            idleSinceMs = null
+            return ReleaseAction()
+        }
+        val since = idleSinceMs
+        if (since == null) {
+            idleSinceMs = nowMs
+            return ReleaseAction()
+        }
+        if (nowMs - since >= idleTimeoutMs) {
+            val action = ReleaseAction(stopHotspot = keptHosted, leaveHotspot = keptJoined)
+            keptHosted = false
+            keptJoined = false
+            idleSinceMs = null
+            return action
+        }
+        return ReleaseAction()
+    }
+
+    companion object {
+        const val DEFAULT_IDLE_TIMEOUT_MS = 30L * 60_000L
+    }
 }
 
 /**

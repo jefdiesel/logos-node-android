@@ -84,9 +84,14 @@ data class PairedDevice(
     val pairedAtMs: Long = 0L,
     val lastSeenMs: Long? = null,
     val nameStatus: NameCheck.Status = if (claimedName != null) NameCheck.Status.NOT_CHECKED else NameCheck.Status.NONE,
+    val wakuVerified: Boolean = !wakuId.isNullOrBlank() && MeshQr.isValidBase58PeerId(wakuId),
 ) {
     /** Keyed by the two peer ids, never a MAC address. */
     val key: String get() = keyOf(nodeId, wakuId)
+
+    /** Waku peer id eligible for allowed-peers: valid base58 AND verified (seen connected or from checked QR). */
+    val allowedWakuId: String?
+        get() = wakuId?.trim()?.takeIf { wakuVerified && MeshQr.isValidBase58PeerId(it) }
 
     /** Display title: claimed names always show "(not checked yet)" until verified online. */
     fun displayLabel(): String {
@@ -149,16 +154,24 @@ class PairedDeviceStore(private val file: File) {
         if (idx >= 0) {
             val old = current[idx]
             val keptLabel = old.label.ifBlank { device.label }
+            val nextWakuId = device.wakuId ?: old.wakuId
+            val nextWakuVerified = when {
+                nextWakuId == null || !MeshQr.isValidBase58PeerId(nextWakuId) -> false
+                device.wakuId != null -> device.wakuVerified || (device.wakuId == old.wakuId && old.wakuVerified)
+                else -> old.wakuVerified
+            }
             current[idx] = device.copy(
                 label = keptLabel,
-                wakuId = device.wakuId ?: old.wakuId,
+                wakuId = nextWakuId,
                 nodeAddrs = device.nodeAddrs.ifEmpty { old.nodeAddrs },
                 wakuAddrs = device.wakuAddrs.ifEmpty { old.wakuAddrs },
                 pairedAtMs = if (old.pairedAtMs > 0L) old.pairedAtMs else device.pairedAtMs,
                 lastSeenMs = device.lastSeenMs ?: old.lastSeenMs,
+                wakuVerified = nextWakuVerified,
             )
         } else {
-            current += device
+            val cleanVerified = device.wakuVerified && device.wakuId != null && MeshQr.isValidBase58PeerId(device.wakuId)
+            current += device.copy(wakuVerified = cleanVerified)
         }
         save(current)
         return current
@@ -193,11 +206,16 @@ class PairedDeviceStore(private val file: File) {
         var changed = false
         for (i in current.indices) {
             val d = current[i]
-            val seen = d.nodeId in connectedNodeIds || (d.wakuId != null && d.wakuId in connectedWakuIds)
+            val wakuConnected = d.wakuId != null && d.wakuId in connectedWakuIds && MeshQr.isValidBase58PeerId(d.wakuId)
+            val seen = d.nodeId in connectedNodeIds || wakuConnected
             if (seen) {
+                val newlyVerified = wakuConnected && !d.wakuVerified
                 val prev = d.lastSeenMs ?: 0L
-                if (nowMs - prev >= 30_000L) {
-                    current[i] = d.copy(lastSeenMs = nowMs)
+                if (newlyVerified || nowMs - prev >= 30_000L) {
+                    current[i] = d.copy(
+                        lastSeenMs = nowMs,
+                        wakuVerified = d.wakuVerified || wakuConnected,
+                    )
                     changed = true
                 }
             }
@@ -216,7 +234,10 @@ class PairedDeviceStore(private val file: File) {
 
     private fun toJson(d: PairedDevice): JSONObject = JSONObject().apply {
         put("node", d.nodeId)
-        if (!d.wakuId.isNullOrBlank()) put("waku", d.wakuId)
+        if (!d.wakuId.isNullOrBlank()) {
+            put("waku", d.wakuId)
+            put("waku_verified", d.wakuVerified)
+        }
         put("label", d.label)
         if (!d.claimedName.isNullOrBlank()) put("claimed_name", d.claimedName)
         put("node_addrs", JSONArray(d.nodeAddrs))
@@ -228,7 +249,12 @@ class PairedDeviceStore(private val file: File) {
 
     private fun fromJson(o: JSONObject): PairedDevice? {
         val nodeId = (o.opt("node") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        val wakuId = (o.opt("waku") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val wakuId = (o.opt("waku") as? String)?.trim()?.takeIf { MeshQr.isValidBase58PeerId(it) }
+        val wakuVerified = when {
+            wakuId == null -> false
+            o.has("waku_verified") -> o.optBoolean("waku_verified", false)
+            else -> true
+        }
         val label = (o.opt("label") as? String)?.let { LnsUrl.cleanDisplayText(it, 64) } ?: ""
         val claimedName = (o.opt("claimed_name") as? String)?.trim()?.takeIf { it.isNotEmpty() }
         val nodeAddrs = readStringArray(o.opt("node_addrs"))
@@ -247,6 +273,7 @@ class PairedDeviceStore(private val file: File) {
             pairedAtMs = pairedAt,
             lastSeenMs = lastSeen,
             nameStatus = status,
+            wakuVerified = wakuVerified,
         )
     }
 

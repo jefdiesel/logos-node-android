@@ -119,9 +119,9 @@ class MeshWaku(
         fallbackIdentity = fallbackIdentity,
     )
 
-    /** POST /admin/v1/peer-gate with {"mode":"off|all|local","peers":[...]}. */
+    /** POST /admin/v1/peer-gate with {"mode":"off|all|local","peers":[...]}; drops ids failing base58 check. */
     fun setGate(mode: MeshMode, peers: List<String>): GateResult {
-        val clean = peers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val clean = peers.map { it.trim() }.filter { MeshQr.isValidBase58PeerId(it) }.distinct()
         val resp = post(PATH_PEER_GATE, MeshGate.body(mode, clean))
             ?: return GateResult.Offline("Messaging node is not answering.")
         val (code, body) = resp

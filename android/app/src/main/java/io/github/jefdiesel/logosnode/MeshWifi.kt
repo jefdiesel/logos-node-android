@@ -31,11 +31,24 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Discovers local private IPv4 addresses and renders QR bitmaps with ZXing.
  */
 object MeshWifi {
+    /** Events delivered on the main thread to registered listeners (never capturing Activity callbacks). */
+    sealed class WifiEvent {
+        data class HotspotReady(val wifi: MeshQr.WifiInfo) : WifiEvent()
+        data class HotspotError(val message: String) : WifiEvent()
+        object HotspotStopped : WifiEvent()
+        data class JoinReady(val wifi: MeshQr.WifiInfo) : WifiEvent()
+        data class JoinError(val message: String) : WifiEvent()
+        object JoinLost : WifiEvent()
+        object StateChanged : WifiEvent()
+    }
+
     private val lock = Object()
     private val main = Handler(Looper.getMainLooper())
     private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
+    private val eventListeners = CopyOnWriteArraySet<(WifiEvent) -> Unit>()
 
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
+    private var hotspotStartCancelled = false
     @Volatile var hotspotWifi: MeshQr.WifiInfo? = null
         private set
 
@@ -58,11 +71,37 @@ object MeshWifi {
         stateListeners.remove(listener)
     }
 
+    /** Registers a main-thread listener for hotspot/join lifecycle events; callers MUST remove in onDestroy. */
+    fun addEventListener(listener: (WifiEvent) -> Unit) {
+        eventListeners.add(listener)
+    }
+
+    fun removeEventListener(listener: (WifiEvent) -> Unit) {
+        eventListeners.remove(listener)
+    }
+
     private fun notifyStateChanged() {
         main.post {
             for (listener in stateListeners) {
                 try {
                     listener()
+                } catch (_: Exception) {
+                }
+            }
+            for (listener in eventListeners) {
+                try {
+                    listener(WifiEvent.StateChanged)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun notifyEvent(event: WifiEvent) {
+        main.post {
+            for (listener in eventListeners) {
+                try {
+                    listener(event)
                 } catch (_: Exception) {
                 }
             }
@@ -90,40 +129,47 @@ object MeshWifi {
         context.checkSelfPermission(hotspotPermission()) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Starts a LocalOnlyHotspot and reports its SSID/password.
+     * Starts a LocalOnlyHotspot and reports readiness/errors through registered [WifiEvent] listeners.
+     * Never captures Activity callbacks in the long-lived WifiManager callback.
      * Caller must have verified [hasHotspotPermission] first.
      */
     @SuppressLint("MissingPermission")
-    fun startHotspot(
-        context: Context,
-        onReady: (MeshQr.WifiInfo) -> Unit,
-        onError: (String) -> Unit,
-    ) {
+    fun startHotspot(context: Context) {
         val app = context.applicationContext
-        if (!hasHotspotPermission(context)) {
-            onError("Permission is needed to start a private hotspot.")
+        if (!hasHotspotPermission(app)) {
+            notifyEvent(WifiEvent.HotspotError("Permission is needed to start a private hotspot."))
             return
         }
         synchronized(lock) {
+            hotspotStartCancelled = false
             val existing = hotspotWifi
             if (hotspotReservation != null && existing != null) {
-                main.post { onReady(existing) }
+                notifyEvent(WifiEvent.HotspotReady(existing))
                 return
             }
         }
         val wm = app.getSystemService(WifiManager::class.java)
         if (wm == null) {
-            onError("Wi-Fi is not available on this device.")
+            notifyEvent(WifiEvent.HotspotError("Wi-Fi is not available on this device."))
             return
         }
         try {
             wm.startLocalOnlyHotspot(
                 object : WifiManager.LocalOnlyHotspotCallback() {
                     override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                        val cancelled = synchronized(lock) {
+                            val c = hotspotStartCancelled
+                            hotspotStartCancelled = false
+                            c
+                        }
+                        if (cancelled) {
+                            try { reservation.close() } catch (_: Exception) {}
+                            return
+                        }
                         val info = extractCredentials(reservation)
                         if (info == null) {
                             try { reservation.close() } catch (_: Exception) {}
-                            onError("Hotspot started, but its name or password could not be read.")
+                            notifyEvent(WifiEvent.HotspotError("Hotspot started, but its name or password could not be read."))
                             return
                         }
                         synchronized(lock) {
@@ -132,7 +178,7 @@ object MeshWifi {
                             hotspotWifi = info
                         }
                         notifyStateChanged()
-                        onReady(info)
+                        notifyEvent(WifiEvent.HotspotReady(info))
                     }
 
                     override fun onStopped() {
@@ -145,6 +191,7 @@ object MeshWifi {
                         if (wasActive) {
                             NodeService.requestMeshSync(app, "hotspot stopped by system")
                             notifyStateChanged()
+                            notifyEvent(WifiEvent.HotspotStopped)
                         }
                     }
 
@@ -158,47 +205,70 @@ object MeshWifi {
                                 "Couldn't start hotspot: turn off mobile hotspot or Wi-Fi sharing first."
                             else -> "Couldn't start private hotspot (error $reason)."
                         }
-                        onError(msg)
+                        notifyEvent(WifiEvent.HotspotError(msg))
                     }
                 },
                 main,
             )
         } catch (_: SecurityException) {
-            onError("Permission refused for starting a private hotspot.")
+            notifyEvent(WifiEvent.HotspotError("Permission refused for starting a private hotspot."))
         } catch (e: Exception) {
-            onError("Couldn't start private hotspot: ${e.message ?: e.javaClass.simpleName}.")
+            notifyEvent(WifiEvent.HotspotError("Couldn't start private hotspot: ${e.message ?: e.javaClass.simpleName}."))
+        }
+    }
+
+    /** Cancels an in-flight startHotspot request if the caller closed before onStarted arrived. */
+    fun cancelPendingHotspot() {
+        val wasActive: Boolean
+        synchronized(lock) {
+            hotspotStartCancelled = true
+            wasActive = hotspotReservation != null || hotspotWifi != null
+            try { hotspotReservation?.close() } catch (_: Exception) {}
+            hotspotReservation = null
+            hotspotWifi = null
+        }
+        if (wasActive) {
+            notifyStateChanged()
+            notifyEvent(WifiEvent.HotspotStopped)
         }
     }
 
     fun stopHotspot() {
         val wasActive: Boolean
         synchronized(lock) {
+            hotspotStartCancelled = false
             wasActive = hotspotReservation != null || hotspotWifi != null
             try { hotspotReservation?.close() } catch (_: Exception) {}
             hotspotReservation = null
             hotspotWifi = null
         }
-        if (wasActive) notifyStateChanged()
+        if (wasActive) {
+            notifyStateChanged()
+            notifyEvent(WifiEvent.HotspotStopped)
+        }
     }
 
-    /** Joins a peer's LocalOnlyHotspot using WifiNetworkSpecifier + ConnectivityManager.requestNetwork. */
+    /**
+     * Joins a peer's LocalOnlyHotspot using WifiNetworkSpecifier + ConnectivityManager.requestNetwork.
+     * Reports result through registered [WifiEvent] listeners (never captures Activity callbacks).
+     */
     fun joinHotspot(
         context: Context,
         wifi: MeshQr.WifiInfo,
-        onJoined: () -> Unit,
-        onError: (String) -> Unit,
     ) {
         val app = context.applicationContext
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            onError(
-                "Android 9 can't join a hotspot automatically. Connect both devices to the same private Wi-Fi " +
-                    "in Android settings, mark it private on Connections, then scan again."
+            notifyEvent(
+                WifiEvent.JoinError(
+                    "Android 9 can't join a hotspot automatically. Connect both devices to the same private Wi-Fi " +
+                        "in Android settings, mark it private on Connections, then scan again."
+                )
             )
             return
         }
         val cm = app.getSystemService(ConnectivityManager::class.java)
         if (cm == null) {
-            onError("Network service is not available.")
+            notifyEvent(WifiEvent.JoinError("Network service is not available."))
             return
         }
         leaveHotspot(app)
@@ -214,7 +284,7 @@ object MeshWifi {
                 .setNetworkSpecifier(specifier)
                 .build()
         } catch (_: Exception) {
-            main.post { onError("Couldn't use the Wi-Fi details from the QR code.") }
+            notifyEvent(WifiEvent.JoinError("Couldn't use the Wi-Fi details from the QR code."))
             return
         }
 
@@ -229,7 +299,7 @@ object MeshWifi {
                 }
                 notifyStateChanged()
                 if (done.compareAndSet(false, true)) {
-                    main.post { onJoined() }
+                    notifyEvent(WifiEvent.JoinReady(wifi))
                 }
             }
 
@@ -242,9 +312,11 @@ object MeshWifi {
                 }
                 notifyStateChanged()
                 if (done.compareAndSet(false, true)) {
-                    main.post {
-                        onError("Couldn't join hotspot \"${wifi.ssid}\". Check that the other device's hotspot is on.")
-                    }
+                    notifyEvent(
+                        WifiEvent.JoinError(
+                            "Couldn't join hotspot \"${wifi.ssid}\". Check that the other device's hotspot is on."
+                        )
+                    )
                 }
             }
 
@@ -259,6 +331,7 @@ object MeshWifi {
                 if (wasJoined) {
                     NodeService.requestMeshSync(app, "peer hotspot lost")
                     notifyStateChanged()
+                    notifyEvent(WifiEvent.JoinLost)
                 }
             }
         }
@@ -273,7 +346,7 @@ object MeshWifi {
                 joinedWifi = null
             }
             if (done.compareAndSet(false, true)) {
-                main.post { onError("Couldn't request hotspot Wi-Fi: ${e.message ?: e.javaClass.simpleName}.") }
+                notifyEvent(WifiEvent.JoinError("Couldn't request hotspot Wi-Fi: ${e.message ?: e.javaClass.simpleName}."))
             }
         }
     }
@@ -294,7 +367,10 @@ object MeshWifi {
             } catch (_: Exception) {
             }
         }
-        if (wasActive) notifyStateChanged()
+        if (wasActive) {
+            notifyStateChanged()
+            notifyEvent(WifiEvent.JoinLost)
+        }
     }
 
     /** Returns the active default [Network] when it carries Wi-Fi transport, else null. */

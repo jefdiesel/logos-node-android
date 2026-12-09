@@ -139,8 +139,9 @@ class NodeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        files = NodeFiles(this)
-        log = NodeLog(files.output)
+        val rt = NodeService.mesh(this)
+        files = rt.nodeFiles
+        log = rt.nodeLog
         content = layout().also { Insets.pad(it) }
         content.visibility = android.view.View.INVISIBLE    // nothing shows until the wallet says it is unlocked
         setContentView(content)

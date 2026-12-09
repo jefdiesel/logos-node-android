@@ -57,7 +57,7 @@ object MeshQr {
     fun encode(payload: Payload): String {
         require(payload.version == VERSION) { "Unsupported pairing version" }
         require(isValidPeerId(payload.nodeId)) { "Invalid blockchain peer id" }
-        if (payload.wakuId != null) require(isValidPeerId(payload.wakuId)) { "Invalid messaging peer id" }
+        if (payload.wakuId != null) require(isValidBase58PeerId(payload.wakuId)) { "Invalid messaging peer id" }
         require(payload.nodeAddrs.isNotEmpty() && payload.nodeAddrs.size <= MAX_ADDRS_PER_NODE) {
             "Need 1..$MAX_ADDRS_PER_NODE node addresses"
         }
@@ -127,7 +127,7 @@ object MeshQr {
         val wakuId: String? = if (obj.has("waku")) {
             val w = obj.opt("waku") as? String
                 ?: return ParseResult.Error("Messaging peer id must be a string.")
-            if (!isValidPeerId(w)) return ParseResult.Error("Messaging peer id has an invalid format.")
+            if (!isValidBase58PeerId(w)) return ParseResult.Error("Messaging peer id has an invalid format.")
             w
         } else null
 
@@ -199,6 +199,12 @@ object MeshQr {
     fun isValidPeerId(id: String): Boolean {
         if (id.length !in 32..128) return false
         return BASE58_PEER_ID.matches(id) || CIDV1_PEER_ID.matches(id)
+    }
+
+    /** Strict base58 libp2p peer-id check (12D3KooW..., 16Uiu2H..., Qm...), required for Waku allowed-peers. */
+    fun isValidBase58PeerId(id: String): Boolean {
+        if (id.length !in 32..128) return false
+        return BASE58_PEER_ID.matches(id)
     }
 
     fun isValidName(name: String): Boolean =

@@ -1,8 +1,10 @@
 package io.github.jefdiesel.logosnode
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -13,6 +15,8 @@ data class MeshSyncState(
     val wakuGateSupported: Boolean = true,
     val nodeGateApplied: Boolean = false,
     val wakuGateApplied: Boolean = false,
+    val nodeGateFailed: Boolean = false,
+    val wakuGateFailed: Boolean = false,
     val wakuRunning: Boolean = false,
     val nodeMessage: String? = null,
     val wakuMessage: String? = null,
@@ -28,6 +32,7 @@ data class MeshSyncState(
 /** Result of dialing and verifying a scanned pairing QR. */
 sealed class PairConnectResult {
     data class Connected(val device: PairedDevice, val banner: String) : PairConnectResult()
+    object Cancelled : PairConnectResult()
     data class Failed(val message: String) : PairConnectResult()
 }
 
@@ -40,18 +45,26 @@ class MeshSyncCoalescer(
     private val executor: Executor,
     private val runSync: (reason: String) -> MeshSyncState,
     private val onNewRequestWhileRunning: () -> Unit = {},
+    private val lastState: () -> MeshSyncState = { MeshSyncState() },
 ) {
     private val lock = Object()
     private var running = false
     private var queuedReason: String? = null
     private var queuedCallbacks = mutableListOf<(MeshSyncState) -> Unit>()
     private var shutdown = false
+    @Volatile private var lastResult: MeshSyncState? = null
+
+    private fun fallbackState(error: String): MeshSyncState {
+        val base = lastResult ?: try { lastState() } catch (_: Exception) { MeshSyncState() }
+        return base.copy(nodeMessage = error)
+    }
 
     fun request(reason: String, onDone: ((MeshSyncState) -> Unit)? = null) {
         var startNow = false
         synchronized(lock) {
             if (shutdown) {
-                onDone?.let { cb -> try { cb(MeshSyncState()) } catch (_: Exception) {} }
+                val fallback = fallbackState("Sync cancelled.")
+                onDone?.let { cb -> try { cb(fallback) } catch (_: Exception) {} }
                 return
             }
             queuedReason = reason
@@ -75,7 +88,7 @@ class MeshSyncCoalescer(
                 cbs = queuedCallbacks
                 queuedCallbacks = mutableListOf()
             }
-            val fallback = MeshSyncState()
+            val fallback = fallbackState("Sync could not be started.")
             cbs.forEach { try { it(fallback) } catch (_: Exception) {} }
         }
     }
@@ -91,7 +104,7 @@ class MeshSyncCoalescer(
                     val leftover = queuedCallbacks
                     queuedCallbacks = mutableListOf()
                     if (leftover.isNotEmpty()) {
-                        val fallback = MeshSyncState()
+                        val fallback = fallbackState("Sync cancelled.")
                         leftover.forEach { try { it(fallback) } catch (_: Exception) {} }
                     }
                     return
@@ -102,9 +115,10 @@ class MeshSyncCoalescer(
                 queuedCallbacks = mutableListOf()
             }
             val result = try {
-                runSync(reason)
-            } catch (_: Exception) {
-                MeshSyncState()
+                runSync(reason).also { lastResult = it }
+            } catch (e: Exception) {
+                if (e is InterruptedException) Thread.currentThread().interrupt()
+                fallbackState("Sync failed: ${e.message ?: e.javaClass.simpleName}.")
             }
             cbs.forEach { try { it(result) } catch (_: Exception) {} }
         }
@@ -119,7 +133,7 @@ class MeshSyncCoalescer(
             queuedCallbacks = mutableListOf()
         }
         if (leftover.isNotEmpty()) {
-            val fallback = MeshSyncState()
+            val fallback = fallbackState("Sync cancelled.")
             leftover.forEach { try { it(fallback) } catch (_: Exception) {} }
         }
     }
@@ -146,10 +160,17 @@ class MeshController(
     private val syncGen = AtomicLong(0)
     private val pendingLock = Object()
     private val pendingPairs = ArrayList<PendingPair>()
+    /** Serialises node and Waku gate POSTs so every POST reads the current paired + pending sets at send time. */
+    private val nodeGateLock = Object()
+    private val wakuGateLock = Object()
     /** Per-peer in-flight dial keys ("node:<id>" / "waku:<id>"): at most one in-flight dial per peer. */
     private val inFlightDials = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile var state: MeshSyncState = MeshSyncState(mode = modeStore.readMode())
+        private set
+
+    /** Runtime-detected Waku peer-gate support: null until a running Waku answers Applied or Unsupported. */
+    @Volatile var wakuGateDetected: Boolean? = null
         private set
 
     /** Interrupts any in-progress dial backoff wait so a newer coalesced sync can run promptly. */
@@ -164,27 +185,43 @@ class MeshController(
 
     private fun effectiveAllowedWakuIds(devices: List<PairedDevice>): List<String> {
         val pending = synchronized(pendingLock) { pendingPairs.mapNotNull { it.wakuId } }
-        return (devices.mapNotNull { it.wakuId } + pending).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        return (devices.mapNotNull { it.allowedWakuId } + pending)
+            .map { it.trim() }
+            .filter { MeshQr.isValidBase58PeerId(it) }
+            .distinct()
+    }
+
+    private fun applyNodeGateLocked(mode: MeshMode): GateResult = synchronized(nodeGateLock) {
+        val ids = effectiveAllowedNodeIds(pairedStore.list())
+        node.setAllowedPeers(mode, ids)
+    }
+
+    private fun applyWakuGateLocked(mode: MeshMode): GateResult = synchronized(wakuGateLock) {
+        val ids = effectiveAllowedWakuIds(pairedStore.list())
+        waku.setGate(mode, ids)
     }
 
     /**
      * Launches [block] only if no dial for [key] is already in flight.
-     * Returns true if a new dial was started, false if one was already in flight or submission failed.
+     * Returns the completion latch if a new dial was started, or null if one was already in flight or submission failed.
      */
-    private fun launchDial(key: String, block: () -> Unit): Boolean {
-        if (!inFlightDials.add(key)) return false
+    private fun launchDial(key: String, block: () -> Unit): CountDownLatch? {
+        if (!inFlightDials.add(key)) return null
+        val done = CountDownLatch(1)
         return try {
             dialRunner {
                 try {
                     block()
                 } finally {
                     inFlightDials.remove(key)
+                    done.countDown()
                 }
             }
-            true
+            done
         } catch (_: Exception) {
             inFlightDials.remove(key)
-            false
+            done.countDown()
+            null
         }
     }
 
@@ -203,17 +240,16 @@ class MeshController(
         wakuRunning: Boolean,
         backoffMs: List<Long> = DEFAULT_BACKOFF_MS,
         sleep: ((Long) -> Unit)? = null,
+        dialWaitMs: Long = DEFAULT_DIAL_WAIT_MS,
     ): MeshSyncState {
         val gen = syncGen.incrementAndGet()
         val savedMode = modeStore.readMode()
-        val devices = pairedStore.list()
-        val nodeIds = effectiveAllowedNodeIds(devices)
-        val wakuIds = effectiveAllowedWakuIds(devices)
 
         var nodeSupported = state.nodeGateSupported
         var nodeApplied = false
+        var nodeFailed = false
         var nodeMsg: String? = null
-        when (val r = node.setAllowedPeers(savedMode, nodeIds)) {
+        when (val r = applyNodeGateLocked(savedMode)) {
             is GateResult.Applied -> {
                 nodeSupported = true
                 nodeApplied = true
@@ -228,6 +264,7 @@ class MeshController(
                 nodeMsg = r.message
             }
             is GateResult.Failed -> {
+                nodeFailed = true
                 nodeMsg = r.message
                 log("mesh ($reason): ${r.message}")
             }
@@ -235,16 +272,19 @@ class MeshController(
 
         var wakuSupported = if (wakuRunning) state.wakuGateSupported else true
         var wakuApplied = false
+        var wakuFailed = false
         var wakuMsg: String? = null
         if (wakuRunning) {
-            when (val r = waku.setGate(savedMode, wakuIds)) {
+            when (val r = applyWakuGateLocked(savedMode)) {
                 is GateResult.Applied -> {
                     wakuSupported = true
+                    wakuGateDetected = true
                     wakuApplied = true
                     log("mesh ($reason): waku gate ${r.mode} (${r.peers.size} peer(s))")
                 }
                 is GateResult.Unsupported -> {
                     wakuSupported = false
+                    wakuGateDetected = false
                     wakuMsg = r.message
                     log("mesh ($reason): ${r.message}")
                 }
@@ -252,6 +292,7 @@ class MeshController(
                     wakuMsg = r.message
                 }
                 is GateResult.Failed -> {
+                    wakuFailed = true
                     wakuMsg = r.message
                     log("mesh ($reason): ${r.message}")
                 }
@@ -265,13 +306,14 @@ class MeshController(
             effectiveMode = MeshMode.ONLINE
             log("mesh ($reason): peer gate unsupported; saving Online and turning gate off")
             if (nodeSupported) {
-                nodeApplied = node.setAllowedPeers(MeshMode.ONLINE, nodeIds) is GateResult.Applied
+                nodeApplied = applyNodeGateLocked(MeshMode.ONLINE) is GateResult.Applied
             }
             if (wakuRunning && wakuSupported) {
-                wakuApplied = waku.setGate(MeshMode.ONLINE, wakuIds) is GateResult.Applied
+                wakuApplied = applyWakuGateLocked(MeshMode.ONLINE) is GateResult.Applied
             }
         }
 
+        val devices = pairedStore.list()
         var dialMsg: String? = null
         if (effectiveMode.dialsMesh && meshAllowed && devices.isNotEmpty()) {
             if (!privateWifiAllowed) {
@@ -283,6 +325,7 @@ class MeshController(
                     gen = gen,
                     backoffMs = backoffMs,
                     sleep = sleep,
+                    dialWaitMs = dialWaitMs,
                 )
             }
         }
@@ -297,6 +340,8 @@ class MeshController(
             wakuGateSupported = wakuSupported,
             nodeGateApplied = nodeApplied,
             wakuGateApplied = wakuApplied,
+            nodeGateFailed = nodeFailed,
+            wakuGateFailed = wakuFailed,
             wakuRunning = wakuRunning,
             nodeMessage = nodeMsg,
             wakuMessage = wakuMsg,
@@ -341,7 +386,8 @@ class MeshController(
         cancelled: () -> Boolean = { false },
         sleep: (Long) -> Unit = { Thread.sleep(it) },
     ): PairConnectResult {
-        val pending = PendingPair(payload.nodeId, payload.wakuId)
+        val validWakuId = payload.wakuId?.trim()?.takeIf { MeshQr.isValidBase58PeerId(it) }
+        val pending = PendingPair(payload.nodeId, validWakuId)
         synchronized(pendingLock) { pendingPairs += pending }
         var pendingRemoved = false
         fun removePending() {
@@ -354,18 +400,23 @@ class MeshController(
         }
 
         try {
+            if (cancelled() || Thread.currentThread().isInterrupted) {
+                val wasInterrupted = Thread.interrupted()
+                removePending()
+                restoreSavedGate(modeStore.readMode(), wakuRunning)
+                if (wasInterrupted) Thread.currentThread().interrupt()
+                return PairConnectResult.Cancelled
+            }
+
             val mode = modeStore.readMode()
-            val existing = pairedStore.list()
-            val tempNodeIds = effectiveAllowedNodeIds(existing)
-            val tempWakuIds = effectiveAllowedWakuIds(existing)
 
             // Allow the scanned peer through the gate during pairing so Mesh only / Bridge can complete the handshake.
-            val nodeGate = node.setAllowedPeers(mode, tempNodeIds)
+            val nodeGate = applyNodeGateLocked(mode)
             if (nodeGate is GateResult.Unsupported) {
                 removePending()
                 if (mode != MeshMode.ONLINE) {
                     modeStore.writeMode(MeshMode.ONLINE)
-                    if (wakuRunning) waku.setGate(MeshMode.ONLINE, effectiveAllowedWakuIds(pairedStore.list()))
+                    if (wakuRunning) applyWakuGateLocked(MeshMode.ONLINE)
                 }
                 state = state.copy(mode = modeStore.readMode(), nodeGateSupported = false, nodeMessage = nodeGate.message)
                 return PairConnectResult.Failed(nodeGate.message)
@@ -378,14 +429,18 @@ class MeshController(
             }
 
             var requireWaku = false
-            if (wakuRunning && !payload.wakuId.isNullOrBlank()) {
-                when (val wg = waku.setGate(mode, tempWakuIds)) {
-                    is GateResult.Applied -> requireWaku = true
+            if (wakuRunning && validWakuId != null) {
+                when (val wg = applyWakuGateLocked(mode)) {
+                    is GateResult.Applied -> {
+                        wakuGateDetected = true
+                        requireWaku = true
+                    }
                     is GateResult.Unsupported -> {
+                        wakuGateDetected = false
                         removePending()
                         if (mode != MeshMode.ONLINE) {
                             modeStore.writeMode(MeshMode.ONLINE)
-                            node.setAllowedPeers(MeshMode.ONLINE, effectiveAllowedNodeIds(pairedStore.list()))
+                            applyNodeGateLocked(MeshMode.ONLINE)
                         } else {
                             restoreSavedGate(mode, wakuRunning)
                         }
@@ -408,10 +463,12 @@ class MeshController(
             var attempt = 0
             val lastDialError = AtomicReference<String?>(null)
             while (true) {
-                if (cancelled()) {
+                if (cancelled() || Thread.currentThread().isInterrupted) {
+                    val wasInterrupted = Thread.interrupted()
                     removePending()
                     restoreSavedGate(modeStore.readMode(), wakuRunning)
-                    return PairConnectResult.Failed("Pairing cancelled.")
+                    if (wasInterrupted) Thread.currentThread().interrupt()
+                    return PairConnectResult.Cancelled
                 }
 
                 // Launch at most ONE in-flight dial per peer; skip if a previous dial is still running.
@@ -425,10 +482,10 @@ class MeshController(
                             }
                         }
                     }
-                    if (requireWaku && !payload.wakuId.isNullOrBlank()) {
-                        val wakuAddrs = payload.wakuAddrs.map { MeshConnectionCheck.withPeerId(it, payload.wakuId) }
+                    if (requireWaku && validWakuId != null) {
+                        val wakuAddrs = payload.wakuAddrs.map { MeshConnectionCheck.withPeerId(it, validWakuId) }
                         if (wakuAddrs.isNotEmpty()) {
-                            launchDial("waku:${payload.wakuId}") {
+                            launchDial("waku:$validWakuId") {
                                 val r = waku.connect(wakuAddrs)
                                 if (r is DialResult.Failed) lastDialError.set(r.message)
                             }
@@ -438,16 +495,16 @@ class MeshController(
 
                 val connectedNode = readNodePeers()
                 val connectedWaku = if (requireWaku) readWakuPeers() else emptySet()
-                if (MeshConnectionCheck.isConnected(payload.nodeId, payload.wakuId, connectedNode, connectedWaku, requireWaku)) {
+                if (MeshConnectionCheck.isConnected(payload.nodeId, validWakuId, connectedNode, connectedWaku, requireWaku)) {
                     val now = nowMs()
                     val status = if (payload.name != null) {
-                        NameCheck.check(payload.name, payload.nodeId, payload.wakuId)
+                        NameCheck.check(payload.name, payload.nodeId, validWakuId)
                     } else {
                         NameCheck.Status.NONE
                     }
                     val device = PairedDevice(
                         nodeId = payload.nodeId,
-                        wakuId = payload.wakuId,
+                        wakuId = validWakuId,
                         label = payload.name ?: "",
                         claimedName = payload.name,
                         nodeAddrs = payload.nodeAddrs,
@@ -455,6 +512,7 @@ class MeshController(
                         pairedAtMs = now,
                         lastSeenMs = now,
                         nameStatus = status,
+                        wakuVerified = validWakuId != null,
                     )
                     // Save before removing from pending so a concurrent sync never sees a gap.
                     pairedStore.addOrUpdate(device)
@@ -479,15 +537,19 @@ class MeshController(
             return PairConnectResult.Failed(
                 "Could not connect to $targetLabel$detail. Make sure both devices are on the same private Wi-Fi and both have scanned each other's QR codes."
             )
+        } catch (_: InterruptedException) {
+            removePending()
+            restoreSavedGate(modeStore.readMode(), wakuRunning)
+            Thread.currentThread().interrupt()
+            return PairConnectResult.Cancelled
         } finally {
             removePending()
         }
     }
 
     private fun restoreSavedGate(mode: MeshMode, wakuRunning: Boolean) {
-        val saved = pairedStore.list()
-        node.setAllowedPeers(mode, effectiveAllowedNodeIds(saved))
-        if (wakuRunning) waku.setGate(mode, effectiveAllowedWakuIds(saved))
+        applyNodeGateLocked(mode)
+        if (wakuRunning) applyWakuGateLocked(mode)
     }
 
     private fun dialPairedWithBackoff(
@@ -496,9 +558,10 @@ class MeshController(
         gen: Long,
         backoffMs: List<Long>,
         sleep: ((Long) -> Unit)?,
+        dialWaitMs: Long,
     ): String? {
-        val lastError = AtomicReference<String?>(null)
         val unsupportedError = AtomicReference<String?>(null)
+        var finalMessage: String? = null
         for (delay in backoffMs) {
             if (syncGen.get() != gen) return null
             if (delay > 0L) {
@@ -513,16 +576,20 @@ class MeshController(
             val connectedNode = readNodePeers()
             val connectedWaku = if (wakuRunning) readWakuPeers() else emptySet()
             var needMore = false
+            val tickError = AtomicReference<String?>(null)
+            val launched = ArrayList<CountDownLatch>()
+            var anyInFlight = false
 
             for (d in devices) {
                 if (d.nodeId !in connectedNode) {
                     needMore = true
                     val addrs = d.nodeAddrs.map { MeshConnectionCheck.withPeerId(it, d.nodeId) }
                     if (addrs.isNotEmpty()) {
-                        launchDial("node:${d.nodeId}") {
+                        val key = "node:${d.nodeId}"
+                        val latch = launchDial(key) {
                             for (addr in addrs) {
                                 when (val r = node.dialPeer(addr)) {
-                                    is DialResult.Failed -> lastError.set(r.message)
+                                    is DialResult.Failed -> tickError.set(r.message)
                                     is DialResult.Unsupported -> {
                                         unsupportedError.set(r.message)
                                         return@launchDial
@@ -531,26 +598,68 @@ class MeshController(
                                 }
                             }
                         }
+                        if (latch != null) {
+                            launched += latch
+                            anyInFlight = true
+                        } else if (key in inFlightDials) {
+                            anyInFlight = true
+                        }
                     }
                 }
-                if (wakuRunning && !d.wakuId.isNullOrBlank() && d.wakuId !in connectedWaku) {
+                val allowedWaku = d.allowedWakuId
+                if (wakuRunning && allowedWaku != null && allowedWaku !in connectedWaku) {
                     needMore = true
-                    val addrs = d.wakuAddrs.map { MeshConnectionCheck.withPeerId(it, d.wakuId) }
+                    val addrs = d.wakuAddrs.map { MeshConnectionCheck.withPeerId(it, allowedWaku) }
                     if (addrs.isNotEmpty()) {
-                        launchDial("waku:${d.wakuId}") {
+                        val key = "waku:$allowedWaku"
+                        val latch = launchDial(key) {
                             when (val r = waku.connect(addrs)) {
-                                is DialResult.Failed -> lastError.set(r.message)
-                                is DialResult.Unsupported -> lastError.set(r.message)
+                                is DialResult.Failed -> tickError.set(r.message)
+                                is DialResult.Unsupported -> tickError.set(r.message)
                                 else -> {}
                             }
+                        }
+                        if (latch != null) {
+                            launched += latch
+                            anyInFlight = true
+                        } else if (key in inFlightDials) {
+                            anyInFlight = true
                         }
                     }
                 }
             }
+            val allDone = awaitDials(launched, dialWaitMs, gen)
+            if (syncGen.get() != gen) return null
             unsupportedError.get()?.let { return it }
             if (!needMore) return null
+            finalMessage = tickError.get() ?: if (!allDone || (anyInFlight && launched.isEmpty())) {
+                "Connecting to paired devices…"
+            } else {
+                null
+            }
         }
-        return lastError.get()
+        return finalMessage
+    }
+
+    private fun awaitDials(latches: List<CountDownLatch>, maxWaitMs: Long, gen: Long): Boolean {
+        if (latches.isEmpty() || latches.all { it.count == 0L }) return true
+        if (maxWaitMs <= 0L) return false
+        val deadline = System.nanoTime() + maxWaitMs * 1_000_000L
+        for (latch in latches) {
+            while (latch.count > 0L) {
+                if (syncGen.get() != gen) return false
+                val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
+                if (remainingMs <= 0L) return false
+                val step = minOf(remainingMs, 100L)
+                try {
+                    latch.await(step, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     private fun sleepInterruptible(delayMs: Long, gen: Long) {
@@ -579,6 +688,7 @@ class MeshController(
 
     companion object {
         const val DEFAULT_PAIR_TIMEOUT_MS = 90_000L
+        const val DEFAULT_DIAL_WAIT_MS = 2_000L
         val DEFAULT_BACKOFF_MS = listOf(0L, 2_000L, 5_000L)
 
         private val DIAL_EXECUTOR = Executors.newCachedThreadPool { r ->

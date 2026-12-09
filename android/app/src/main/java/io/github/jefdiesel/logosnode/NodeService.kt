@@ -27,11 +27,12 @@ class NodeService : Service() {
     class MeshRuntime(app: android.content.Context) {
         val appContext: android.content.Context = app.applicationContext
         val nodeFiles = NodeFiles(appContext)
+        val nodeLog = NodeLog(nodeFiles.output)
         val meshFiles = MeshFiles(File(appContext.filesDir, "mesh")).apply { mkdirs() }
         val pairedStore = PairedDeviceStore(meshFiles.pairedFile)
         val meshNode = MeshNode(nodeFiles)
         val meshWaku = MeshWaku(MessagingFiles(File(appContext.filesDir, "waku"))) { wakuIdentity(appContext) }
-        private val nodeLog = NodeLog(nodeFiles.output)
+        val keptHotspot = KeptHotspotTracker()
         val controller = MeshController(
             modeStore = meshFiles,
             pairedStore = pairedStore,
@@ -55,7 +56,58 @@ class NodeService : Service() {
                 st
             },
             onNewRequestWhileRunning = { controller.interruptBackoff() },
+            lastState = { controller.state },
         )
+
+        init {
+            MeshWifi.addEventListener { ev ->
+                when (ev) {
+                    MeshWifi.WifiEvent.HotspotStopped -> keptHotspot.clear(hosted = true, joined = false)
+                    MeshWifi.WifiEvent.JoinLost -> keptHotspot.clear(hosted = false, joined = true)
+                    else -> {}
+                }
+            }
+        }
+
+        fun log(message: String) = nodeLog.app(message)
+
+        fun adoptPairingNetwork(hosted: Boolean, joined: Boolean) {
+            keptHotspot.adopt(hosted = hosted, joined = joined)
+            if (hosted || joined) {
+                nodeLog.app("mesh: keeping pairing network (hosted=$hosted, joined=$joined; idle limit 30 min)")
+            }
+        }
+
+        fun clearKeptPairingNetwork(hosted: Boolean = true, joined: Boolean = true) {
+            keptHotspot.clear(hosted = hosted, joined = joined)
+        }
+
+        fun releaseKeptPairingNetworks(reason: String) {
+            applyReleaseAction(keptHotspot.releaseAll(), reason)
+        }
+
+        fun checkKeptHotspotIdle(nowMs: Long = System.currentTimeMillis()) {
+            if (!keptHotspot.hasKeptNetwork) return
+            val st = controller.refreshConnected(messaging?.running == true)
+            meshStatus = st
+            val paired = pairedStore.list()
+            val hasConnected = paired.any { d ->
+                val w = d.allowedWakuId
+                d.nodeId in st.connectedNodePeers || (w != null && w in st.connectedWakuPeers)
+            }
+            val action = keptHotspot.checkIdle(hasConnected, nowMs)
+            if (action.any) {
+                applyReleaseAction(action, "30 min with no paired peer connected")
+            }
+        }
+
+        private fun applyReleaseAction(action: KeptHotspotTracker.ReleaseAction, reason: String) {
+            if (!action.any) return
+            if (action.stopHotspot) MeshWifi.stopHotspot()
+            if (action.leaveHotspot) MeshWifi.leaveHotspot(appContext)
+            nodeLog.app("mesh: released kept pairing network ($reason)")
+            requestSync("hotspot released: $reason")
+        }
 
         fun requestSync(reason: String, onDone: ((MeshSyncState) -> Unit)? = null) {
             syncCoalescer.request(reason, onDone)
@@ -177,8 +229,9 @@ class NodeService : Service() {
     @Volatile private var nodeGateRetryThread: Thread? = null
     @Volatile private var wakuGateRetryThread: Thread? = null
 
+    @Volatile private var serviceDestroyed = false
+
     private fun setUpMesh() {
-        meshRuntime = Companion.mesh(this)
         meshStatus = meshRuntime.controller.state
         watchMeshNetwork()
     }
@@ -187,18 +240,31 @@ class NodeService : Service() {
         meshRuntime.requestSync(reason) { onDone?.invoke() }
     }
 
+    /** Restarts the running blockchain node using the planned-restart path so it reloads user_config.yaml. */
+    private fun restartNodeForMesh(reason: String) {
+        if (process == null || hold || importRunning || stopping || stopRequested) {
+            log.app("mesh ($reason): skipping node restart (running=${process != null}, hold=$hold, import=$importRunning)")
+            return
+        }
+        log.app("mesh ($reason): restarting the node to read the updated config")
+        plannedRestart = "mesh mode ($reason)"
+        killNode()
+    }
+
     /** Retries the runtime peer-gate POST after node start until applied/unsupported or the node exits. */
     private fun applyMeshAfterNodeStart(p: Process) {
         nodeGateRetryThread?.interrupt()
         nodeGateRetryThread = thread(name = "mesh-node-start", isDaemon = true) {
             try {
                 val started = System.currentTimeMillis()
-                while (p.isAlive && !stopRequested) {
+                var failedAttempts = 0
+                while (p.isAlive && !stopRequested && !serviceDestroyed) {
                     if (NodeApi.get(files, MeshNode.PATH_NETWORK_INFO, 2000) != null) {
                         val st = meshRuntime.requestSyncBlocking("node started")
                         if (st.nodeGateApplied || !st.nodeGateSupported) return@thread
+                        if (st.nodeGateFailed) failedAttempts++ else failedAttempts = 0
                     }
-                    val delayMs = if (System.currentTimeMillis() - started > 60_000L) 5_000L else 2_000L
+                    val delayMs = MeshGateRetry.nextDelayMs(System.currentTimeMillis() - started, failedAttempts)
                     Thread.sleep(delayMs)
                 }
             } catch (_: InterruptedException) {
@@ -213,12 +279,15 @@ class NodeService : Service() {
         wakuGateRetryThread = thread(name = "mesh-waku-start", isDaemon = true) {
             try {
                 val started = System.currentTimeMillis()
-                while (p.isAlive && messagingRunning() && !stopRequested) {
+                var failedAttempts = 0
+                // Follow the messaging process's own lifetime, independent of blockchain node Stop.
+                while (p.isAlive && messagingRunning() && !serviceDestroyed) {
                     if (NodeApi.getUnix(mf.apiSocket, "/health", 2000) != null) {
                         val st = meshRuntime.requestSyncBlocking("messaging started")
                         if (st.wakuGateApplied || !st.wakuGateSupported) return@thread
+                        if (st.wakuGateFailed) failedAttempts++ else failedAttempts = 0
                     }
-                    val delayMs = if (System.currentTimeMillis() - started > 60_000L) 5_000L else 2_000L
+                    val delayMs = MeshGateRetry.nextDelayMs(System.currentTimeMillis() - started, failedAttempts)
                     Thread.sleep(delayMs)
                 }
             } catch (_: InterruptedException) {
@@ -546,8 +615,9 @@ class NodeService : Service() {
             meshGateConfig = {
                 val rt = Companion.mesh(this)
                 val mode = rt.meshFiles.readMode()
-                val peers = rt.pairedStore.list().mapNotNull { it.wakuId }.filter { it.isNotBlank() }.distinct()
-                mode to peers
+                val peers = rt.pairedStore.list().mapNotNull { it.allowedWakuId }.distinct()
+                val includeGate = MeshNetworkPolicy.writeWakuGateKeys(rt.controller.wakuGateDetected, BuildConfig.NODE_VARIANT)
+                WakuStartGateConfig(mode = mode, allowedPeers = peers, includePeerGate = includeGate)
             })
         messaging = sup
         messagingUsage = usage
@@ -682,8 +752,10 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        files = NodeFiles(this)
-        log = NodeLog(files.output)
+        serviceDestroyed = false
+        meshRuntime = Companion.mesh(this)
+        files = meshRuntime.nodeFiles
+        log = meshRuntime.nodeLog
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Node", NotificationManager.IMPORTANCE_LOW)
         )
@@ -749,6 +821,12 @@ class NodeService : Service() {
             ACTION_MESH_SYNC -> {
                 goForeground(if (supervisor?.isAlive == true) status else "Connections")
                 val reason = intent.getStringExtra("reason") ?: "connections"
+                if (intent.getBooleanExtra("restart_node", false)) {
+                    batteryWork.execute {
+                        restartNodeForMesh(reason)
+                        main.post { stopIfIdle() }
+                    }
+                }
                 syncMeshAsync(reason) { main.post { stopIfIdle() } }
                 return START_STICKY
             }
@@ -915,9 +993,11 @@ class NodeService : Service() {
 
     override fun onDestroy() {
         log.app("service destroyed")
+        serviceDestroyed = true
         stopRequested = true
         nodeGateRetryThread?.interrupt()
         wakuGateRetryThread?.interrupt()
+        meshRuntime.releaseKeptPairingNetworks("service destroyed")
         MeshWifi.stopHotspot()
         MeshWifi.leaveHotspot(this)
         thread(name = "node-stop-on-destroy") { killNode() }
@@ -973,6 +1053,7 @@ class NodeService : Service() {
         if (stopping) return
         stopping = true
         stopRequested = true
+        meshRuntime.releaseKeptPairingNetworks("node stopped")
         setStatus("stopping")
         thread(name = "node-stop") {
             killNode()
@@ -1062,6 +1143,7 @@ class NodeService : Service() {
             }
         } finally {
             wakeLock?.let { if (it.isHeld) it.release() }
+            meshRuntime.releaseKeptPairingNetworks("node stopped")
             log.app("supervisor stopped")
         }
     }
@@ -1257,6 +1339,10 @@ class NodeService : Service() {
             val pids = NodeProcesses.pids()
             if (pids.isNotEmpty()) log.app("node memory: " + pids.joinToString { "pid $it ${NodeProcesses.rssMb(it)} MB" })
             statsTick()
+            try {
+                meshRuntime.checkKeptHotspotIdle()
+            } catch (_: Exception) {
+            }
         }
     }
 }

@@ -17,7 +17,9 @@ import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class MeshTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -731,7 +733,7 @@ class MeshTest {
         }
     }
 
-    // ---- Start configs (node YAML & Waku JSON): Online byte-identical, Mesh only omits bootstrap peers ----
+    // ---- Start configs (node YAML & Waku JSON): Online byte-identical; node Mesh only omits initial_peers; Waku relies on peer-gate ----
 
     @Test fun nodeStartConfigOnlineByteIdenticalAndMeshBridgeGate() {
         val expectedOnline = (
@@ -758,15 +760,17 @@ class MeshTest {
             statePath = "/state",
             meshMode = MeshMode.ONLINE,
             allowedPeers = listOf(NODE_A),
+            includePeerGate = true,
         )
         assertEquals(expectedOnline, actualOnline)
 
-        // Mesh only: no public bootstrap peers, peer_gate mode=all, 24h grace
+        // Mesh only (gate variant): no public bootstrap peers, peer_gate mode=all, 24h grace
         val meshCfg = NodeFiles.buildConfig(
             nodeLogsPath = "/logs",
             statePath = "/state",
             meshMode = MeshMode.MESH_ONLY,
             allowedPeers = listOf(NODE_A, NODE_B),
+            includePeerGate = true,
         )
         assertTrue(meshCfg.contains("    initial_peers: []\n"))
         assertFalse(meshCfg.contains(NodeFiles.INITIAL_PEERS.first()))
@@ -778,48 +782,78 @@ class MeshTest {
             statePath = "/state",
             meshMode = MeshMode.MESH_ONLY,
             allowedPeers = emptyList(),
+            includePeerGate = true,
         )
         assertTrue(meshEmptyCfg.contains("    peer_gate:\n      mode: all\n      peers: []\n"))
 
-        // Bridge: keeps public bootstrap peers, peer_gate mode=local, 24h grace
+        // Bridge (gate variant): keeps public bootstrap peers, peer_gate mode=local, 24h grace
         val bridgeCfg = NodeFiles.buildConfig(
             nodeLogsPath = "/logs",
             statePath = "/state",
             meshMode = MeshMode.BRIDGE,
             allowedPeers = listOf(NODE_A),
+            includePeerGate = true,
         )
         assertTrue(bridgeCfg.contains(NodeFiles.INITIAL_PEERS.first()))
         assertTrue(bridgeCfg.contains("    peer_gate:\n      mode: local\n      peers:\n      - $NODE_A\n"))
         assertTrue(bridgeCfg.contains("        grace_period: 24h\n"))
+
+        // Non-gate variant (includePeerGate = false): peer_gate is NEVER written into YAML
+        val nonGateMesh = NodeFiles.buildConfig(
+            nodeLogsPath = "/logs",
+            statePath = "/state",
+            meshMode = MeshMode.MESH_ONLY,
+            allowedPeers = listOf(NODE_A),
+            includePeerGate = false,
+        )
+        assertFalse(nonGateMesh.contains("peer_gate"))
+        val nonGateBridge = NodeFiles.buildConfig(
+            nodeLogsPath = "/logs",
+            statePath = "/state",
+            meshMode = MeshMode.BRIDGE,
+            allowedPeers = listOf(NODE_A),
+            includePeerGate = false,
+        )
+        assertFalse(nonGateBridge.contains("peer_gate"))
     }
 
     @Test fun wakuStartConfigOnlineByteIdenticalAndMeshBridgeGate() {
         val key = "ab".repeat(32)
         val onlineDefault = MessagingConfig.build(key, "/data")
-        val onlineExplicit = MessagingConfig.build(key, "/data", MeshMode.ONLINE, listOf(WAKU_A))
+        val onlineExplicit = MessagingConfig.build(key, "/data", MeshMode.ONLINE, listOf(WAKU_A), includePeerGate = true)
         assertEquals(onlineDefault, onlineExplicit)
         val onlineObj = JSONObject(onlineExplicit)
         assertFalse(onlineObj.has("peer-gate-mode"))
         assertFalse(onlineObj.has("allowed-peers"))
         assertEquals(6, onlineObj.getJSONArray("entryNodes").length())
-        assertNull(MessagingConfig.problem(onlineExplicit, key, MeshMode.ONLINE))
+        assertNull(MessagingConfig.problem(onlineExplicit, key, MeshMode.ONLINE, includePeerGate = true))
 
-        // Mesh only: empty entryNodes, peer-gate-mode=all, allowed-peers
-        val meshJson = MessagingConfig.build(key, "/data", MeshMode.MESH_ONLY, listOf(WAKU_A, WAKU_B))
+        // Mesh only (gated runner): writes peer-gate-mode=all and allowed-peers.
+        // Note: JSON writes "entryNodes": [], which does NOT drop the logos.test preset's own entry
+        // nodes (logos-delivery treats an empty list as unset and applies the preset's entry nodes);
+        // peer-gate-mode "all" is what refuses them.
+        val meshJson = MessagingConfig.build(key, "/data", MeshMode.MESH_ONLY, listOf(WAKU_A, WAKU_B), includePeerGate = true)
         val meshObj = JSONObject(meshJson)
         assertEquals("all", meshObj.getString("peer-gate-mode"))
         assertEquals(2, meshObj.getJSONArray("allowed-peers").length())
         assertEquals(WAKU_A, meshObj.getJSONArray("allowed-peers").getString(0))
         assertEquals(0, meshObj.getJSONArray("entryNodes").length())
-        assertNull(MessagingConfig.problem(meshJson, key, MeshMode.MESH_ONLY))
+        assertNull(MessagingConfig.problem(meshJson, key, MeshMode.MESH_ONLY, includePeerGate = true))
 
-        // Bridge: keeps fleet entryNodes, peer-gate-mode=local, allowed-peers
-        val bridgeJson = MessagingConfig.build(key, "/data", MeshMode.BRIDGE, listOf(WAKU_A))
+        // Bridge (gated runner): keeps fleet entryNodes, peer-gate-mode=local, allowed-peers
+        val bridgeJson = MessagingConfig.build(key, "/data", MeshMode.BRIDGE, listOf(WAKU_A), includePeerGate = true)
         val bridgeObj = JSONObject(bridgeJson)
         assertEquals("local", bridgeObj.getString("peer-gate-mode"))
         assertEquals(1, bridgeObj.getJSONArray("allowed-peers").length())
         assertEquals(6, bridgeObj.getJSONArray("entryNodes").length())
-        assertNull(MessagingConfig.problem(bridgeJson, key, MeshMode.BRIDGE))
+        assertNull(MessagingConfig.problem(bridgeJson, key, MeshMode.BRIDGE, includePeerGate = true))
+
+        // Non-gated runner (includePeerGate = false): omits peer-gate-mode and allowed-peers
+        val ungatedMesh = MessagingConfig.build(key, "/data", MeshMode.MESH_ONLY, listOf(WAKU_A), includePeerGate = false)
+        val ungatedObj = JSONObject(ungatedMesh)
+        assertFalse(ungatedObj.has("peer-gate-mode"))
+        assertFalse(ungatedObj.has("allowed-peers"))
+        assertNull(MessagingConfig.problem(ungatedMesh, key, MeshMode.MESH_ONLY, includePeerGate = false))
     }
 
     // ---- grace_period choice per mode ----
@@ -888,5 +922,400 @@ class MeshTest {
         s = RunnerLines.apply(s, "2026-12-08T10:00:00Z [runner] info MyMultiaddresses: [\"$WAKU_ADDR_A/p2p/$WAKU_A\"]")
         assertEquals(WAKU_A, s.peerId)
         assertEquals(listOf("$WAKU_ADDR_A/p2p/$WAKU_A"), s.multiaddrs)
+    }
+
+    // ---- Round 2 fixes: A (interrupt), B (restart), D (30 min idle), E (retry backoff), F (gate policy & verified base58 Waku ids), G (coalescer fallback & same-sync dial errors), I (gate POST serialization) ----
+
+    @Test fun interruptingPairingReturnsCancelledRestoresGateAndLeavesNoPendingIds() {
+        val files = MeshFiles(tmp.newFolder("mesh-interrupt"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        store.addOrUpdate(PairedDevice(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A)))
+
+        val nodeGatePosts = Collections.synchronizedList(mutableListOf<List<String>>())
+        val wakuGatePosts = Collections.synchronizedList(mutableListOf<List<String>>())
+        val enteredSleep = CountDownLatch(1)
+
+        val node = MeshNode(
+            get = { 200 to """{"connected_peers":[]}""" },
+            post = { path, body ->
+                if (path == MeshNode.PATH_ALLOWED_PEERS) {
+                    val arr = JSONObject(body).getJSONArray("peers")
+                    nodeGatePosts += (0 until arr.length()).map { arr.getString(it) }
+                }
+                200 to """{"mode":"all","peers":[],"disconnected":[]}"""
+            },
+        )
+        val waku = MeshWaku(
+            get = { 200 to "[]" },
+            post = { path, body ->
+                if (path == MeshWaku.PATH_PEER_GATE) {
+                    val arr = JSONObject(body).getJSONArray("peers")
+                    wakuGatePosts += (0 until arr.length()).map { arr.getString(it) }
+                }
+                200 to ""
+            },
+        )
+
+        val ctrl = MeshController(files, store, node, waku, dialRunner = { it() })
+        val qr = MeshQr.Payload(nodeId = NODE_B, wakuId = WAKU_B, nodeAddrs = listOf(NODE_ADDR_B), wakuAddrs = listOf(WAKU_ADDR_B))
+
+        val resultRef = AtomicReference<PairConnectResult?>()
+        val interruptedFlagPreserved = AtomicBoolean(false)
+        val uncaught = AtomicReference<Throwable?>()
+        val done = CountDownLatch(1)
+
+        val worker = Thread {
+            try {
+                val res = ctrl.pairAndVerify(
+                    payload = qr,
+                    wakuRunning = true,
+                    timeoutMs = 60_000L,
+                    pollIntervalMs = 5_000L,
+                    sleep = { ms ->
+                        enteredSleep.countDown()
+                        Thread.sleep(ms)
+                    },
+                )
+                resultRef.set(res)
+                interruptedFlagPreserved.set(Thread.currentThread().isInterrupted)
+            } catch (t: Throwable) {
+                uncaught.set(t)
+            } finally {
+                done.countDown()
+            }
+        }.apply { isDaemon = true; start() }
+
+        assertTrue(enteredSleep.await(5, TimeUnit.SECONDS))
+        worker.interrupt()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        worker.join(2000)
+
+        assertNull("interrupt must never throw out of pairAndVerify", uncaught.get())
+        assertEquals(PairConnectResult.Cancelled, resultRef.get())
+        assertTrue("interrupt flag must be re-set before returning", interruptedFlagPreserved.get())
+        assertEquals(listOf(NODE_A), store.list().map { it.nodeId })
+        // Gate was restored to saved list only (pending NODE_B / WAKU_B removed)
+        assertEquals(listOf(NODE_A), nodeGatePosts.last())
+        assertEquals(listOf(WAKU_A), wakuGatePosts.last())
+
+        // Subsequent sync sees no lingering pending ids
+        nodeGatePosts.clear()
+        wakuGatePosts.clear()
+        ctrl.sync("after-interrupt", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertEquals(listOf(NODE_A), nodeGatePosts.last())
+        assertEquals(listOf(WAKU_A), wakuGatePosts.last())
+    }
+
+    @Test fun modeChangeToOrFromMeshOnlyRequiresNodeRestart() {
+        assertTrue(MeshMode.requiresNodeRestart(MeshMode.ONLINE, MeshMode.MESH_ONLY))
+        assertTrue(MeshMode.requiresNodeRestart(MeshMode.MESH_ONLY, MeshMode.ONLINE))
+        assertTrue(MeshMode.requiresNodeRestart(MeshMode.BRIDGE, MeshMode.MESH_ONLY))
+        assertTrue(MeshMode.requiresNodeRestart(MeshMode.MESH_ONLY, MeshMode.BRIDGE))
+        assertFalse(MeshMode.requiresNodeRestart(MeshMode.ONLINE, MeshMode.BRIDGE))
+        assertFalse(MeshMode.requiresNodeRestart(MeshMode.BRIDGE, MeshMode.ONLINE))
+        assertFalse(MeshMode.requiresNodeRestart(MeshMode.ONLINE, MeshMode.ONLINE))
+        assertFalse(MeshMode.requiresNodeRestart(MeshMode.MESH_ONLY, MeshMode.MESH_ONLY))
+    }
+
+    @Test fun keptHotspotTrackerReleasesOnStopOrAfter30MinIdle() {
+        assertEquals(30L * 60_000L, KeptHotspotTracker.DEFAULT_IDLE_TIMEOUT_MS)
+        val tracker = KeptHotspotTracker(idleTimeoutMs = 30L * 60_000L)
+        assertFalse(tracker.hasKeptNetwork)
+
+        tracker.adopt(hosted = true, joined = false)
+        assertTrue(tracker.hasKeptNetwork)
+
+        // Connected paired peer never triggers idle release
+        var t = 1_000_000L
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = true, nowMs = t).any)
+        t += 60L * 60_000L
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = true, nowMs = t).any)
+
+        // Disconnect starts the 30 min clock; reconnecting resets it
+        val tDrop1 = t
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = false, nowMs = tDrop1).any)
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = false, nowMs = tDrop1 + 29L * 60_000L).any)
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = true, nowMs = tDrop1 + 29L * 60_000L + 30_000L).any)
+
+        // Continuous 30 min disconnect releases hosted hotspot once
+        val tDrop2 = tDrop1 + 35L * 60_000L
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = false, nowMs = tDrop2).any)
+        assertFalse(tracker.checkIdle(hasConnectedPairedPeer = false, nowMs = tDrop2 + 30L * 60_000L - 1L).any)
+        val released = tracker.checkIdle(hasConnectedPairedPeer = false, nowMs = tDrop2 + 30L * 60_000L)
+        assertTrue(released.stopHotspot)
+        assertFalse(released.leaveHotspot)
+        assertFalse(tracker.hasKeptNetwork)
+
+        // Node stop releases immediately via releaseAll()
+        tracker.adopt(hosted = false, joined = true)
+        val onStop = tracker.releaseAll()
+        assertFalse(onStop.stopHotspot)
+        assertTrue(onStop.leaveHotspot)
+        assertFalse(tracker.hasKeptNetwork)
+    }
+
+    @Test fun gateRetryBackoffOnPersistentFailures() {
+        assertEquals(2_000L, MeshGateRetry.nextDelayMs(elapsedMs = 10_000L, failedAttempts = 0))
+        assertEquals(5_000L, MeshGateRetry.nextDelayMs(elapsedMs = 61_000L, failedAttempts = 0))
+        assertEquals(5_000L, MeshGateRetry.nextDelayMs(elapsedMs = 1_000L, failedAttempts = 1))
+        assertEquals(10_000L, MeshGateRetry.nextDelayMs(elapsedMs = 1_000L, failedAttempts = 2))
+        assertEquals(30_000L, MeshGateRetry.nextDelayMs(elapsedMs = 1_000L, failedAttempts = 3))
+        assertEquals(60_000L, MeshGateRetry.nextDelayMs(elapsedMs = 1_000L, failedAttempts = 4))
+        assertEquals(60_000L, MeshGateRetry.nextDelayMs(elapsedMs = 1_000L, failedAttempts = 9))
+
+        // Controller distinguishes HTTP 500 Failed (wakuGateFailed = true) from Offline (false)
+        val files = MeshFiles(tmp.newFolder("mesh-retry-flag"))
+        val store = PairedDeviceStore(files.pairedFile)
+        val okNode = MeshNode(get = { 200 to """{"connected_peers":[]}""" }, post = { _, _ -> 200 to "{}" })
+        val failingWaku = MeshWaku(get = { 200 to "[]" }, post = { _, _ -> 500 to "err" })
+        val stFail = MeshController(files, store, okNode, failingWaku, dialRunner = { it() })
+            .sync("fail", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertTrue(stFail.wakuGateFailed)
+        assertFalse(stFail.wakuGateApplied)
+
+        val offlineWaku = MeshWaku(get = { null }, post = { _, _ -> null })
+        val stOff = MeshController(files, store, okNode, offlineWaku, dialRunner = { it() })
+            .sync("off", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertFalse(stOff.wakuGateFailed)
+        assertFalse(stOff.wakuGateApplied)
+    }
+
+    @Test fun wakuGateKeysPolicyAndStrictBase58VerifiedAllowedPeers() {
+        // Policy for writing Waku gate keys in config.json
+        assertTrue(MeshNetworkPolicy.writeWakuGateKeys(detectedSupport = true, nodeVariant = "api"))
+        assertFalse(MeshNetworkPolicy.writeWakuGateKeys(detectedSupport = false, nodeVariant = "gate"))
+        assertTrue(MeshNetworkPolicy.writeWakuGateKeys(detectedSupport = null, nodeVariant = "gate"))
+        assertFalse(MeshNetworkPolicy.writeWakuGateKeys(detectedSupport = null, nodeVariant = "api"))
+
+        // Non-base58 ids (CIDv1, bad chars 0/O/I/l, garbage) are dropped by MessagingConfig, MeshWaku, and MeshQr
+        val cidv1 = "bafzbeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+        val badChar = "16Uiu2HAm0OIlBadBase58Chars11111111111111111111111111"
+        assertFalse(MeshQr.isValidBase58PeerId(cidv1))
+        assertFalse(MeshQr.isValidBase58PeerId(badChar))
+        assertTrue(MeshQr.isValidBase58PeerId(WAKU_A))
+        assertTrue(
+            MeshQr.decode("""{"v":1,"node":"$NODE_A","waku":"$cidv1","addrs":{"node":["$NODE_ADDR_A"]}}""")
+                is MeshQr.ParseResult.Error
+        )
+
+        val key = "ab".repeat(32)
+        val cfgObj = JSONObject(
+            MessagingConfig.build(key, "/data", MeshMode.MESH_ONLY, listOf(WAKU_A, cidv1, badChar, "junk"), includePeerGate = true)
+        )
+        val cfgPeers = cfgObj.getJSONArray("allowed-peers")
+        assertEquals(1, cfgPeers.length())
+        assertEquals(WAKU_A, cfgPeers.getString(0))
+
+        val postedGateBodies = mutableListOf<String>()
+        val waku = MeshWaku(
+            get = { 200 to "[]" },
+            post = { path, body ->
+                if (path == MeshWaku.PATH_PEER_GATE) postedGateBodies += body
+                200 to "{}"
+            },
+        )
+        waku.setGate(MeshMode.MESH_ONLY, listOf(WAKU_A, cidv1, badChar, "junk"))
+        val sentPeers = JSONObject(postedGateBodies.single()).getJSONArray("peers")
+        assertEquals(1, sentPeers.length())
+        assertEquals(WAKU_A, sentPeers.getString(0))
+
+        // Unverified Waku id is NOT sent in allowed-peers until seen connected
+        val files = MeshFiles(tmp.newFolder("mesh-waku-verified"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        store.addOrUpdate(
+            PairedDevice(
+                nodeId = NODE_A,
+                wakuId = WAKU_A,
+                nodeAddrs = listOf(NODE_ADDR_A),
+                wakuAddrs = listOf(WAKU_ADDR_A),
+                wakuVerified = false,
+            )
+        )
+        val connectedWaku = mutableSetOf<String>()
+        val gatePeersPerSync = mutableListOf<List<String>>()
+        val node = MeshNode(get = { 200 to """{"connected_peers":[]}""" }, post = { _, _ -> 200 to "{}" })
+        val trackedWaku = MeshWaku(
+            get = {
+                val items = connectedWaku.joinToString(",") { """{"peerId":"$it","connected":"Connected"}""" }
+                200 to "[$items]"
+            },
+            post = { path, body ->
+                if (path == MeshWaku.PATH_PEER_GATE) {
+                    val arr = JSONObject(body).getJSONArray("peers")
+                    gatePeersPerSync += (0 until arr.length()).map { arr.getString(it) }
+                }
+                200 to "{}"
+            },
+        )
+        val ctrl = MeshController(files, store, node, trackedWaku, dialRunner = { it() })
+
+        // Sync 1: not seen connected yet -> unverified WAKU_A excluded from allowed-peers
+        ctrl.sync("before-seen", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertEquals(emptyList<String>(), gatePeersPerSync.last())
+        assertFalse(store.list().single().wakuVerified)
+
+        // Peer connects -> markSeen marks WAKU_A verified; next sync includes it
+        connectedWaku += WAKU_A
+        ctrl.sync("seen-now", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertTrue(store.list().single().wakuVerified)
+        ctrl.sync("after-seen", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertEquals(listOf(WAKU_A), gatePeersPerSync.last())
+    }
+
+    @Test fun coalescerFallbackReportsLastKnownStateWithErrorNotOnline() {
+        val exec = Executors.newSingleThreadExecutor()
+        val lastKnown = MeshSyncState(mode = MeshMode.MESH_ONLY, nodeGateApplied = true)
+        val errResult = AtomicReference<MeshSyncState?>()
+        val errDone = CountDownLatch(1)
+        val coalescer = MeshSyncCoalescer(
+            executor = exec,
+            runSync = { throw IllegalStateException("boom") },
+            lastState = { lastKnown },
+        )
+        try {
+            coalescer.request("failing") { st ->
+                errResult.set(st)
+                errDone.countDown()
+            }
+            assertTrue(errDone.await(5, TimeUnit.SECONDS))
+            val got = errResult.get()!!
+            assertEquals("fallback must preserve last mode, not ONLINE", MeshMode.MESH_ONLY, got.mode)
+            assertNotNull(got.nodeMessage)
+            assertTrue(got.nodeMessage!!.contains("boom"))
+
+            // After shutdown, request also preserves last mode with an error
+            coalescer.shutdown()
+            val afterShutdown = AtomicReference<MeshSyncState?>()
+            coalescer.request("after-shutdown") { st -> afterShutdown.set(st) }
+            val sd = afterShutdown.get()!!
+            assertEquals(MeshMode.MESH_ONLY, sd.mode)
+            assertNotNull(sd.nodeMessage)
+        } finally {
+            exec.shutdownNow()
+        }
+    }
+
+    @Test fun syncWaitsForLaunchedDialErrorsAndReportsConnectingWhenSlow() {
+        val files = MeshFiles(tmp.newFolder("mesh-dial-wait"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        store.addOrUpdate(PairedDevice(nodeId = NODE_A, nodeAddrs = listOf(NODE_ADDR_A)))
+
+        val dialPool = Executors.newCachedThreadPool()
+        try {
+            // Fast async failure (~30 ms) is awaited and reported in the SAME sync
+            val failingNode = MeshNode(
+                get = { 200 to """{"connected_peers":[]}""" },
+                post = { path, _ ->
+                    if (path == MeshNode.PATH_DIAL_PEER) {
+                        Thread.sleep(30)
+                        500 to "dial refused"
+                    } else {
+                        200 to """{"mode":"all","peers":["$NODE_A"],"disconnected":[]}"""
+                    }
+                },
+            )
+            val waku = MeshWaku(get = { 200 to "[]" }, post = { _, _ -> 200 to "{}" })
+            val ctrlFail = MeshController(files, store, failingNode, waku, dialRunner = { dialPool.execute(it) })
+            val stFail = ctrlFail.sync(
+                reason = "fast-fail",
+                privateWifiAllowed = true,
+                wakuRunning = false,
+                backoffMs = listOf(0L),
+                dialWaitMs = 1_000L,
+            )
+            assertNotNull(stFail.dialMessage)
+            assertTrue("expected dial error from same sync, got: ${stFail.dialMessage}", stFail.dialMessage!!.contains("500"))
+
+            // Slow async dial that exceeds dialWaitMs reports "Connecting…" rather than null or stale error
+            val releaseSlow = CountDownLatch(1)
+            val slowNode = MeshNode(
+                get = { 200 to """{"connected_peers":[]}""" },
+                post = { path, _ ->
+                    if (path == MeshNode.PATH_DIAL_PEER) {
+                        releaseSlow.await(5, TimeUnit.SECONDS)
+                        200 to "{}"
+                    } else {
+                        200 to """{"mode":"all","peers":["$NODE_A"],"disconnected":[]}"""
+                    }
+                },
+            )
+            val ctrlSlow = MeshController(files, store, slowNode, waku, dialRunner = { dialPool.execute(it) })
+            val stSlow = ctrlSlow.sync(
+                reason = "slow-dial",
+                privateWifiAllowed = true,
+                wakuRunning = false,
+                backoffMs = listOf(0L),
+                dialWaitMs = 50L,
+            )
+            releaseSlow.countDown()
+            assertEquals("Connecting to paired devices…", stSlow.dialMessage)
+        } finally {
+            dialPool.shutdownNow()
+        }
+    }
+
+    @Test fun gatePostSerializationPreventsSyncFromDroppingPendingPair() {
+        val files = MeshFiles(tmp.newFolder("mesh-gate-race"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        store.addOrUpdate(PairedDevice(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A)))
+
+        val firstSyncEnteredGatePost = CountDownLatch(1)
+        val releaseFirstSyncGatePost = CountDownLatch(1)
+        val nodeGatePosts = Collections.synchronizedList(mutableListOf<List<String>>())
+        val firstPostFlag = AtomicBoolean(true)
+
+        val node = MeshNode(
+            get = { 200 to """{"connected_peers":["$NODE_B"]}""" },
+            post = { path, body ->
+                if (path == MeshNode.PATH_ALLOWED_PEERS) {
+                    val arr = JSONObject(body).getJSONArray("peers")
+                    val peers = (0 until arr.length()).map { arr.getString(it) }
+                    if (firstPostFlag.compareAndSet(true, false)) {
+                        firstSyncEnteredGatePost.countDown()
+                        releaseFirstSyncGatePost.await(5, TimeUnit.SECONDS)
+                    }
+                    nodeGatePosts += peers
+                }
+                200 to """{"mode":"all","peers":[],"disconnected":[]}"""
+            },
+        )
+        val waku = MeshWaku(get = { 200 to "[]" }, post = { _, _ -> 200 to "{}" })
+        val ctrl = MeshController(files, store, node, waku, dialRunner = { it() })
+
+        // Thread 1: sync starts and blocks inside its gate POST with only [NODE_A]
+        val syncDone = CountDownLatch(1)
+        val syncThread = Thread {
+            ctrl.sync("racing-sync", privateWifiAllowed = false, wakuRunning = false, backoffMs = listOf(0L))
+            syncDone.countDown()
+        }.apply { isDaemon = true; start() }
+
+        assertTrue(firstSyncEnteredGatePost.await(5, TimeUnit.SECONDS))
+
+        // Thread 2: pairing begins while sync's gate POST is in flight; gate lock serializes it AFTER sync's POST
+        val pairResult = AtomicReference<PairConnectResult?>()
+        val pairDone = CountDownLatch(1)
+        val pairThread = Thread {
+            val qr = MeshQr.Payload(nodeId = NODE_B, nodeAddrs = listOf(NODE_ADDR_B))
+            pairResult.set(ctrl.pairAndVerify(qr, wakuRunning = false, timeoutMs = 5_000L, pollIntervalMs = 50L))
+            pairDone.countDown()
+        }.apply { isDaemon = true; start() }
+
+        // Give pairThread a moment to add NODE_B to pendingPairs and block on nodeGateLock, then release sync
+        Thread.sleep(100)
+        releaseFirstSyncGatePost.countDown()
+
+        assertTrue(syncDone.await(5, TimeUnit.SECONDS))
+        assertTrue(pairDone.await(5, TimeUnit.SECONDS))
+        syncThread.join(2000)
+        pairThread.join(2000)
+
+        assertTrue(pairResult.get() is PairConnectResult.Connected)
+        assertTrue("at least two gate POSTs must have occurred", nodeGatePosts.size >= 2)
+        assertEquals(listOf(NODE_A), nodeGatePosts.first())
+        assertTrue("final gate POST must include scanned NODE_B, got: ${nodeGatePosts.last()}", NODE_B in nodeGatePosts.last())
     }
 }

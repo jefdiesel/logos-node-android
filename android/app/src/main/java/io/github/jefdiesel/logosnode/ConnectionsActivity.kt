@@ -331,7 +331,12 @@ class ConnectionsActivity : Activity() {
         }
         val prev = meshFiles.readMode()
         if (prev == mode) return
-        setBusy(true, "Applying ${mode.label}…")
+        if (mode != MeshMode.ONLINE && !currentState().meshModesAllowed) {
+            renderModeSelection(prev, currentState())
+            return
+        }
+        val needsNodeRestart = MeshMode.requiresNodeRestart(prev, mode) && NodeService.active
+        setBusy(true, if (needsNodeRestart) "Restarting the node…" else "Applying ${mode.label}…")
         guarded(
             onDenied = {
                 setBusy(false, null)
@@ -341,22 +346,37 @@ class ConnectionsActivity : Activity() {
             runAction {
                 try {
                     meshFiles.writeMode(mode)
-                    requestServiceSync("mode changed to ${mode.key}") { st ->
-                        val effective = meshFiles.readMode()
+                    if (needsNodeRestart) {
+                        startForegroundService(
+                            Intent(this, NodeService::class.java)
+                                .setAction(NodeService.ACTION_MESH_SYNC)
+                                .putExtra("reason", "mode changed to ${mode.key}")
+                                .putExtra("restart_node", true)
+                        )
                         val list = pairedStore.list()
-                        val extra = if (effective.dialsMesh != prev.dialsMesh && effective == mode) {
-                            " Longer offline grace (24h) applies on the next node start."
-                        } else ""
-                        val base = if (effective == mode) {
-                            "Mode set to ${mode.label}.$extra"
-                        } else {
-                            "Peer gate is not supported; reverted to ${effective.label}."
-                        }
-                        val msg = buildSyncResultMessage(base, st)
                         main.post {
                             if (isFinishing || isDestroyed) return@post
-                            setBusy(false, msg)
-                            renderAll(st, list)
+                            setBusy(false, "Mode set to ${mode.label}. Restarting the node…")
+                            renderAll(currentState().copy(mode = mode), list)
+                        }
+                    } else {
+                        requestServiceSync("mode changed to ${mode.key}") { st ->
+                            val effective = meshFiles.readMode()
+                            val list = pairedStore.list()
+                            val extra = if (effective.dialsMesh != prev.dialsMesh && effective == mode) {
+                                " Longer offline grace (24h) applies on the next node start."
+                            } else ""
+                            val base = if (effective == mode) {
+                                "Mode set to ${mode.label}.$extra"
+                            } else {
+                                "Peer gate is not supported; reverted to ${effective.label}."
+                            }
+                            val msg = buildSyncResultMessage(base, st)
+                            main.post {
+                                if (isFinishing || isDestroyed) return@post
+                                setBusy(false, msg)
+                                renderAll(st, list)
+                            }
                         }
                     }
                 } catch (e: Exception) {
@@ -419,6 +439,7 @@ class ConnectionsActivity : Activity() {
             },
         ) {
             runAction {
+                mesh.clearKeptPairingNetwork(hosted = wasHost, joined = !wasHost)
                 if (wasHost) MeshWifi.stopHotspot() else MeshWifi.leaveHotspot(this)
                 requestServiceSync("hotspot closed") { st ->
                     val list = pairedStore.list()
