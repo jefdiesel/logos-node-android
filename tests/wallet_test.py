@@ -9,9 +9,11 @@ import base64, hashlib, json, os, re, subprocess, sys, tempfile, time, urllib.er
 BASE = "http://127.0.0.1:8090"
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 BACKUP_PASSWORD = "correct horse battery staple"
+SHORT_PASSWORD = "8chars!x"           # the shortest allowed: 8 characters
 
 
-def call(path, body=None, session=None, origin=BASE, host=None):
+def call(path, body=None, session=None, origin="", host=None):
+    origin = BASE if origin == "" else origin      # "" means this app's own page; None sends no Origin
     req = urllib.request.Request(BASE + path, data=None if body is None else json.dumps(body).encode(),
                                  method="GET" if body is None else "POST")
     if body is not None:
@@ -161,8 +163,15 @@ def backup_checks(s, pin):
     check("KEYSTORE names the node's key file", bool(keystore) and os.path.isfile(keystore), keystore)
     code, d = call("/api/wallet/backup", {"password": BACKUP_PASSWORD, "pin": pin})
     check("a backup without an unlocked wallet is refused", code == 401, (code, d))
-    code, d = call("/api/wallet/backup", {"password": "short pass", "pin": pin}, session=s)
-    check("a backup password under 12 characters is refused", code == 400, (code, d))
+    code, d = call("/api/wallet/backup", {"password": "7chars!", "pin": pin}, session=s)
+    check("a backup password of 7 characters is refused", code == 400, (code, d))
+    code, d = call("/api/wallet/backup", {"password": SHORT_PASSWORD, "pin": pin}, session=s)
+    check("a backup password of 8 characters is accepted", code == 200 and "backup" in d, (code, d))
+    out = os.path.join(tempfile.mkdtemp(), "keystore.yaml")
+    r = decrypt(d["backup"], SHORT_PASSWORD, out)
+    check("and that backup opens with the independent tool", r.returncode == 0, r.stderr.strip())
+    with open(out, "rb") as f1, open(keystore, "rb") as f2:
+        check("to the node's key file, byte for byte", f1.read() == f2.read())
     code, d = call("/api/wallet/backup", {"password": BACKUP_PASSWORD, "pin": pin}, session=s)
     b = d.get("backup") or {}
     check("the backup is exported", code == 200 and b.get("format") == "logos-node-wallet-backup" and b.get("version") == 1, (code, d))
@@ -184,9 +193,12 @@ def backup_checks(s, pin):
     sealed = bytearray(base64.b64decode(b["ciphertext"])); sealed[len(sealed) // 2] ^= 1
     r = decrypt(dict(b, ciphertext=base64.b64encode(bytes(sealed)).decode()), BACKUP_PASSWORD, out2)
     check("a changed backup file doesn't open", r.returncode != 0 and not os.path.exists(out2), r.stdout)
+    for bad in ("", "12", "12345a"):
+        code, d = call("/api/wallet/backup", {"password": BACKUP_PASSWORD, "pin": bad}, session=s)
+        check("a backup with %r, which isn't a PIN, is refused without counting" % bad, code == 400 and d.get("malformed"), (code, d))
     # last: a wrong PIN. It counts toward the pause after 5 wrong PINs, which the caller checks.
     code, d = call("/api/wallet/backup", {"password": BACKUP_PASSWORD, "pin": "000000"}, session=s)
-    check("a backup with a wrong PIN is refused", code == 403, (code, d))
+    check("a backup with a wrong PIN is refused, saying how many tries are left", code == 403 and d.get("tries_left") == 4, (code, d))
     return secrets_
 
 
@@ -234,12 +246,15 @@ def guard():
     code, d = call("/api/wallet/lock", {}, session=s)
     code, d = call("/api/wallet/accounts", session=s)
     check("locking ends the session", code == 401, (code, d))
+    for bad in ("", "123", "abcdef", "1234567890123"):
+        code, d = call("/api/wallet/unlock", {"pin": bad})
+        check("unlocking with %r, which isn't a PIN, is refused without counting" % bad, code == 400 and d.get("malformed"), (code, d))
     for i in range(4):
         code, d = call("/api/wallet/unlock", {"pin": "000000"})
-        check("wrong PIN %d is refused" % (i + 2), code == 401, (code, d))
+        check("wrong PIN %d is refused, %d tries left" % (i + 2, 3 - i), code == 401 and d.get("tries_left") == 3 - i, (code, d))
     code, d = call("/api/wallet/unlock", {"pin": "246810"})
     check("after 5 wrong PINs (the first in a backup request) even the right one has to wait", code == 429 and d.get("wait", 0) > 0, (code, d))
-    events_log_checks([s0, s], ["246810", "000000", BACKUP_PASSWORD] + key_secrets)
+    events_log_checks([s0, s], ["246810", "000000", BACKUP_PASSWORD, SHORT_PASSWORD] + key_secrets)
 
 
 def events_log_checks(sessions, pins):
@@ -256,6 +271,9 @@ def events_log_checks(sessions, pins):
     check("the event log records where requests came from", 'origin="http://127.0.0.1:8090"' in text and "user-agent=" in text)
     secrets_found = [x for x in sessions + pins if x and x in text]
     check("the event log holds no PIN, session token, backup password or key", not secrets_found, len(secrets_found))
+    check("only the well-formed wrong PINs were logged (one backup, four unlocks)",
+          text.count(" backup refused, wrong PIN ") == 1 and text.count(" unlock by PIN failed ") == 4,
+          (text.count(" backup refused, wrong PIN "), text.count(" unlock by PIN failed ")))
     m = re.search(r'backup exported keystore_from="(\w+)"', text)
     print("     the backup found the key file from: %s" % (m.group(1) if m else "?"))
     code, d = call("/wallet-events.log")
@@ -269,6 +287,13 @@ def send():
             break
         time.sleep(3)
     check("the one-node test chain is online", (st.get("node") or {}).get("state") == "Online", st)
+    for _ in range(20):
+        code, st = call("/api/status")
+        if (st.get("sync") or {}).get("stage") == "uptodate":
+            break
+        time.sleep(2)
+    print("     sync:", st.get("sync"))
+    check("the status says the one-node chain is up to date", (st.get("sync") or {}).get("stage") == "uptodate", st.get("sync"))
     code, d = call("/api/wallet/setup", {"pin": "135790"})
     check("PIN set", code == 200, (code, d))
     s = d["session"]
@@ -354,6 +379,27 @@ def unlock(pin):
     return d["session"]
 
 
+def sync_behind():
+    """The testnet node in CI, which starts from nothing: the status must say it is behind, with a
+    sensible idea of where the chain is, and never that it is up to date."""
+    seen = None
+    for _ in range(30):
+        code, st = call("/api/status")
+        sy, node = st.get("sync") or {}, st.get("node") or {}
+        check("a node far behind is never called up to date", sy.get("stage") != "uptodate", (node, sy))
+        if sy.get("stage") == "behind" and sy.get("chain_height"):
+            seen = (node, sy)
+            break
+        time.sleep(2)
+    print("     node:", seen and seen[0])
+    print("     sync:", seen and seen[1])
+    check("the status says the node is behind and where the chain is", seen is not None, st)
+    node, sy = seen
+    check("the chain is well ahead of the node", sy["chain_height"] >= 50000 and sy["behind_blocks"] >= 1000
+          and sy["chain_height"] == node["height"] + sy["behind_blocks"], sy)
+    check("its latest block is old", sy["tip_age_s"] > 3600, sy)
+
+
 def restore_before():
     """Restore, part 1 (fresh-install, real node): back up the original keys and check the refusals."""
     pin, keystore, state = os.environ["APP_PIN"], os.environ["KEYSTORE"], os.environ["RESTORE_STATE"]
@@ -364,23 +410,29 @@ def restore_before():
     b0 = d["backup"]
     with open(keystore, "rb") as f:
         original = f.read()
-    with open(state, "w") as f:
-        json.dump({"keys": k0, "backup": b0, "keystore": base64.b64encode(original).decode()}, f)
+    if os.path.exists(state):
+        os.remove(state)
     code, d = call("/api/wallet/restore", {"backup": b0, "password": BACKUP_PASSWORD, "pin": pin})
     check("a restore without an unlocked wallet is refused", code == 401, (code, d))
+    code, d = call("/api/wallet/restore", {"backup": b0, "password": BACKUP_PASSWORD, "pin": ""}, session=s)
+    check("a restore without a PIN is refused without counting", code == 400 and d.get("malformed"), (code, d))
     code, d = call("/api/wallet/restore", {"backup": b0, "password": BACKUP_PASSWORD, "pin": "000000"}, session=s)
-    check("a restore with a wrong PIN is refused", code == 403, (code, d))
+    check("a restore with a wrong PIN is refused", code == 403 and isinstance(d.get("tries_left"), int), (code, d))
     code, d = call("/api/wallet/restore", {"backup": b0, "password": BACKUP_PASSWORD, "pin": pin}, session=s)
     check("restoring the keys already in use changes nothing, and says so", code == 200 and d.get("unchanged") is True, (code, d))
     with open(keystore, "rb") as f:
         check("the key file is untouched", f.read() == original)
     check("no copy of a replaced key file was made", not [f for f in os.listdir(os.path.dirname(keystore)) if ".replaced-" in f])
+    # written only once everything above passed: part 2 relies on it
+    with open(state, "w") as f:
+        json.dump({"keys": k0, "backup": b0, "keystore": base64.b64encode(original).decode()}, f)
 
 
 def restore_after():
     """Restore, part 2: the node now has fresh keys (as on a new device); restore the original ones."""
-    pin, keystore = os.environ["APP_PIN"], os.environ["KEYSTORE"]
-    with open(os.environ["RESTORE_STATE"]) as f:
+    pin, keystore, state = os.environ["APP_PIN"], os.environ["KEYSTORE"], os.environ.get("RESTORE_STATE", "")
+    check("part 1 (restore-before) passed and saved the original keys", os.path.isfile(state), state or "RESTORE_STATE not set")
+    with open(state) as f:
         st = json.load(f)
     k0, b0, original = st["keys"], st["backup"], base64.b64decode(st["keystore"])
     with open(keystore, "rb") as f:
@@ -425,5 +477,6 @@ def restore_after():
 
 
 if __name__ == "__main__":
-    {"guard": guard, "send": send, "restore-before": restore_before, "restore-after": restore_after}[sys.argv[1]]()
+    {"guard": guard, "send": send, "restore-before": restore_before, "restore-after": restore_after,
+     "sync-behind": sync_behind}[sys.argv[1]]()
     print("all checks passed")

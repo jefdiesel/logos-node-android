@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Local web app for a Logos node running on the same device: node status plus a small wallet.
 
-It listens on 127.0.0.1 only and talks to the node's own API on 127.0.0.1:8080.
+It listens on 127.0.0.1 only and talks to the node's own API at NODE_API (127.0.0.1:8080 unless set;
+the Linux Terminal install uses port 880).
 Python standard library only. Wallet calls need a PIN that is set on first use.
 """
-import base64, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
+import base64, calendar, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-APP_VERSION = "0.7.0"       # set by tools/release.py, which also writes release.json
+APP_VERSION = "0.7.5"       # set by tools/release.py, which also writes release.json
 HOME = os.path.expanduser("~")
 NODE_API = os.environ.get("NODE_API", "http://127.0.0.1:8080")
 NODE_BIN = os.environ.get("NODE_BIN", HOME + "/node/logos-blockchain-node")
@@ -24,12 +25,17 @@ ORIGINS = {"http://" + h for h in HOSTS}
 PIN_FILE = os.path.join(DATA_DIR, "wallet-pin.json")
 PIN_RE = re.compile(r"^\d{6,12}$")
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
-SESSION_IDLE = 600      # seconds without use before the wallet locks again
+# Auto-lock: the wallet locks after AUTOLOCK minutes without the user doing anything (background
+# polling doesn't count), or LEAVE_GRACE seconds after the page said it was hidden. The minute length
+# and the grace can be shortened through the environment so the tests run in seconds.
+AUTOLOCK_CHOICES = (1, 5, 15)
+MINUTE = float(os.environ.get("AUTOLOCK_MINUTE_SECONDS", "60"))
+LEAVE_GRACE = float(os.environ.get("LEAVE_GRACE_SECONDS", "60"))
 MAX_FAILS = 5           # wrong PINs before a pause
 FAIL_PAUSE = 300        # seconds
 
 lock = threading.Lock()
-session = {"token": None, "used": 0.0}
+session = {"token": None, "active": 0.0, "hidden_since": None}
 fails = {"count": 0, "until": 0.0}
 sent = {}               # tx hash -> what we sent, to report when it lands
 keys_cache = {"keys": [], "at": 0.0}
@@ -73,6 +79,98 @@ def node_status():
     code, net = node("/network/info", timeout=5)
     out["peers"] = len(net.get("connected_peers") or []) if code == 200 and isinstance(net, dict) else None
     return out
+
+
+# ---- how far behind the chain this node is ----------------------------------------------------
+# Only from the node on this device: /cryptarchia/info (its tip's slot and height, its state and
+# phase), /time/info (the current slot, the slot length), /cryptarchia/headers (how many blocks lie
+# between its tip and its last irreversible block), and its own log. The log has the node's expected
+# block interval and lag threshold ("Tip-poll lag watchdog enabled cadence_slots=C
+# lag_threshold_slots=L", written at start: 1/f slots and 3 of those), and, only while it is behind,
+# the height of the best tip a peer reported ("tip poll: enqueued peer tip ... height=H").
+
+ANSI_RE = re.compile(rb"\x1b\[[0-9;]*m")
+_sync_memo = {"cadence": None, "threshold": None, "spacing": None, "spacing_at": 0.0}
+
+
+def node_log_tail(size=400000):
+    """The end of the node's newest log file, without colour codes; b"" if there is none."""
+    try:
+        logs = os.path.join(os.path.dirname(NODE_CFG), "logs")
+        newest = max((os.path.join(logs, f) for f in os.listdir(logs)), key=os.path.getmtime)
+        with open(newest, "rb") as f:
+            f.seek(0, 2); f.seek(max(0, f.tell() - size))
+            return ANSI_RE.sub(b"", f.read())
+    except Exception:
+        return b""
+
+
+def log_time(stamp):
+    try:
+        return calendar.timegm(time.strptime(stamp.decode()[:19], "%Y-%m-%dT%H:%M:%S"))       # the log is in UTC
+    except Exception:
+        return None
+
+
+def sync_facts(c):
+    """What the node's log and headers add to /cryptarchia/info `c`: the node's own expected block interval
+    and lag threshold in slots, the block spacing measured over its last irreversible stretch, and the
+    best tip height a peer reported (with when)."""
+    text = node_log_tail()
+    m = re.findall(rb"cadence_slots\W{0,4}(\d+)\W{1,8}lag_threshold_slots\W{0,4}(\d+)", text)
+    if m:
+        _sync_memo["cadence"], _sync_memo["threshold"] = int(m[-1][0]), int(m[-1][1])
+    peer = None
+    for stamp, height in re.findall(rb"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\S*\s+\w+\s+\S+\s+tip poll: enqueued peer tip[^\n]*? height=(\d+)", text)[-1:]:
+        peer = {"height": int(height), "at": log_time(stamp)}
+    tip_slot, lib_slot = c.get("slot") or 0, c.get("lib_slot") or 0
+    if lib_slot and tip_slot > lib_slot and time.time() - _sync_memo["spacing_at"] > 60:
+        code, ids = node("/cryptarchia/headers?from=%s&to=%s" % (c.get("tip"), c.get("lib")), timeout=5)
+        if code == 200 and isinstance(ids, list) and 2 <= len(ids) < 512:
+            _sync_memo["spacing"], _sync_memo["spacing_at"] = (tip_slot - lib_slot) / (len(ids) - 1), time.time()
+    return {"cadence_slots": _sync_memo["cadence"], "threshold_slots": _sync_memo["threshold"],
+            "spacing_slots": _sync_memo["spacing"], "peer": peer}
+
+
+def classify_sync(state, phase, height, tip_slot, current_slot, slot_ms, facts, now):
+    """Where this node stands against the chain (pure, so it can be tested with recorded values).
+    stage: "uptodate" (online, and its latest block is no older than the node's own lag threshold allows,
+    doubled so ordinary gaps between blocks don't flicker), "waiting" (that close, but the node hasn't
+    finished its waiting period after starting, so it isn't online and can't send), or "behind"."""
+    slot_s = (slot_ms or 1000) / 1000.0
+    lag = max(0, (current_slot or 0) - (tip_slot or 0))
+    spacing = facts.get("cadence_slots") or facts.get("spacing_slots")       # expected slots per block
+    if facts.get("threshold_slots"):
+        allowed = 2 * facts["threshold_slots"]
+    elif spacing:
+        allowed = 6 * spacing
+    else:
+        allowed = 120 / slot_s                                                 # nothing better known: 2 minutes
+    out = {"tip_age_s": round(lag * slot_s), "spacing_s": round(spacing * slot_s, 1) if spacing else None,
+           "chain_height": None, "behind_blocks": None, "estimate": True}
+    peer = facts.get("peer")
+    if peer and peer.get("height", 0) > (height or 0) and peer.get("at") and now - peer["at"] < 1800:
+        # a peer's tip, plus the blocks the chain has made since it was heard (if the interval is known)
+        grown = int((now - peer["at"]) / (spacing * slot_s)) if spacing else 0
+        out["chain_height"] = peer["height"] + grown
+        out["behind_blocks"] = out["chain_height"] - (height or 0)
+    if lag <= allowed and (out["behind_blocks"] or 0) <= 3:
+        out["stage"] = "uptodate" if state == "Online" else "waiting"
+        out["chain_height"], out["behind_blocks"] = None, 0
+    else:
+        out["stage"] = "behind"
+    return out
+
+
+def sync_status(st):
+    """The node's sync stage for /api/status, or None if the node or its clock don't answer."""
+    code, t = node("/time/info", timeout=5)
+    if not st or code != 200 or not isinstance(t, dict):
+        return None
+    code, info = node("/cryptarchia/info", timeout=5)
+    c = info.get("cryptarchia_info", info) if code == 200 and isinstance(info, dict) else {}
+    return classify_sync(st.get("state"), st.get("phase"), st.get("height"), c.get("slot", st.get("slot")),
+                         t.get("current_slot"), t.get("slot_duration_ms"), sync_facts(c), time.time())
 
 
 def node_waiting():
@@ -161,12 +259,13 @@ def names_rpc(body):
 
 
 # ---- updates: new app files from the project's GitHub repository ------------------------------
-# release.json lists the version and the SHA-256 of every app file. The app looks at it at most
+# release.json lists the version and the SHA-256 of every app file. It is read from the repository's
+# `release` branch, which CI moves forward only after every test passed on main. The app looks at it at most
 # every UPDATE_EVERY seconds, or when an unlocked wallet asks. Applying needs an unlocked wallet
 # and the PIN, downloads every file, checks each hash, compiles the Python, keeps the old files
 # as <name>.prev, swaps the new ones in and re-executes this process. The node is not touched.
 
-UPDATE_URL = os.environ.get("UPDATE_URL", "https://raw.githubusercontent.com/jefdiesel/logos-node-android/main/app/")
+UPDATE_URL = os.environ.get("UPDATE_URL", "https://raw.githubusercontent.com/jefdiesel/logos-node-android/release/app/")
 UPDATE_EVERY = 6 * 3600
 UPDATE_FILE_CAP, UPDATE_TOTAL_CAP = 4 * 1024 * 1024, 16 * 1024 * 1024
 UPDATE_NAME_RE = re.compile(r"^(?:[a-z0-9][a-z0-9_-]*/){0,2}[A-Za-z0-9_][A-Za-z0-9_.-]*$")
@@ -220,7 +319,7 @@ def update_check():
 
 def update_public():
     return {"current": APP_VERSION, "available": update_state["latest"], "error": update_state["error"],
-            "source": "github.com/jefdiesel/logos-node-android" if UPDATE_URL.startswith("https://raw.githubusercontent.com/jefdiesel/logos-node-android/") else UPDATE_URL}
+            "source": "github.com/jefdiesel/logos-node-android" if UPDATE_URL.startswith("https://raw.githubusercontent.com/jefdiesel/logos-node-android/release/") else UPDATE_URL}
 
 
 def update_loop():
@@ -407,7 +506,11 @@ def event(name, req=None, **detail):
 
 def pin_attempt(req, pin, failed_event):
     """Checks a typed PIN, with the shared pause after MAX_FAILS wrong ones (unlock, backup and update all
-    count). Returns None when the PIN is right, else (http status, reply). `failed_event` names the log line."""
+    count). Returns None when the PIN is right, else (http status, reply). `failed_event` names the log line.
+    Something that isn't a PIN at all (empty, or not 6 to 12 digits) is refused without counting or logging it:
+    it is a typing slip, not a guess."""
+    if not PIN_RE.match(pin):
+        return 400, {"error": "Enter your PIN: 6 to 12 digits.", "malformed": True}
     with lock:
         wait = int(fails["until"] - time.time())
     if wait > 0:
@@ -424,7 +527,11 @@ def pin_attempt(req, pin, failed_event):
     event(failed_event, req, attempt=n)
     if paused:
         event("lockout started", req, seconds=FAIL_PAUSE)
-    return 401, {"error": "Wrong PIN."}
+        return 401, {"error": "Wrong PIN. That was %d wrong in a row, so PINs are paused for %d minutes." % (MAX_FAILS, FAIL_PAUSE // 60),
+                     "tries_left": 0, "wait": FAIL_PAUSE}
+    left = MAX_FAILS - n
+    return 401, {"error": "Wrong PIN. %d %s left before a %d-minute pause." % (left, "try" if left == 1 else "tries", FAIL_PAUSE // 60),
+                 "tries_left": left}
 
 
 def pin_hash(pin, salt):
@@ -451,22 +558,76 @@ def pin_check(pin):
         return False
 
 
+SETTINGS_FILE = os.path.join(DATA_DIR, "wallet-settings.json")
+
+
+def settings_load():
+    try:
+        with open(SETTINGS_FILE) as f:
+            d = json.load(f)
+        if d.get("autolock_minutes") in AUTOLOCK_CHOICES:
+            return d
+    except Exception:
+        pass
+    return {"autolock_minutes": 5}
+
+
+wallet_settings = settings_load()
+
+
+def settings_save():
+    fd = os.open(SETTINGS_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(wallet_settings, f)
+    os.replace(SETTINGS_FILE + ".tmp", SETTINGS_FILE)
+
+
 def session_new():
     with lock:
-        session["token"], session["used"] = secrets.token_hex(32), time.time()
+        session.update(token=secrets.token_hex(32), active=time.time(), hidden_since=None)
         return session["token"]
 
 
+def session_expire():
+    """Ends the session when the user has been idle too long or left the page; logs why. The server
+    decides this, not the page: timers in a hidden page don't run reliably."""
+    now, reason = time.time(), None
+    with lock:
+        if not session["token"]:
+            return
+        if session["hidden_since"] is not None and now - session["hidden_since"] > LEAVE_GRACE:
+            reason = "left the page"
+        elif now - session["active"] > wallet_settings["autolock_minutes"] * MINUTE:
+            reason = "idle"
+        if reason:
+            session["token"] = None
+    if reason:
+        event("wallet locked", reason=reason)
+
+
 def session_ok(token):
+    """Whether `token` is the open session. Only checks: requests don't keep the wallet unlocked."""
+    session_expire()
     with lock:
         t = session["token"]
-        if not t or not token or not hmac.compare_digest(t, token):
-            return False
-        if time.time() - session["used"] > SESSION_IDLE:
-            session["token"] = None
-            return False
-        session["used"] = time.time()
-        return True
+        return bool(t and token and hmac.compare_digest(t, token))
+
+
+def session_touch(visible=False):
+    """The user did something (or came back to the page): the idle clock starts again."""
+    with lock:
+        session["active"] = time.time()
+        if visible:
+            session["hidden_since"] = None
+
+
+def session_watch():
+    while True:
+        time.sleep(max(0.2, min(5.0, LEAVE_GRACE / 4, MINUTE / 4)))
+        try:
+            session_expire()
+        except Exception:
+            pass
 
 
 # ---- wallet actions -------------------------------------------------------------------------
@@ -704,7 +865,7 @@ def receipts_take():
 BACKUP_FORMAT, BACKUP_VERSION = "logos-node-wallet-backup", 1
 BACKUP_AAD = b"logos-node-wallet-backup v1"
 BACKUP_SCRYPT = {"n": 2 ** 16, "r": 8, "p": 1, "dklen": 32}
-MIN_BACKUP_PASSWORD = 12
+MIN_BACKUP_PASSWORD = 8      # the page advises 12 or more, or four random words
 _M32 = 0xffffffff
 
 
@@ -1106,16 +1267,25 @@ def passkey_register(body):
     return 200, {"ok": True, "passkeys": len(d["keys"])}
 
 
-def passkey_unlock(body):
+def passkey_assertion_ok(body, purpose):
+    """True if `body` is a fresh fingerprint confirmation made for `purpose` ("get" = unlock, "update"):
+    each purpose has its own one-time challenge, so a confirmation made for one can't be used for another."""
+    if not isinstance(body, dict):
+        return False
     try:
         cid, client, auth, sig = (b64u_dec(body.get(k, "")) for k in ("id", "clientDataJSON", "authenticatorData", "signature"))
     except Exception:
-        return 400, {"error": "bad request"}
+        return False
     key = next((k for k in passkeys_load()["keys"] if k["id"] == b64u(cid)), None)
-    if not key or not webauthn_ok(client, auth, "webauthn.get", challenge_take("get")):
-        return 401, {"error": "Fingerprint unlock failed. Use your PIN."}
+    challenge = challenge_take(purpose)
+    if not key or not webauthn_ok(client, auth, "webauthn.get", challenge):
+        return False
     digest = hashlib.sha256(auth + hashlib.sha256(client).digest()).digest()
-    if not p256_verify(int(key["x"], 16), int(key["y"], 16), digest, sig):
+    return p256_verify(int(key["x"], 16), int(key["y"], 16), digest, sig)
+
+
+def passkey_unlock(body):
+    if not passkey_assertion_ok(body, "get"):
         return 401, {"error": "Fingerprint unlock failed. Use your PIN."}
     return 200, {"session": session_new()}
 
@@ -1147,10 +1317,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def authed(self):
         return session_ok(self.headers.get("X-Session", ""))
 
+    # POSTs that are the user doing something; they count as activity for auto-lock. Everything the
+    # page does on a timer (status, accounts, history, receipts, transfer status) does not.
+    USER_ACTIONS = {"/api/wallet/activity", "/api/wallet/send", "/api/wallet/backup", "/api/wallet/restore",
+                    "/api/wallet/settings", "/api/wallet/passkey/options", "/api/wallet/passkey/register",
+                    "/api/wallet/passkey/remove", "/api/update/check", "/api/update/passkey/challenge",
+                    "/api/update/apply", "/api/names/rpc"}
+
     def do_GET(self):
         path = self.path.split("?", 1)[0]
-        # Status is public and may be relayed to other devices. Everything else answers only
-        # when the request was addressed to this device itself.
+        # This app listens on 127.0.0.1 only, so nothing off this device can reach it. The status
+        # endpoints answer whatever Host name a request carries (they hold nothing private). The wallet
+        # answers only requests addressed to 127.0.0.1 or localhost, so a web page that points another
+        # name at this address (DNS rebinding) can't reach it.
         if path.startswith("/api/wallet") and not self.host_ok():
             return self.reply(403, {"error": "The wallet only opens on the device that runs the node.", "local_only": True})
         if path == "/":
@@ -1173,7 +1352,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply(200, raw=icon_png(192 if "192" in path else 512, "maskable" in path), ctype="image/png")
         if path == "/api/status":
             st = node_status()
-            out = {"node": st} if st else {"node": None, "waiting": node_waiting()}
+            out = {"node": st, "sync": sync_status(st)} if st else {"node": None, "waiting": node_waiting()}
             out.update(version=APP_VERSION, update={"available": update_state["latest"]})
             return self.reply(200, out)
         if path in ("/cryptarchia/info", "/network/info"):       # read-only pass-through
@@ -1183,7 +1362,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with lock:
                 wait = max(0, int(fails["until"] - time.time()))
             return self.reply(200, {"pin_set": pin_is_set(), "unlocked": self.authed(), "wait": wait,
-                                    "passkeys": len(passkeys_load()["keys"]), "names_program": NAMES_PROGRAM})
+                                    "passkeys": len(passkeys_load()["keys"]), "names_program": NAMES_PROGRAM,
+                                    "autolock_minutes": wallet_settings["autolock_minutes"], "leave_grace": LEAVE_GRACE})
         if path == "/api/wallet/accounts":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
@@ -1286,23 +1466,63 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if code == 200:
                 event("fingerprint key added", self, total=obj.get("passkeys"))
             return self.reply(code, obj)
+        if path in self.USER_ACTIONS and self.authed():
+            session_touch(visible=True)
         if path == "/api/wallet/lock":
             had = self.authed()
             with lock:
                 session["token"] = None
-            event("wallet locked", self, by_unlocked_page="yes" if had else "no")
+            event("wallet locked", self, reason="user", by_unlocked_page="yes" if had else "no")
             return self.reply(200, {"ok": True})
+        if path == "/api/wallet/activity":
+            return self.reply(200, {"ok": True}) if self.authed() else self.reply(401, {"error": "locked"})
+        if path == "/api/wallet/visibility":
+            # the page tells us when it is hidden or shown again; leaving locks after LEAVE_GRACE
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            if body.get("state") == "hidden":
+                with lock:
+                    if session["hidden_since"] is None:
+                        session["hidden_since"] = time.time()
+            elif body.get("state") == "visible":
+                session_touch(visible=True)
+            else:
+                return self.reply(400, {"error": "state must be hidden or visible"})
+            return self.reply(200, {"ok": True})
+        if path == "/api/wallet/settings":
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            n = body.get("autolock_minutes")
+            if n not in AUTOLOCK_CHOICES or isinstance(n, bool):
+                return self.reply(400, {"error": "Auto-lock can be 1, 5 or 15 minutes."})
+            wallet_settings["autolock_minutes"] = n
+            settings_save()
+            event("auto-lock changed", self, minutes=n)
+            return self.reply(200, {"autolock_minutes": n})
         if path == "/api/update/check":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
             return self.reply(200, update_check())
-        if path == "/api/update/apply":
+        if path == "/api/update/passkey/challenge":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
-            refused = pin_attempt(self, str(body.get("pin", "")), "update refused, wrong PIN")
-            if refused:
-                code, obj = refused
-                return self.reply(403 if code == 401 else code, obj)
+            d = passkeys_load()
+            if not d["keys"]:
+                return self.reply(404, {"error": "Fingerprint unlock isn't turned on."})
+            return self.reply(200, {"challenge": b64u(challenge_new("update")), "rpId": RP_ID, "ids": [k["id"] for k in d["keys"]]})
+        if path == "/api/update/apply":
+            # confirmed by a fresh fingerprint confirmation made for this update, or by the PIN
+            if not self.authed():
+                return self.reply(401, {"error": "locked"})
+            if body.get("assertion") is not None:
+                if not passkey_assertion_ok(body.get("assertion"), "update"):
+                    event("update refused, fingerprint not confirmed", self)
+                    return self.reply(403, {"error": "The fingerprint confirmation didn't check out. Try again, or use your PIN."})
+            else:
+                refused = pin_attempt(self, str(body.get("pin", "")), "update refused, wrong PIN")
+                if refused:
+                    code, obj = refused
+                    return self.reply(403 if code == 401 else code, obj)
             code, obj = update_apply()
             if code != 200:
                 event("update refused", self, reason=obj.get("error", ""))
@@ -1337,4 +1557,5 @@ if __name__ == "__main__":
     threading.Thread(target=wallet_keys, daemon=True).start()
     threading.Thread(target=history_loop, daemon=True).start()
     threading.Thread(target=update_loop, daemon=True).start()
+    threading.Thread(target=session_watch, daemon=True).start()
     http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
