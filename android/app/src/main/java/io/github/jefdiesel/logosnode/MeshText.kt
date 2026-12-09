@@ -279,7 +279,7 @@ object PairSteps {
 
     /** What is left, in one sentence (also what TalkBack reads for the step line). */
     fun next(s: State): String = when {
-        s.connected -> "Done. If the other phone hasn't scanned your code yet, let it scan now."
+        s.connected -> "Done. You can leave this screen."
         s.connecting -> "Connecting to the other phone…"
         !s.codeReady && !s.scanned -> "Scan the other phone's code. Yours shows here once this phone is on a network " +
             "the other can reach (its network, or your own Wi-Fi)."

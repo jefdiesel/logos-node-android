@@ -2592,7 +2592,24 @@ def outbox_load():
         d["next"] = max(int(d.get("next") or 1), int(time.time()))
         d["rev"] = max(int(d.get("rev") or 0), int(time.time()))
         event("messages outbox file couldn't be read: " + ("the last copy is used" if how == "prev" else "kept aside, starting empty"))
+    outbox_migrate_timeouts(d)
     return d
+
+
+OLD_TIMEOUT_ERROR = "no answer from the messaging network"
+
+
+def outbox_migrate_timeouts(d):
+    """Before 0.5.56 a send the node never answered for was stored as "failed" with OLD_TIMEOUT_ERROR, though it most
+    likely went out (the runner restarts on every network change and forgets the request). Show those like new ones:
+    "Sent? Not confirmed", not "Not sent / Retry". Only an "error" event from the node means not sent. Returns the count."""
+    n = 0
+    for item in d.get("items") or []:
+        for x in item.get("sends") or [] if isinstance(item, dict) else []:
+            if isinstance(x, dict) and x.get("state") == "failed" and x.get("error") == OLD_TIMEOUT_ERROR:
+                x.update(state="unconfirmed", error="")
+                n += 1
+    return n
 
 
 outbox = {"version": 1, "items": [], "next": 1, "rev": 0}

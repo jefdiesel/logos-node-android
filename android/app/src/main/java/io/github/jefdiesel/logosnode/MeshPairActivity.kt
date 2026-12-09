@@ -692,8 +692,9 @@ class MeshPairActivity : Activity() {
                     connected = true
                     setPairingBusy(
                         false,
-                        "${res.banner}\n" + (if (reconnecting) "" else "Saved. ") +
-                            "If the other phone hasn't scanned your code yet, let it scan now.",
+                        // A reconnect needs nothing from the other phone; a new pair does (it saves this one once it scans).
+                        if (reconnecting) res.banner
+                        else "${res.banner}\nSaved. If the other phone hasn't scanned your code yet, let it scan now.",
                     )
                 }
             }
