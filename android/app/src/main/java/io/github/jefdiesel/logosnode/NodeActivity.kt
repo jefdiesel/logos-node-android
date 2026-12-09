@@ -36,6 +36,9 @@ class NodeActivity : Activity() {
     private lateinit var mobileSwitch: android.widget.Switch
     private var syncing = false
     private lateinit var messagingView: TextView
+    private lateinit var connectionsView: TextView
+    private lateinit var connectionsButton: Button
+    private var launchingConnections = false
     private lateinit var content: ScrollView
     private lateinit var lockedNote: TextView
     /** Everything but the read-only status: hidden while locked (NodeGate.Screen.READ_ONLY). */
@@ -155,6 +158,11 @@ class NodeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         visible = true
+        launchingConnections = false
+        if (::connectionsButton.isInitialized) {
+            connectionsButton.isEnabled = true
+            connectionsButton.text = "Connections & pairing"
+        }
         // entered again (back from another app, the screen on, the file picker): locked means closed
         io.execute {
             val screen = gate.enter()
@@ -176,8 +184,8 @@ class NodeActivity : Activity() {
 
     override fun onStop() {
         // left the app from here (Home, the screen off, another app): the wallet's minute starts. Not when going back
-        // to the wallet's own screen (finishing): that screen reports for itself.
-        if (!isFinishing && gate.screen == NodeGate.Screen.FULL) io.execute { WalletLock.report(this, "hidden") }
+        // to the wallet's own screen (finishing) or opening Connections: that screen reports for itself.
+        if (!isFinishing && !launchingConnections && gate.screen == NodeGate.Screen.FULL) io.execute { WalletLock.report(this, "hidden") }
         super.onStop()
     }
 
@@ -262,6 +270,20 @@ class NodeActivity : Activity() {
             setOnClickListener { guarded { confirmRevert() } }
         }.also { column.addView(it) }
 
+        control(text(18f, "Connections"))
+        connectionsView = text(14f).also { control(it) }
+        connectionsButton = Button(this).apply {
+            text = "Connections & pairing"
+            setOnClickListener {
+                isEnabled = false
+                text = "Opening…"
+                guarded {
+                    launchingConnections = true
+                    startActivity(Intent(this@NodeActivity, ConnectionsActivity::class.java))
+                }
+            }
+        }.also { control(it) }
+
         control(text(18f, "Messaging node"))
         control(
             text(
@@ -316,6 +338,7 @@ class NodeActivity : Activity() {
         val full = gate.screen == NodeGate.Screen.FULL
         val logText = if (full) log.tail(40) else ""             // never the log while locked
         val snapshotText = snapshotText()
+        val connectionsText = connectionsText()
         val messagingText = messagingText()
         val previous = files.previousState
         val previousLabel = if (previous.isDirectory && !NodeService.importRunning) {
@@ -328,10 +351,25 @@ class NodeActivity : Activity() {
             val fullNow = gate.screen == NodeGate.Screen.FULL
             logView.text = if (fullNow) logText else ""
             snapshotView.text = snapshotText
+            connectionsView.text = connectionsText
             messagingView.text = messagingText
             revertButton.visibility = if (previousLabel != null && fullNow) android.view.View.VISIBLE else android.view.View.GONE
             if (previousLabel != null) revertButton.text = previousLabel
         }
+    }
+
+    /** Current local mesh mode, paired device count, and any peer-gate note, for the Node screen. */
+    private fun connectionsText(): String {
+        val mf = NodeService.meshFiles(this)
+        val mode = mf.readMode()
+        val count = PairedDeviceStore(mf.pairedFile).list().size
+        val st = NodeService.meshStatus
+        val note = when {
+            !st.nodeGateSupported -> "\n${st.nodeMessage ?: MeshNode.UNSUPPORTED_MESSAGE}"
+            st.wakuRunning && !st.wakuGateSupported -> "\n${st.wakuMessage ?: MeshWaku.UNSUPPORTED_MESSAGE}"
+            else -> ""
+        }
+        return "Mode: ${mode.label}. Paired devices: $count.$note"
     }
 
     /** The last import or go-back, and what the node is doing with the state now (from its log). */

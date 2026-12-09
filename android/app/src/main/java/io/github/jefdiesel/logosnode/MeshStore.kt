@@ -1,0 +1,291 @@
+package io.github.jefdiesel.logosnode
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermission
+
+/**
+ * Private files for local mesh settings and paired devices (files/mesh/).
+ * Plain Kotlin + org.json only, so it is unit-tested on the JVM.
+ */
+class MeshFiles(val dir: File) {
+    val modeFile = File(dir, "mode.txt")
+    val pairedFile = File(dir, "paired-devices.json")
+    val privateWifiFile = File(dir, "private-wifi.json")
+
+    fun mkdirs() {
+        dir.mkdirs()
+    }
+
+    fun readMode(): MeshMode = try {
+        MeshMode.parse(modeFile.readText()) ?: MeshMode.DEFAULT
+    } catch (_: Exception) {
+        MeshMode.DEFAULT
+    }
+
+    fun writeMode(mode: MeshMode) {
+        mkdirs()
+        AtomicFiles.writePrivate(modeFile, mode.key + "\n")
+    }
+}
+
+/** Writes files atomically (temp file, 0600, fsync, atomic rename). */
+object AtomicFiles {
+    fun writePrivate(file: File, text: String) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        tmp.delete()
+        FileOutputStream(tmp).use { fos ->
+            try {
+                Files.setPosixFilePermissions(
+                    tmp.toPath(),
+                    setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                )
+            } catch (_: Exception) {
+                tmp.setReadable(false, false); tmp.setReadable(true, true)
+                tmp.setWritable(false, false); tmp.setWritable(true, true)
+            }
+            fos.write(text.toByteArray(Charsets.UTF_8))
+            fos.flush()
+            try { fos.fd.sync() } catch (_: Exception) {}
+        }
+        try {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+                throw IllegalStateException("Couldn't save ${file.name}")
+            }
+        }
+    }
+}
+
+/**
+ * One paired device, keyed by its two peer ids ([nodeId] and [wakuId]), never by a MAC address.
+ */
+data class PairedDevice(
+    val nodeId: String,
+    val wakuId: String? = null,
+    val label: String = "",
+    val claimedName: String? = null,
+    val nodeAddrs: List<String> = emptyList(),
+    val wakuAddrs: List<String> = emptyList(),
+    val pairedAtMs: Long = 0L,
+    val lastSeenMs: Long? = null,
+    val nameStatus: NameCheck.Status = if (claimedName != null) NameCheck.Status.NOT_CHECKED else NameCheck.Status.NONE,
+) {
+    /** Keyed by the two peer ids, never a MAC address. */
+    val key: String get() = keyOf(nodeId, wakuId)
+
+    /** Display title: claimed names always show "(not checked yet)" until verified online. */
+    fun displayLabel(): String {
+        val base = label.trim().ifEmpty { claimedName?.trim().orEmpty() }
+            .ifEmpty { "device ${MeshConnectionCheck.shortId(nodeId)}" }
+        val claimed = claimedName?.trim()?.takeIf { it.isNotEmpty() } ?: return base
+        return when (nameStatus) {
+            NameCheck.Status.VERIFIED -> base
+            NameCheck.Status.MISMATCH ->
+                if (base == claimed) "$base (name does not match)" else "$base ($claimed, name does not match)"
+            NameCheck.Status.NOT_CHECKED ->
+                if (base == claimed) "$base (not checked yet)" else "$base ($claimed, not checked yet)"
+            NameCheck.Status.NONE -> base
+        }
+    }
+
+    companion object {
+        fun keyOf(nodeId: String, wakuId: String?): String = "$nodeId|${wakuId.orEmpty()}"
+    }
+}
+
+/**
+ * Atomic JSON store for paired devices.
+ * Handles missing or corrupt files safely without crashing.
+ */
+class PairedDeviceStore(private val file: File) {
+    @Volatile var lastError: String? = null
+        private set
+
+    @Synchronized
+    fun list(): List<PairedDevice> {
+        if (!file.exists()) {
+            lastError = null
+            return emptyList()
+        }
+        return try {
+            val raw = file.readText()
+            val root = JSONObject(raw)
+            val arr = root.opt("devices") as? JSONArray
+                ?: throw IllegalArgumentException("Missing devices list")
+            val out = ArrayList<PairedDevice>(arr.length())
+            val seenKeys = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val o = arr.opt(i) as? JSONObject ?: continue
+                val d = fromJson(o) ?: continue
+                if (seenKeys.add(d.key)) out += d
+            }
+            lastError = null
+            out
+        } catch (_: Exception) {
+            lastError = "Paired devices file could not be read."
+            emptyList()
+        }
+    }
+
+    @Synchronized
+    fun addOrUpdate(device: PairedDevice): List<PairedDevice> {
+        val current = list().toMutableList()
+        val idx = current.indexOfFirst { it.key == device.key || it.nodeId == device.nodeId }
+        if (idx >= 0) {
+            val old = current[idx]
+            val keptLabel = old.label.ifBlank { device.label }
+            current[idx] = device.copy(
+                label = keptLabel,
+                wakuId = device.wakuId ?: old.wakuId,
+                nodeAddrs = device.nodeAddrs.ifEmpty { old.nodeAddrs },
+                wakuAddrs = device.wakuAddrs.ifEmpty { old.wakuAddrs },
+                pairedAtMs = if (old.pairedAtMs > 0L) old.pairedAtMs else device.pairedAtMs,
+                lastSeenMs = device.lastSeenMs ?: old.lastSeenMs,
+            )
+        } else {
+            current += device
+        }
+        save(current)
+        return current
+    }
+
+    @Synchronized
+    fun rename(nodeId: String, wakuId: String?, newLabel: String): Boolean {
+        val cleaned = LnsUrl.cleanDisplayText(newLabel, 64)
+        val current = list().toMutableList()
+        val key = PairedDevice.keyOf(nodeId, wakuId)
+        val idx = current.indexOfFirst { it.key == key }
+        if (idx < 0) return false
+        current[idx] = current[idx].copy(label = cleaned)
+        save(current)
+        return true
+    }
+
+    @Synchronized
+    fun remove(nodeId: String, wakuId: String?): Boolean {
+        val current = list().toMutableList()
+        val key = PairedDevice.keyOf(nodeId, wakuId)
+        val removed = current.removeAll { it.key == key }
+        if (!removed) return false
+        save(current)
+        return true
+    }
+
+    @Synchronized
+    fun markSeen(connectedNodeIds: Set<String>, connectedWakuIds: Set<String>, nowMs: Long): List<PairedDevice> {
+        if (connectedNodeIds.isEmpty() && connectedWakuIds.isEmpty()) return list()
+        val current = list().toMutableList()
+        var changed = false
+        for (i in current.indices) {
+            val d = current[i]
+            val seen = d.nodeId in connectedNodeIds || (d.wakuId != null && d.wakuId in connectedWakuIds)
+            if (seen) {
+                val prev = d.lastSeenMs ?: 0L
+                if (nowMs - prev >= 30_000L) {
+                    current[i] = d.copy(lastSeenMs = nowMs)
+                    changed = true
+                }
+            }
+        }
+        if (changed) save(current)
+        return current
+    }
+
+    private fun save(devices: List<PairedDevice>) {
+        val arr = JSONArray()
+        for (d in devices) arr.put(toJson(d))
+        val root = JSONObject().put("v", 1).put("devices", arr)
+        AtomicFiles.writePrivate(file, root.toString(2) + "\n")
+        lastError = null
+    }
+
+    private fun toJson(d: PairedDevice): JSONObject = JSONObject().apply {
+        put("node", d.nodeId)
+        if (!d.wakuId.isNullOrBlank()) put("waku", d.wakuId)
+        put("label", d.label)
+        if (!d.claimedName.isNullOrBlank()) put("claimed_name", d.claimedName)
+        put("node_addrs", JSONArray(d.nodeAddrs))
+        put("waku_addrs", JSONArray(d.wakuAddrs))
+        put("paired_at", d.pairedAtMs)
+        d.lastSeenMs?.let { put("last_seen", it) }
+        put("name_status", d.nameStatus.key)
+    }
+
+    private fun fromJson(o: JSONObject): PairedDevice? {
+        val nodeId = (o.opt("node") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val wakuId = (o.opt("waku") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val label = (o.opt("label") as? String)?.let { LnsUrl.cleanDisplayText(it, 64) } ?: ""
+        val claimedName = (o.opt("claimed_name") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val nodeAddrs = readStringArray(o.opt("node_addrs"))
+        val wakuAddrs = readStringArray(o.opt("waku_addrs"))
+        val pairedAt = o.optLong("paired_at", 0L)
+        val lastSeen = if (o.has("last_seen") && !o.isNull("last_seen")) o.optLong("last_seen", 0L).takeIf { it > 0L } else null
+        val defaultStatus = if (claimedName != null) NameCheck.Status.NOT_CHECKED else NameCheck.Status.NONE
+        val status = if (o.has("name_status")) NameCheck.Status.parse(o.opt("name_status") as? String) else defaultStatus
+        return PairedDevice(
+            nodeId = nodeId,
+            wakuId = wakuId,
+            label = label,
+            claimedName = claimedName,
+            nodeAddrs = nodeAddrs,
+            wakuAddrs = wakuAddrs,
+            pairedAtMs = pairedAt,
+            lastSeenMs = lastSeen,
+            nameStatus = status,
+        )
+    }
+
+    private fun readStringArray(raw: Any?): List<String> {
+        val arr = raw as? JSONArray ?: return emptyList()
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = (arr.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            if (s != null) out += s
+        }
+        return out
+    }
+}
+
+/**
+ * Remembers Wi-Fi network names (SSIDs) the user explicitly marked as private.
+ * Shared or public Wi-Fi is never trusted automatically.
+ */
+class PrivateWifiStore(private val file: File) {
+    @Synchronized
+    fun all(): Set<String> {
+        if (!file.exists()) return emptySet()
+        return try {
+            val root = JSONObject(file.readText())
+            val arr = root.opt("ssids") as? JSONArray ?: return emptySet()
+            val out = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val s = (arr.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                if (s != null) out += s
+            }
+            out
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    @Synchronized
+    fun isPrivate(ssid: String): Boolean = ssid.trim().let { it.isNotEmpty() && it in all() }
+
+    @Synchronized
+    fun setPrivate(ssid: String, isPrivate: Boolean) {
+        val clean = ssid.trim()
+        if (clean.isEmpty()) return
+        val set = LinkedHashSet(all())
+        if (isPrivate) set.add(clean) else set.remove(clean)
+        val root = JSONObject().put("v", 1).put("ssids", JSONArray(set.toList()))
+        AtomicFiles.writePrivate(file, root.toString(2) + "\n")
+    }
+}

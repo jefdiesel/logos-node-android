@@ -173,6 +173,9 @@ data class MessagingStatus(
     /** Bytes a minute since the previous reading of the traffic counters. */
     val inPerMinute: Long? = null,
     val outPerMinute: Long? = null,
+    /** This Waku node's own peer id and multiaddrs, from the runner's startup info lines. */
+    val peerId: String? = null,
+    val multiaddrs: List<String> = emptyList(),
 )
 
 /**
@@ -190,6 +193,17 @@ object RunnerLines {
             val connection = f["connection"] ?: return status
             return status.copy(connection = connection, peers = peers ?: status.peers, rssKb = rss ?: status.rssKb)
         }
+        val info = line.substringAfter("[runner] info ", "")
+        if (info.isNotEmpty()) {
+            if (info.startsWith("MyPeerId:")) {
+                val id = info.removePrefix("MyPeerId:").trim().trim('"')
+                if (id.isNotEmpty() && id != "?") return status.copy(peerId = id)
+            } else if (info.startsWith("MyMultiaddresses:")) {
+                val raw = info.removePrefix("MyMultiaddresses:").trim()
+                val addrs = parseMultiaddrs(raw)
+                if (addrs.isNotEmpty()) return status.copy(multiaddrs = addrs)
+            }
+        }
         val metric = line.substringAfter("[runner] metric ", "")
         if (metric.startsWith("libp2p_network_bytes_total{") || metric.startsWith("libp2p_network_bytes{")) {
             val labels = metric.substringAfter('{').substringBefore('}')
@@ -201,6 +215,24 @@ object RunnerLines {
             }
         }
         return status
+    }
+
+    /** Parses MyMultiaddresses as either a JSON array or a comma/space-separated list. */
+    internal fun parseMultiaddrs(raw: String): List<String> {
+        if (raw.isEmpty() || raw == "?") return emptyList()
+        if (raw.startsWith("[")) {
+            try {
+                val arr = JSONArray(raw)
+                val out = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val s = (arr.opt(i) as? String)?.trim()?.takeIf { it.startsWith("/") }
+                    if (s != null) out += s
+                }
+                return out
+            } catch (_: Exception) {
+            }
+        }
+        return raw.split(',', ' ').map { it.trim().trim('"') }.filter { it.startsWith("/") }
     }
 
     /** "a=1 b=2" as a map. */
@@ -328,6 +360,7 @@ class MessagingSupervisor(
     private val log: (String) -> Unit,
     private val onChange: () -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
+    private val onStarted: () -> Unit = {},
 ) {
     @Volatile var status = MessagingStatus(); private set
     /** "starting", "connected, N peers", "stopped: <reason>" ... for the screen. */
@@ -447,6 +480,7 @@ class MessagingSupervisor(
             watching = true
             launching = false
             log("messaging: started")
+            try { onStarted() } catch (_: Exception) {}
             try {
                 p.inputStream.bufferedReader().forEachLine { raw -> onLine(raw) }
             } catch (_: java.io.IOException) {

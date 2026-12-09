@@ -89,7 +89,7 @@ class NodeFiles(context: Context) {
      * The user config, in the same shape as install.sh writes it, plus [swarm]: the profile's lines under
      * `network: backend:` (NodeProfileConfig.swarmLines; none for the node's defaults). Written to [target].
      */
-    fun writeConfig(swarm: List<String> = emptyList(), target: File = config) {
+    fun writeConfig(swarm: List<String> = emptyList(), target: File = config, meshMode: MeshMode = MeshMode.ONLINE) {
         val lines = listOf("network:", "  backend:", "    initial_peers:") +
             INITIAL_PEERS.map { "    - $it" } + swarm +
             listOf(
@@ -108,7 +108,7 @@ class NodeFiles(context: Context) {
                 "      prefix: node",
                 "state:",
                 "  base_folder: ${state.absolutePath}",
-            ) + bootstrapLines()
+            ) + bootstrapLines(meshMode)
         target.writeText(lines.joinToString("\n", postfix = "\n"))
     }
 
@@ -118,25 +118,16 @@ class NodeFiles(context: Context) {
     /**
      * cryptarchia.service.bootstrap: how long the node waits after starting before it goes Online
      * (prolonged_bootstrap_period), and how long it may be off and still come back Online at once
-     * (offline_grace_period.grace_period). Values like 60s, 20m, 24h. From PROLONGED_BOOTSTRAP_PERIOD
-     * and GRACE_PERIOD, or from bootstrap.txt (lines `prolonged_bootstrap_period=60s`, `grace_period=24h`);
-     * where neither sets one, the node's own default applies (1 h and 20 min in node 0.3.4 and 0.4.0).
+     * (offline_grace_period.grace_period). Values like 60s, 20m, 24h. In Mesh only or Bridge mode,
+     * grace_period defaults to 24h unless bootstrap.txt overrides it; Online keeps GRACE_PERIOD.
      */
-    private fun bootstrapLines(): List<String> {
-        val override = try {
-            bootstrapOverrides.readLines().mapNotNull { line ->
-                val (k, v) = line.split('=', limit = 2).map { it.trim() }.takeIf { it.size == 2 } ?: return@mapNotNull null
-                if (DURATION.matches(v)) k to v else null
-            }.toMap()
+    private fun bootstrapLines(meshMode: MeshMode = MeshMode.ONLINE): List<String> {
+        val lines = try {
+            bootstrapOverrides.readLines()
         } catch (_: Exception) {
-            emptyMap()
+            emptyList()
         }
-        val pbp = override["prolonged_bootstrap_period"] ?: PROLONGED_BOOTSTRAP_PERIOD
-        val grace = override["grace_period"] ?: GRACE_PERIOD
-        if (pbp == null && grace == null) return emptyList()
-        return listOf("cryptarchia:", "  service:", "    bootstrap:") +
-            listOfNotNull(pbp?.let { "      prolonged_bootstrap_period: $it" }) +
-            (grace?.let { listOf("      offline_grace_period:", "        grace_period: $it") } ?: emptyList())
+        return Companion.bootstrapLines(meshMode, lines)
     }
 
     companion object {
@@ -147,7 +138,27 @@ class NodeFiles(context: Context) {
         /** The app's defaults for the node's bootstrap wait and offline grace (null: the node's own). */
         val PROLONGED_BOOTSTRAP_PERIOD: String? = null
         val GRACE_PERIOD: String? = null
+        /** Longer offline grace used in Mesh only and Bridge modes, unless bootstrap.txt overrides it. */
+        const val MESH_GRACE_PERIOD = "24h"
         private val DURATION = Regex("^\\d{1,6}(s|m|h)$")
+
+        fun gracePeriodFor(mode: MeshMode): String? = when (mode) {
+            MeshMode.ONLINE -> GRACE_PERIOD
+            MeshMode.MESH_ONLY, MeshMode.BRIDGE -> MESH_GRACE_PERIOD
+        }
+
+        fun bootstrapLines(mode: MeshMode = MeshMode.ONLINE, overrideLines: List<String> = emptyList()): List<String> {
+            val override = overrideLines.mapNotNull { line ->
+                val (k, v) = line.split('=', limit = 2).map { it.trim() }.takeIf { it.size == 2 } ?: return@mapNotNull null
+                if (DURATION.matches(v)) k to v else null
+            }.toMap()
+            val pbp = override["prolonged_bootstrap_period"] ?: PROLONGED_BOOTSTRAP_PERIOD
+            val grace = override["grace_period"] ?: gracePeriodFor(mode)
+            if (pbp == null && grace == null) return emptyList()
+            return listOf("cryptarchia:", "  service:", "    bootstrap:") +
+                listOfNotNull(pbp?.let { "      prolonged_bootstrap_period: $it" }) +
+                (grace?.let { listOf("      offline_grace_period:", "        grace_period: $it") } ?: emptyList())
+        }
         val INITIAL_PEERS = listOf(
             "/ip4/65.109.51.37/udp/3000/quic-v1/p2p/12D3KooWFrouXfmrR4nsLMtE7wu15DoMJ6VtoUtHinREZCvbWHar",
             "/ip4/65.109.51.37/udp/3001/quic-v1/p2p/12D3KooWJRGau8M1rjT7R5e4YYsgdFhsMX35nRDtMwCDjxQkXAHz",

@@ -165,4 +165,59 @@ class NodeApiTest {
             try { NodeApi.request(bad); throw AssertionError("accepted $bad") } catch (_: IllegalArgumentException) {}
         }
     }
+
+    @Test fun postRequestBytesAndUtf8Length() {
+        val body = """{"mode":"all","peers":["p1"],"note":"é"}"""
+        val raw = NodeApi.postRequest("/network/allowed_peers", body)
+        val text = String(raw, Charsets.UTF_8)
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
+        assertTrue(text.startsWith("POST /network/allowed_peers HTTP/1.1\r\nHost: localhost\r\n"))
+        assertTrue(text.contains("Content-Type: application/json\r\n"))
+        assertTrue(text.contains("Content-Length: ${bodyBytes.size}\r\n"))
+        assertTrue(text.endsWith("\r\n\r\n$body"))
+        for (bad in listOf("network/allowed_peers", "/a b", "/a\r\nX: y")) {
+            try { NodeApi.postRequest(bad, "{}"); throw AssertionError("accepted $bad") } catch (_: IllegalArgumentException) {}
+        }
+    }
+
+    @Test fun postTcpSendsJsonBodyAndParses200And404() {
+        val received = java.util.concurrent.atomic.AtomicReference<String>()
+        val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val t = Thread {
+            repeat(2) { i ->
+                try {
+                    server.accept().use { c ->
+                        c.soTimeout = 3000
+                        val buf = ByteArray(8192)
+                        val n = c.getInputStream().read(buf)
+                        val req = if (n > 0) String(buf, 0, n, Charsets.UTF_8) else ""
+                        if (i == 0) {
+                            received.set(req)
+                            val reply = """{"mode":"all","peers":[],"disconnected":[]}"""
+                            val head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${reply.length}\r\nConnection: close\r\n\r\n"
+                            c.getOutputStream().write((head + reply).toByteArray(Charsets.UTF_8))
+                        } else {
+                            val head = "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found"
+                            c.getOutputStream().write(head.toByteArray(Charsets.UTF_8))
+                        }
+                        c.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {}
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val reqBody = """{"mode":"all","peers":[]}"""
+            val ok = NodeApi.postTcp("/network/allowed_peers", reqBody, 3000, server.localPort)
+            assertEquals(200 to """{"mode":"all","peers":[],"disconnected":[]}""", ok)
+            val rawReq = received.get()
+            assertTrue(rawReq.startsWith("POST /network/allowed_peers HTTP/1.1\r\n"))
+            assertTrue(rawReq.endsWith("\r\n\r\n$reqBody"))
+
+            val notFound = NodeApi.postTcp("/network/allowed_peers", reqBody, 3000, server.localPort)
+            assertEquals(404 to "not found", notFound)
+            t.join(5000)
+        } finally {
+            server.close()
+        }
+    }
 }
