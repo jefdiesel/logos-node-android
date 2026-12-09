@@ -1,6 +1,19 @@
 # Changes
 
-## Unreleased (wallet-plain)
+## 0.5.61 (web app 0.9.56)
+
+Emulator journey loop (tests/android-journeys, rounds 0–3): all seven journeys pass, plain-words audit 0 findings.
+
+- Set up LEZ: on a phone whose node hasn't made its keys yet, "Create new" leads and "Make it from this wallet's
+  keys" is hidden; no red line before anything is pressed (`node_keys` in the view).
+- A new LEZ wallet's balance is read at once (it used to wait for the next 30 s read, over a minute of "Updating…");
+  the page asks every 3 s, for at most 90 s, while the account hasn't been read.
+- Shorter words: the PIN, backup, restore, bridge, Browser, Node and About texts are 25 words or fewer; no "LEZ 0.4"
+  or "Testnet" in body text, the LNS name page shows the address short; Receive drops the note about the key.
+- tests/android-journeys: drives the debug app on an emulator (first-run, receive, faucet-and-send, menus, messages,
+  connections, node), a plain-words audit, REPORT.md for fixers; scripts/build-debug.sh.
+
+### wallet-plain
 
 - LEZ wallet in plain words (owner: "mumbo jumbo", "too much blabber"): addresses show short (`72ct…1gp3`); full
   addresses, keys and transactions only under a closed "Details"; no "LEZ 0.4" on the Wallet (Settings and "About this

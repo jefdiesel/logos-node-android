@@ -64,8 +64,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "cdfbdf952fb7855987e2e020861a06157cbb969d55d98ac321cbdf8f95be1f21",
+  "server.py": "6eb12465ccf9f7b2c50d1ce2e4e025cdcf5e77c239f40522681a0f10428abf54",
   "signer04.py": "ca3fd0f8310935b9ee818ae3648971027238cc21493f264780dd7ad76e9038d8"
  },
- "version": "0.9.55"
+ "version": "0.9.56"
 }
