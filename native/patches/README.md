@@ -9,6 +9,8 @@ source, as a separate artifact, so the two can be compared.
 |---|---|
 | `logos-blockchain-node-android-arm64-<version>` | official source, no patches |
 | `logos-blockchain-node-android-arm64-<version>-patched` | the same source with the patches below; `PATCHES.txt` lists them with their sha256 |
+| `logos-blockchain-node-android-arm64-<version>-api` | the same source with patches 0002 and 0003 (`apply-patches.sh <dir> --only <patches...>`), so the API and Android DNS fixes can ship without 0001 |
+| `logos-blockchain-node-android-arm64-<version>-gate` | `api` plus patch 0004 (optional peer gate, off by default), for the local mesh |
 
 The patched node keeps the upstream version string (`--version` prints the same as unpatched).
 It names its patches and its build id in the log at every start:
@@ -215,3 +217,137 @@ transaction checks and ledger updates) takes 5.7 s, about 0.58 ms per transactio
 The header update without the leader proof takes 0.03 s. Cloning the parent state, recording
 the seen block, the block accounting and the PoW difficulty update are each at most 0.01 s. So
 after this patch, replay time is almost all transaction execution, which a patch must not skip.
+
+## 0002-api-unix-socket
+
+**Why.** On Android every installed app with the `INTERNET` permission can open TCP connections to
+`127.0.0.1`. The node's HTTP API has no authentication, and among its routes are the wallet's:
+`POST /wallet/transactions/transfer-funds`, `/wallet/sign/ed25519`, `/wallet/sign/zk`,
+`/wallet/fund`, `POST /channel/deposit`, the SDP and claim routes. So on a phone any app can make
+the node sign and send with the keys in its keystore; the wallet's PIN guards only the wallet
+server. No configuration closes this: `api.backend.listen_address` is a TCP socket address
+(`nodes/node/binary/src/config/api/serde.rs`) and the backend binds a `TcpListener`
+(`nodes/node/binary/src/api/backend.rs`). See `android/LOCAL-APIS.md` on the `local-apis` branch.
+
+**What it changes.** With the environment variable `LOGOS_API_UNIX_SOCKET=<path>` set for the
+node process, the API listens on a Unix domain socket at that path, **and on no TCP port**. The
+same router, layers (timeouts, body limits, CORS, metrics) and handlers serve it; only the
+listener differs.
+
+- The value must be an absolute path whose directory is a real directory (not a symlink) owned
+  by the node's user with no group or other permissions. In such a directory no other user can
+  reach the socket at any moment, whatever the socket's own mode.
+- The socket is created under umask 077 (restored right after; meanwhile other threads' new
+  files get no group or other permissions, never less for their owner) and then set to 0600.
+- A socket left at the path by an earlier run is removed only if nothing answers on it. A live
+  socket (another node still running) or any other kind of file is left alone.
+- **Once the variable is set the API never falls back to TCP.** If the value is empty or
+  relative, the directory is not private, the socket is live, another file is there, or binding
+  fails, the API service panics and the binary's panic hook logs it and exits the node.
+- Unset: upstream behaviour, nothing changes.
+
+**What is not changed.** Routes, handlers, wallet and signing logic, the config file format,
+the database, consensus, the wire format. `--version` is unchanged.
+
+**Code.** `nodes/node/binary/src/api/unix_socket.rs` (new: reading and checking the variable,
+binding, serving, tests; `umask` and `geteuid` declared from libc directly, no new crate) and a
+few lines in `backend.rs` (if the variable is set, serve there and return before the TCP bind),
+one `mod` line in `api/mod.rs`. Unix only (`#[cfg(unix)]`). The start
+logs one line with the socket path, the patch name and the patch-set id:
+
+```
+logos-node-android patched node: the HTTP API listens on this Unix socket only, on no TCP port (LOGOS_API_UNIX_SOCKET is set) socket=... patch="0002-api-unix-socket" build=...
+```
+
+**Tests** (run by `patched-crate-tests`): HTTP over the socket answers (200 for a route, 404
+for none) and the socket is 0600; a dead socket is replaced; a live socket is refused and left;
+a regular file is refused and left; empty, relative and root values are refused; directories
+with group or other permissions, a symlinked directory and a missing directory are refused; an
+unusable value stops (panics) instead of serving TCP.
+
+**Clients.** Every client of the node API must speak HTTP over the socket instead of TCP: on
+the phone, `server.py`'s `node()` and the app's own Kotlin status calls (NodeService, Battery,
+NodeActivity). Neither is switched yet: the app keeps the unpatched node until this patch has
+had an independent review.
+
+**Trust.** Who can connect is decided by the socket's directory (checked at start) and mode.
+Root, and the app's own user (anything running as the app, which can read its keys anyway),
+still can.
+
+**Source pin.** The workflow builds the tag `NODE_VERSION` and fails unless it is the commit
+`NODE_COMMIT` (`native/check-source.sh`); every artifact carries `SOURCE.txt` (version, commit,
+variant, patch-set id) in its `SHA256SUMS`, and `PATCHES.txt` names the commit.
+
+**Upstream.** A general form (a `unix:` listen address in the config, or a bearer token) is
+worth proposing upstream; not done yet.
+
+## 0003-android-dns-config
+
+**Why.** On Android, `logos-blockchain-libp2p`'s `system_dns_config()` calls
+`hickory_resolver::system_conf::read_system_conf()`. On `target_os = "android"`, hickory-resolver
+0.26's Android implementation queries Android's `ConnectivityManager` over JNI via
+`ndk_context::android_context()`. Because the node runs as a standalone native process started by
+the app rather than inside a Java app context, no Android context is initialized and the node
+panics on every start:
+
+```
+A panic occurred: android context was not initialized at ndk-context-0.1.1/src/lib.rs:72:30
+```
+
+**What it changes.** On `target_os = "android"`, `system_dns_config()` never calls
+`read_system_conf()`. Instead it builds a fixed public resolver configuration from hickory's
+`CLOUDFLARE` (`1.1.1.1`, `1.0.0.1`, `2606:4700:4700::1111`, `2606:4700:4700::1001`) and `GOOGLE`
+(`8.8.8.8`, `8.8.4.4`, `2001:4860:4860::8888`, `2001:4860:4860::8844`) server groups over plain
+UDP and TCP on port 53, with `ResolverOpts::default()`. On first call it logs once at `info`:
+
+```
+logos-node-android: DNS: fixed public resolvers (no system DNS without an app context) patch="0003-android-dns-config" build=...
+```
+
+Every other target (Linux, macOS, Windows) is unchanged and continues to call `read_system_conf()`.
+
+**What is not changed.** Non-Android targets, consensus, ledger, database, wire format, config file
+format, HTTP API, `--version`, and `Cargo.toml` dependencies/features. (`.with_dns()` calls in
+`consensus`/`cryptarchia-sync` are in tests only and are left untouched.)
+
+**Code.** `libp2p/src/swarm.rs` (`logos-blockchain-libp2p`): factors `system_dns_config()` into
+`dns_config_for(target_is_android: bool)` and `android_dns_config()`, using
+`hickory_resolver::config::{CLOUDFLARE, GOOGLE}`.
+
+**Tests** (run by `patched-crate-tests` on `logos-blockchain-libp2p`). Because the target choice is
+factored into `dns_config_for(target_is_android: bool)`, the unit test
+`android_dns_config_uses_public_resolvers_without_system_conf` runs on the Linux host without an
+Android device: it invokes `dns_config_for(true)` and checks that the returned `ResolverConfig` has
+a non-empty name server list containing the Cloudflare and Google resolvers over UDP and TCP on
+port 53, without touching `read_system_conf()`.
+
+**Trade-off.** On Android, DNS lookups made by the node's libp2p transport (e.g. DNS bootstrap
+multiaddrs) go over plain UDP/TCP port 53 to Cloudflare and Google rather than the device's
+configured network DNS or Private DNS.
+
+## 0004-peer-gate
+
+**Why.** For the local mesh (phones on a private hotspot or Wi-Fi with no internet), a node should talk only
+to the phones it was paired with. libp2p already checks a peer's id on every connection; this patch adds a
+list of allowed peer ids to the node's main libp2p swarm.
+
+**What it changes.** A new optional config key `network.backend.peer_gate` with `mode` and `peers`:
+
+- `off` (the default, and what a config without the key gets): no change from upstream.
+- `all`: only peers in `peers` may connect, in or out. An empty list refuses everyone.
+- `local`: peers in `peers` may connect; other peers are refused only when they come from a local address
+  (10/8, 172.16/12, 192.168/16, 169.254/16, 127/8, fe80::/10, fc00::/7, ::1). Internet peers are allowed as
+  upstream. This is the mesh "Bridge" mode.
+
+`POST /network/allowed_peers {"mode": "off|all|local", "peers": [...]}` on the node API (the Unix socket
+when 0002's `LOGOS_API_UNIX_SOCKET` is set) replaces the setting until the next start (it is not saved) and
+closes the open connections it now refuses. It answers `{"mode": ..., "peers": [...], "disconnected": [...]}`.
+The node logs `logos-node-android patch 0004-peer-gate: mode ..., N allowed peers: [...]` at start and on
+every change. The Blend network runs its own swarm and is not gated.
+
+A refused dial can still return the peer id (the handshake finishes before the gate refuses it), so callers
+check the connected peers, not the dial reply.
+
+**Tests** (run by `patched-crate-tests`): unit tests in `logos-blockchain-libp2p` (the gate behaviour),
+`logos-blockchain-network-service` (runtime change, refused dials) and `logos-blockchain-node` (config
+parsing, OpenAPI). Against 0.4.2 (db43fdf) after 0002 and 0003.

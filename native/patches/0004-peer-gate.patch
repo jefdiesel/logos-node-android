@@ -1,0 +1,1228 @@
+From: logos-node-android
+Subject: [PATCH 0004] Optional peer gate for the node's libp2p swarm
+
+Against logos-blockchain/logos-blockchain tag 0.4.2 (commit
+db43fdf417706816338b661916cb9a30507259bf) after patches 0002 and 0003.
+Applied with `git apply -p1` by native/apply-patches.sh. See
+native/patches/README.md. Rebased from the 0.3.4 patch 0002-peer-gate; the
+behaviour is the same.
+
+Adds an optional config section
+
+    network.backend.peer_gate: {mode: off|all|local, peers: [peer ids]}
+
+- absent or mode `off`: every peer is accepted, exactly as upstream. When the
+  section is absent nothing is written back, so configs stay byte-for-byte
+  unchanged.
+- mode `all`: every peer not on the list is refused.
+- mode `local`: a peer not on the list is refused only when the connection's
+  remote address is local (IPv4 10/8, 172.16/12, 192.168/16, 169.254/16,
+  127/8; IPv6 fe80::/10, fc00::/7, ::1; also IPv4-mapped). 100.64/10 is not
+  local. Unlisted peers on other addresses are accepted as today.
+  With mode `all` or `local`, an empty list refuses every peer the mode covers.
+
+A small libp2p behaviour, first in the swarm's behaviour list (before the
+per-IP and connection limits), checks the established connection in both
+directions (peer id proved by the handshake, address actually used); a dial
+that names its peer is refused before dialing when every address given is
+refused. A refused connection never reaches gossip, chain sync, Kademlia,
+identify, autonat or NAT, and a refused dial fails at once instead of being
+retried.
+
+`POST /network/allowed_peers {"mode": "off|all|local", "peers": [...]}` on the
+node API (the Unix socket when patch 0002's LOGOS_API_UNIX_SOCKET is set)
+replaces the setting until the next start (it is not saved) and closes the
+open connections it refuses; it answers
+{"mode": ..., "peers": [...], "disconnected": [...]}. The node logs
+`logos-node-android patch 0004-peer-gate: mode ..., N allowed peers: [...]`
+at start and on every change. The Blend network runs its own swarm and is
+not gated.
+
+diff --git a/libp2p/src/behaviour/mod.rs b/libp2p/src/behaviour/mod.rs
+--- a/libp2p/src/behaviour/mod.rs
++++ b/libp2p/src/behaviour/mod.rs
+@@ -25,6 +25,7 @@ pub mod gossipsub;
+ pub mod ip_limits;
+ pub mod kademlia;
+ pub mod nat;
++pub mod peer_gate;
+ 
+ pub use composed::{Behaviour, BehaviourEvent};
+ 
+@@ -54,19 +55,23 @@ pub enum BehaviourError {
+ // A module of its own so the expectation covers only the derived code.
+ #[expect(
+     unreachable_code,
+-    reason = "The `NetworkBehaviour` derive forwards the `Infallible` handler events of `chain_sync` and of the connection limits. Remove when updating to a version that fixes this."
++    reason = "The `NetworkBehaviour` derive forwards the `Infallible` handler events of `chain_sync`, of the connection limits and of the peer gate. Remove when updating to a version that fixes this."
+ )]
+ mod composed {
+     use libp2p::{autonat, connection_limits, identify, kad, swarm::NetworkBehaviour};
+     use rand_010::SeedableRng;
+ 
+-    use super::{ip_limits, nat};
++    use super::{ip_limits, nat, peer_gate};
+ 
+     #[derive(NetworkBehaviour)]
+     pub struct Behaviour<Rng: rand_010::Rng + SeedableRng + Send + 'static> {
+         // The limits come first: the swarm offers a new connection to each
+         // behaviour in field order, so one over a limit is refused before the
+         // others set anything up for it.
++        //
++        // The peer gate (logos-node-android patch `0004-peer-gate`) comes
++        // before them, so a peer it refuses never reaches the others.
++        pub(crate) peer_gate: peer_gate::Behaviour,
+         pub(crate) ip_limits: ip_limits::Behaviour,
+         pub(crate) connection_limits: connection_limits::Behaviour,
+         pub(crate) gossipsub: libp2p::gossipsub::Behaviour,
+@@ -152,6 +157,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Behaviour<Rng> {
+         );
+ 
+         Ok(Self {
++            peer_gate: peer_gate::Behaviour::default(),
+             ip_limits,
+             connection_limits,
+             gossipsub,
+diff --git a/libp2p/src/behaviour/peer_gate.rs b/libp2p/src/behaviour/peer_gate.rs
+new file mode 100644
+--- /dev/null
++++ b/libp2p/src/behaviour/peer_gate.rs
+@@ -0,0 +1,434 @@
++//! Optional peer gate (logos-node-android patch `0004-peer-gate`).
++//!
++//! In mode [`Mode::All`] every connection to or from a peer that is not on the
++//! list is denied; in mode [`Mode::Local`] only those whose remote address is
++//! a local one (private, link-local or loopback). A denied connection never
++//! reaches the other behaviours of the swarm. Mode [`Mode::Off`] (the default)
++//! accepts every peer, as upstream.
++
++use std::{
++    collections::{HashMap, HashSet},
++    convert::Infallible,
++    net::{IpAddr, Ipv4Addr, Ipv6Addr},
++    task::{Context, Poll},
++};
++
++use libp2p::{
++    Multiaddr, PeerId,
++    core::{Endpoint, multiaddr::Protocol, transport::PortUse},
++    swarm::{
++        ConnectionDenied, ConnectionId, FromSwarm, NetworkBehaviour, THandler, THandlerInEvent,
++        THandlerOutEvent, ToSwarm, dummy,
++    },
++};
++use serde::{Deserialize, Serialize};
++
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum Mode {
++    /// Every peer is accepted.
++    #[default]
++    Off,
++    /// Only the listed peers are accepted.
++    All,
++    /// Only the listed peers are accepted over local addresses (see
++    /// [`is_local`]); any peer is accepted over other addresses.
++    Local,
++}
++
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct Settings {
++    pub mode: Mode,
++    /// Allowed peers. With mode `all` or `local`, an empty list refuses every
++    /// peer the mode covers.
++    #[serde(default)]
++    pub peers: Vec<PeerId>,
++}
++
++/// The error a connection refused by the gate is denied with.
++#[derive(Debug, thiserror::Error)]
++#[error("peer {peer} is not on the allowed peers list (peer gate mode {mode:?})")]
++pub struct PeerNotAllowed {
++    pub peer: PeerId,
++    pub mode: Mode,
++}
++
++/// Whether `addr` is a local address: IPv4 10/8, 172.16/12, 192.168/16,
++/// 169.254/16 or 127/8, or IPv6 fe80::/10, fc00::/7 or ::1 (also as an
++/// IPv4-mapped IPv6 address). Not 100.64/10 (carrier-grade NAT, also used by
++/// Tailscale). DNS names are not local.
++#[must_use]
++pub fn is_local(addr: &Multiaddr) -> bool {
++    let ip = match addr.iter().next() {
++        Some(Protocol::Ip4(ip)) => IpAddr::V4(ip),
++        Some(Protocol::Ip6(ip)) => IpAddr::V6(ip),
++        _ => return false,
++    };
++    is_local_ip(ip)
++}
++
++fn is_local_ip(ip: IpAddr) -> bool {
++    match ip {
++        IpAddr::V4(ip) => is_local_ipv4(ip),
++        IpAddr::V6(ip) => ip.to_ipv4_mapped().map_or_else(|| is_local_ipv6(ip), is_local_ipv4),
++    }
++}
++
++const fn is_local_ipv4(ip: Ipv4Addr) -> bool {
++    ip.is_private() || ip.is_link_local() || ip.is_loopback()
++}
++
++const fn is_local_ipv6(ip: Ipv6Addr) -> bool {
++    let first = ip.segments()[0];
++    ip.is_loopback() || first & 0xffc0 == 0xfe80 || first & 0xfe00 == 0xfc00
++}
++
++#[derive(Debug, Default)]
++pub struct Behaviour {
++    mode: Mode,
++    peers: HashSet<PeerId>,
++    /// Peer and remote address of every open connection, to find the ones a
++    /// new setting refuses.
++    connections: HashMap<ConnectionId, (PeerId, Multiaddr)>,
++}
++
++impl Behaviour {
++    /// Replaces the setting. Returns the open connections it refuses, which
++    /// the caller closes.
++    pub fn set(&mut self, settings: Settings) -> Vec<(PeerId, ConnectionId)> {
++        self.mode = settings.mode;
++        self.peers = settings.peers.into_iter().collect();
++        self.connections
++            .iter()
++            .filter(|(_, (peer, addr))| !self.is_allowed(peer, addr))
++            .map(|(id, (peer, _))| (*peer, *id))
++            .collect()
++    }
++
++    #[must_use]
++    pub fn settings(&self) -> Settings {
++        Settings {
++            mode: self.mode,
++            peers: self.peers.iter().copied().collect(),
++        }
++    }
++
++    /// Whether a connection to `peer` over the remote address `addr` is
++    /// accepted.
++    #[must_use]
++    pub fn is_allowed(&self, peer: &PeerId, addr: &Multiaddr) -> bool {
++        match self.mode {
++            Mode::Off => true,
++            Mode::All => self.peers.contains(peer),
++            Mode::Local => self.peers.contains(peer) || !is_local(addr),
++        }
++    }
++
++    fn denied(&self, peer: PeerId) -> ConnectionDenied {
++        ConnectionDenied::new(PeerNotAllowed {
++            peer,
++            mode: self.mode,
++        })
++    }
++
++    fn enforce(&self, peer: PeerId, addr: &Multiaddr) -> Result<(), ConnectionDenied> {
++        if self.is_allowed(&peer, addr) {
++            Ok(())
++        } else {
++            Err(self.denied(peer))
++        }
++    }
++}
++
++impl NetworkBehaviour for Behaviour {
++    type ConnectionHandler = dummy::ConnectionHandler;
++    type ToSwarm = Infallible;
++
++    fn handle_established_inbound_connection(
++        &mut self,
++        _: ConnectionId,
++        peer: PeerId,
++        _: &Multiaddr,
++        remote_addr: &Multiaddr,
++    ) -> Result<THandler<Self>, ConnectionDenied> {
++        self.enforce(peer, remote_addr)?;
++        Ok(dummy::ConnectionHandler)
++    }
++
++    fn handle_pending_outbound_connection(
++        &mut self,
++        _: ConnectionId,
++        peer: Option<PeerId>,
++        addresses: &[Multiaddr],
++        _: Endpoint,
++    ) -> Result<Vec<Multiaddr>, ConnectionDenied> {
++        // A dial that names its peer is refused before any packet is sent when
++        // every address it was given is refused. Otherwise the established
++        // connection is checked, on the address actually used.
++        if let Some(peer) = peer
++            && !addresses.is_empty()
++            && addresses.iter().all(|addr| !self.is_allowed(&peer, addr))
++        {
++            return Err(self.denied(peer));
++        }
++        Ok(vec![])
++    }
++
++    fn handle_established_outbound_connection(
++        &mut self,
++        _: ConnectionId,
++        peer: PeerId,
++        addr: &Multiaddr,
++        _: Endpoint,
++        _: PortUse,
++    ) -> Result<THandler<Self>, ConnectionDenied> {
++        self.enforce(peer, addr)?;
++        Ok(dummy::ConnectionHandler)
++    }
++
++    fn on_swarm_event(&mut self, event: FromSwarm) {
++        match event {
++            FromSwarm::ConnectionEstablished(established) => {
++                self.connections.insert(
++                    established.connection_id,
++                    (
++                        established.peer_id,
++                        established.endpoint.get_remote_address().clone(),
++                    ),
++                );
++            }
++            FromSwarm::ConnectionClosed(closed) => {
++                self.connections.remove(&closed.connection_id);
++            }
++            FromSwarm::AddressChange(change) => {
++                if let Some((_, addr)) = self.connections.get_mut(&change.connection_id) {
++                    *addr = change.new.get_remote_address().clone();
++                }
++            }
++            _ => {}
++        }
++    }
++
++    fn on_connection_handler_event(
++        &mut self,
++        _: PeerId,
++        _: ConnectionId,
++        event: THandlerOutEvent<Self>,
++    ) {
++        match event {}
++    }
++
++    fn poll(&mut self, _: &mut Context<'_>) -> Poll<ToSwarm<Self::ToSwarm, THandlerInEvent<Self>>> {
++        Poll::Pending
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use libp2p::{
++        Swarm,
++        swarm::{DialError, ListenError, SwarmEvent, dial_opts::DialOpts},
++    };
++    use libp2p_swarm_test::SwarmExt as _;
++
++    use super::*;
++
++    fn addr(s: &str) -> Multiaddr {
++        s.parse().unwrap()
++    }
++
++    #[test]
++    fn classifies_local_addresses() {
++        for local in [
++            "/ip4/10.1.2.3/udp/3000/quic-v1",
++            "/ip4/172.16.0.1/udp/3000/quic-v1",
++            "/ip4/172.31.255.254/udp/3000/quic-v1",
++            "/ip4/192.168.0.10/udp/3000/quic-v1",
++            "/ip4/169.254.10.1/udp/3000/quic-v1",
++            "/ip4/127.0.0.1/udp/3000/quic-v1",
++            "/ip6/::1/udp/3000/quic-v1",
++            "/ip6/fe80::1/udp/3000/quic-v1",
++            "/ip6/febf::1/udp/3000/quic-v1",
++            "/ip6/fc00::1/udp/3000/quic-v1",
++            "/ip6/fd12:3456::1/udp/3000/quic-v1",
++            "/ip6/::ffff:192.168.0.1/udp/3000/quic-v1",
++        ] {
++            assert!(is_local(&addr(local)), "{local} should be local");
++        }
++        for public in [
++            "/ip4/100.64.0.1/udp/3000/quic-v1",
++            "/ip4/100.100.1.1/udp/3000/quic-v1",
++            "/ip4/172.32.0.1/udp/3000/quic-v1",
++            "/ip4/172.15.255.255/udp/3000/quic-v1",
++            "/ip4/8.8.8.8/udp/3000/quic-v1",
++            "/ip4/0.0.0.0/udp/3000/quic-v1",
++            "/ip6/2600::1/udp/3000/quic-v1",
++            "/ip6/fec0::1/udp/3000/quic-v1",
++            "/ip6/::ffff:8.8.8.8/udp/3000/quic-v1",
++            "/dns4/localhost/udp/3000/quic-v1",
++            "/memory/1",
++        ] {
++            assert!(!is_local(&addr(public)), "{public} should not be local");
++        }
++    }
++
++    #[test]
++    fn each_mode_decides_by_peer_and_address() {
++        let listed = PeerId::random();
++        let other = PeerId::random();
++        let local = addr("/ip4/192.168.1.5/udp/3000/quic-v1");
++        let public = addr("/ip4/8.8.8.8/udp/3000/quic-v1");
++        let mut gate = Behaviour::default();
++        let decide = |gate: &Behaviour| {
++            [
++                gate.is_allowed(&listed, &local),
++                gate.is_allowed(&listed, &public),
++                gate.is_allowed(&other, &local),
++                gate.is_allowed(&other, &public),
++            ]
++        };
++
++        assert_eq!(decide(&gate), [true; 4], "default is off");
++        for (mode, expected) in [
++            (Mode::Off, [true, true, true, true]),
++            (Mode::All, [true, true, false, false]),
++            (Mode::Local, [true, true, false, true]),
++        ] {
++            gate.set(Settings {
++                mode,
++                peers: vec![listed],
++            });
++            assert_eq!(decide(&gate), expected, "{mode:?}");
++        }
++
++        // An empty list refuses everyone the mode covers.
++        gate.set(Settings {
++            mode: Mode::All,
++            peers: vec![],
++        });
++        assert!(!gate.is_allowed(&listed, &public));
++        gate.set(Settings {
++            mode: Mode::Local,
++            peers: vec![],
++        });
++        assert!(!gate.is_allowed(&listed, &local));
++        assert!(gate.is_allowed(&listed, &public));
++    }
++
++    #[test]
++    fn settings_serde() {
++        let settings: Settings = serde_json::from_str(r#"{"mode":"local"}"#).unwrap();
++        assert_eq!(settings.mode, Mode::Local);
++        assert!(settings.peers.is_empty());
++        assert!(serde_json::from_str::<Settings>(r#"{"mode":"on"}"#).is_err());
++        assert!(serde_json::from_str::<Settings>(r#"{"peers":[]}"#).is_err());
++    }
++
++    fn gated_swarm(settings: Settings) -> Swarm<Behaviour> {
++        Swarm::new_ephemeral_tokio(move |_| {
++            let mut gate = Behaviour::default();
++            gate.set(settings);
++            gate
++        })
++    }
++
++    fn all(peers: Vec<PeerId>) -> Settings {
++        Settings {
++            mode: Mode::All,
++            peers,
++        }
++    }
++
++    #[tokio::test]
++    async fn listed_peers_connect_both_ways() {
++        let mut a = gated_swarm(Settings::default());
++        let mut b = gated_swarm(Settings::default());
++        a.behaviour_mut().set(all(vec![*b.local_peer_id()]));
++        b.behaviour_mut().set(all(vec![*a.local_peer_id()]));
++        a.listen().with_memory_addr_external().await;
++        b.connect(&mut a).await;
++        assert!(a.is_connected(b.local_peer_id()));
++    }
++
++    #[tokio::test]
++    async fn local_mode_accepts_unlisted_peers_over_other_addresses() {
++        // The in-memory transport's addresses are not local.
++        let mut a = gated_swarm(Settings {
++            mode: Mode::Local,
++            peers: vec![],
++        });
++        let mut b = gated_swarm(Settings::default());
++        a.listen().with_memory_addr_external().await;
++        b.connect(&mut a).await;
++        assert!(a.is_connected(b.local_peer_id()));
++    }
++
++    #[tokio::test]
++    async fn outbound_dial_to_an_unlisted_peer_is_refused() {
++        let mut a = gated_swarm(all(vec![PeerId::random()]));
++        let mut b = gated_swarm(Settings::default());
++        b.listen().with_memory_addr_external().await;
++
++        let error = a
++            .dial(
++                DialOpts::peer_id(*b.local_peer_id())
++                    .addresses(b.external_addresses().cloned().collect())
++                    .build(),
++            )
++            .unwrap_err();
++        let DialError::Denied { cause } = error else {
++            panic!("expected a denied dial, got {error:?}");
++        };
++        assert!(cause.downcast_ref::<PeerNotAllowed>().is_some());
++    }
++
++    #[tokio::test]
++    async fn inbound_connection_from_an_unlisted_peer_is_refused() {
++        let mut a = gated_swarm(all(vec![]));
++        let mut b = gated_swarm(Settings::default());
++        let (addr, _) = a.listen().with_memory_addr_external().await;
++
++        // `b` dials without naming the peer, so both sides only learn who the
++        // other is after the handshake; `a` then refuses `b`.
++        b.dial(addr).unwrap();
++        tokio::spawn(b.loop_on_next());
++        loop {
++            match a.next_swarm_event().await {
++                SwarmEvent::IncomingConnectionError { error, .. } => {
++                    let ListenError::Denied { cause } = error else {
++                        panic!("expected a denied connection, got {error:?}");
++                    };
++                    assert!(cause.downcast_ref::<PeerNotAllowed>().is_some());
++                    break;
++                }
++                SwarmEvent::ConnectionEstablished { .. } => {
++                    panic!("an unlisted peer connected")
++                }
++                _ => {}
++            }
++        }
++    }
++
++    #[tokio::test]
++    async fn a_new_setting_returns_the_connections_it_refuses() {
++        let mut a = gated_swarm(Settings::default());
++        let mut b = gated_swarm(Settings::default());
++        a.listen().with_memory_addr_external().await;
++        b.connect(&mut a).await;
++        let b_id = *b.local_peer_id();
++
++        assert!(a.behaviour_mut().set(all(vec![b_id])).is_empty());
++        let refused = a.behaviour_mut().set(all(vec![]));
++        assert_eq!(refused.len(), 1);
++        assert_eq!(refused[0].0, b_id);
++        // In-memory addresses are not local, so mode local keeps them.
++        assert!(
++            a.behaviour_mut()
++                .set(Settings {
++                    mode: Mode::Local,
++                    peers: vec![],
++                })
++                .is_empty()
++        );
++    }
++}
+diff --git a/libp2p/src/lib.rs b/libp2p/src/lib.rs
+--- a/libp2p/src/lib.rs
++++ b/libp2p/src/lib.rs
+@@ -9,6 +9,9 @@ pub use config::{
+     IdentifySettings, KademliaSettings, NatMappingSettings, NatSettings, SwarmConfig,
+     TraversalSettings, secret_key_serde,
+ };
++pub use behaviour::peer_gate::{
++    Mode as PeerGateMode, PeerNotAllowed, Settings as PeerGateSettings,
++};
+ pub use dial_error_ext::DialErrorExt;
+ pub use lb_cryptarchia_sync::{self as cryptarchia_sync, Event};
+ pub use libp2p::{
+diff --git a/libp2p/src/swarm.rs b/libp2p/src/swarm.rs
+--- a/libp2p/src/swarm.rs
++++ b/libp2p/src/swarm.rs
+@@ -32,7 +32,10 @@ pub use crate::{
+     SwarmConfig,
+     behaviour::{Behaviour, BehaviourEvent},
+ };
+-use crate::{behaviour::BehaviourConfig, protocol_name::StreamProtocol};
++use crate::{
++    behaviour::{BehaviourConfig, peer_gate::Settings as PeerGateSettings},
++    protocol_name::StreamProtocol,
++};
+ 
+ /// How long to keep a connection alive once it is idling.
+ const IDLE_CONN_TIMEOUT: Duration = Duration::from_mins(5);
+@@ -129,6 +132,27 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> Swarm<Rng> {
+         Ok(connection_id)
+     }
+ 
++    /// Replaces the peer gate setting (logos-node-android patch
++    /// `0004-peer-gate`) and closes the open connections it refuses. Returns
++    /// the peers of those connections.
++    pub fn set_peer_gate(&mut self, settings: PeerGateSettings) -> Vec<PeerId> {
++        let refused = self.swarm.behaviour_mut().peer_gate.set(settings);
++        let mut peers = Vec::new();
++        for (peer, connection) in refused {
++            self.swarm.close_connection(connection);
++            if !peers.contains(&peer) {
++                peers.push(peer);
++            }
++        }
++        peers
++    }
++
++    /// The peer gate setting in force.
++    #[must_use]
++    pub fn peer_gate(&self) -> PeerGateSettings {
++        self.swarm.behaviour().peer_gate.settings()
++    }
++
+     pub fn start_listening_on(&mut self, addr: Multiaddr) -> Result<(), TransportError<io::Error>> {
+         self.swarm.listen_on(addr)?;
+         Ok(())
+diff --git a/nodes/api-common/src/paths.rs b/nodes/api-common/src/paths.rs
+--- a/nodes/api-common/src/paths.rs
++++ b/nodes/api-common/src/paths.rs
+@@ -63,4 +63,6 @@ pub mod admin {
+ }
+ 
+ pub const DIAL_PEER: &str = "/network/dial_peer";
++/// Added by the logos-node-android patch `0004-peer-gate`.
++pub const ALLOWED_PEERS: &str = "/network/allowed_peers";
+ pub const MEMPOOL_VIEW: &str = "/mempool/view";
+diff --git a/nodes/node/binary/src/api/backend.rs b/nodes/node/binary/src/api/backend.rs
+--- a/nodes/node/binary/src/api/backend.rs
++++ b/nodes/node/binary/src/api/backend.rs
+@@ -39,7 +39,7 @@ use super::handlers::{
+     cryptarchia_info, cryptarchia_lib_stream, dial_peer, get_finalized_sdp_declaration,
+     get_finalized_sdp_declarations, get_gas_prices, get_limits, get_sdp_declarations,
+     get_sdp_snapshot, immutable_blocks, libp2p_info, mantle_metrics, mantle_status, mempool_view,
+-    time_info, transaction, version, wallet,
++    set_peer_gate, time_info, transaction, version, wallet,
+ };
+ use crate::{
+     BlendService, PoWService, TracingService, ValidatedTx, WalletService,
+diff --git a/nodes/node/binary/src/api/handlers.rs b/nodes/node/binary/src/api/handlers.rs
+--- a/nodes/node/binary/src/api/handlers.rs
++++ b/nodes/node/binary/src/api/handlers.rs
+@@ -114,6 +114,21 @@ pub struct DialPeerRequestBody {
+     pub addr: Multiaddr,
+ }
+ 
++/// Added by the logos-node-android patch `0004-peer-gate`.
++#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
++pub struct PeerGateRequestBody {
++    /// `off` (every peer accepted), `all` (only the listed peers) or `local`
++    /// (only the listed peers over private, link-local or loopback
++    /// addresses; any peer over other addresses).
++    #[schema(value_type = String)]
++    pub mode: lb_libp2p::PeerGateMode,
++    /// Allowed peer ids. With mode `all` or `local`, an empty list refuses
++    /// every peer the mode covers.
++    #[serde(default)]
++    #[schema(value_type = Vec<String>)]
++    pub peers: Vec<PeerId>,
++}
++
+ #[derive(Debug)]
+ struct ResolvedBlocksStreamWindow {
+     slot_from: Slot,
+@@ -699,6 +714,36 @@ where
+     })
+ }
+ 
++#[utoipa::path(
++    post,
++    path = paths::ALLOWED_PEERS,
++    request_body = PeerGateRequestBody,
++    responses(
++        (status = 200, description = "Replace the peer gate setting until the next start, and close the connections it refuses", body = lb_network_service::backends::libp2p::PeerGateUpdate),
++        (status = 500, description = "Internal server error", body = ErrorBody),
++    )
++)]
++pub async fn set_peer_gate<RuntimeServiceId>(
++    State(handle): State<OverwatchHandle<RuntimeServiceId>>,
++    Json(req): Json<PeerGateRequestBody>,
++) -> Response
++where
++    RuntimeServiceId: Debug
++        + Send
++        + Sync
++        + Display
++        + 'static
++        + AsServiceId<NetworkService<Libp2pNetworkBackend, NtpTimeBackend, RuntimeServiceId>>,
++{
++    make_request_and_return_response!(libp2p::set_peer_gate::<NtpTimeBackend, RuntimeServiceId>(
++        &handle,
++        lb_libp2p::PeerGateSettings {
++            mode: req.mode,
++            peers: req.peers,
++        }
++    ))
++}
++
+ #[utoipa::path(
+     get,
+     path = paths::BLEND_NETWORK_INFO,
+diff --git a/nodes/node/binary/src/api/openapi.rs b/nodes/node/binary/src/api/openapi.rs
+--- a/nodes/node/binary/src/api/openapi.rs
++++ b/nodes/node/binary/src/api/openapi.rs
+@@ -286,4 +286,25 @@ mod schema_conformance_tests {
+             serde_json::json!({ "addr": "/ip4/127.0.0.1/tcp/3000" }),
+         );
+     }
++
++    /// Covers `PeerGateMode` and `PeerId` in the peer gate request and
++    /// response bodies.
++    #[test]
++    fn peer_gate_bodies_match_their_schemas() {
++        assert_round_trip_matches_component::<crate::api::handlers::PeerGateRequestBody>(
++            "PeerGateRequestBody",
++            serde_json::json!({
++                "mode": "local",
++                "peers": ["12D3KooWH3uVF6wv47WnArKHk5p6cvgCJEb74UTmxztmQDc298L3"],
++            }),
++        );
++        assert_round_trip_matches_component::<lb_network_service::backends::libp2p::PeerGateUpdate>(
++            "PeerGateUpdate",
++            serde_json::json!({
++                "mode": "all",
++                "peers": ["12D3KooWH3uVF6wv47WnArKHk5p6cvgCJEb74UTmxztmQDc298L3"],
++                "disconnected": [],
++            }),
++        );
++    }
+ }
+diff --git a/nodes/node/binary/src/api/routes.rs b/nodes/node/binary/src/api/routes.rs
+--- a/nodes/node/binary/src/api/routes.rs
++++ b/nodes/node/binary/src/api/routes.rs
+@@ -36,6 +36,7 @@ macro_rules! api_routes {
+             get lb_http_api_common::paths::CRYPTARCHIA_LIB_STREAM => crate::api::handlers::cryptarchia_lib_stream, cryptarchia_lib_stream::<RuntimeServiceId>;
+             get lb_http_api_common::paths::NETWORK_INFO => crate::api::handlers::libp2p_info, libp2p_info::<RuntimeServiceId>;
+             post lb_http_api_common::paths::DIAL_PEER => crate::api::handlers::dial_peer, dial_peer::<RuntimeServiceId>;
++            post lb_http_api_common::paths::ALLOWED_PEERS => crate::api::handlers::set_peer_gate, set_peer_gate::<RuntimeServiceId>;
+             get lb_http_api_common::paths::BLEND_NETWORK_INFO => crate::api::handlers::blend_info, blend_info::<BlendService, RuntimeServiceId>;
+             post lb_http_api_common::paths::BLEND_JOIN_NETWORK => crate::api::handlers::blend_join_network, blend_join_network::<BlendService, WalletService, RuntimeServiceId>;
+             get lb_http_api_common::paths::BLEND_PENDING_TRANSACTIONS => crate::api::handlers::blend_pending_transactions, blend_pending_transactions::<BlendService, RuntimeServiceId>;
+diff --git a/nodes/node/binary/src/config/network/mod.rs b/nodes/node/binary/src/config/network/mod.rs
+--- a/nodes/node/binary/src/config/network/mod.rs
++++ b/nodes/node/binary/src/config/network/mod.rs
+@@ -39,6 +39,7 @@ impl ServiceConfig {
+         NetworkConfig {
+             backend: Libp2pConfig {
+                 initial_peers: user.backend.initial_peers,
++                peer_gate: user.backend.peer_gate,
+                 inner: SwarmConfig {
+                     host: user.backend.swarm.host,
+                     port: user.backend.swarm.port,
+diff --git a/nodes/node/binary/src/config/network/serde/mod.rs b/nodes/node/binary/src/config/network/serde/mod.rs
+--- a/nodes/node/binary/src/config/network/serde/mod.rs
++++ b/nodes/node/binary/src/config/network/serde/mod.rs
+@@ -1,6 +1,6 @@
+ use core::net::Ipv4Addr;
+ 
+-use lb_libp2p::{Multiaddr, ed25519::SecretKey};
++use lb_libp2p::{Multiaddr, PeerGateSettings, ed25519::SecretKey};
+ use serde::{Deserialize, Serialize};
+ 
+ pub mod chainsync;
+@@ -24,6 +24,13 @@ pub struct BackendSettings {
+     // Initial peers to connect to
+     #[serde(default)]
+     pub initial_peers: Vec<Multiaddr>,
++    /// Peer gate (logos-node-android patch `0004-peer-gate`):
++    /// `{mode: off|all|local, peers: [peer ids]}`. Mode `all` refuses every
++    /// peer not listed; mode `local` refuses unlisted peers on local
++    /// (private, link-local, loopback) addresses only. Absent: off, as
++    /// upstream.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub peer_gate: Option<PeerGateSettings>,
+ }
+ 
+ /// Every value but the node key has a default, so a config file only has to
+diff --git a/nodes/node/binary/src/config/tests.rs b/nodes/node/binary/src/config/tests.rs
+--- a/nodes/node/binary/src/config/tests.rs
++++ b/nodes/node/binary/src/config/tests.rs
+@@ -484,6 +484,55 @@ fn nat_config_defaults_its_type_and_rejects_unknown_keys() {
+     assert!(nat("{type: static, autonat: {}}").is_err());
+ }
+ 
++/// logos-node-android patch `0004-peer-gate`.
++#[test]
++fn network_peer_gate_is_optional_and_omitted_when_absent() {
++    use lb_libp2p::PeerGateMode;
++
++    use crate::config::network::serde::Config as NetworkConfig;
++
++    const PEER: &str = "12D3KooWH3uVF6wv47WnArKHk5p6cvgCJEb74UTmxztmQDc298L3";
++    let node_key = hex::encode(lb_libp2p::ed25519::SecretKey::generate().as_ref());
++    let network = |extra: &str| {
++        deserialize_from_value::<NetworkConfig>(
++            serde_yaml::from_str(&format!(
++                "{{backend: {{swarm: {{node_key: '{node_key}'}}{extra}}}}}"
++            ))
++            .unwrap(),
++            OnUnknownKeys::Fail,
++        )
++        .map_err(|error| error.to_string())
++    };
++
++    // Absent: off, and nothing is written back.
++    let config = network("").unwrap();
++    assert!(config.backend.peer_gate.is_none());
++    assert!(!serde_yaml::to_string(&config).unwrap().contains("peer_gate"));
++
++    for (yaml, mode, peers) in [
++        ("{mode: off}", PeerGateMode::Off, 0),
++        ("{mode: all}", PeerGateMode::All, 0),
++        ("{mode: all, peers: []}", PeerGateMode::All, 0),
++        (&*format!("{{mode: local, peers: [{PEER}]}}"), PeerGateMode::Local, 1),
++    ] {
++        let config = network(&format!(", peer_gate: {yaml}")).unwrap();
++        let gate = config.backend.peer_gate.clone().unwrap();
++        assert_eq!((gate.mode, gate.peers.len()), (mode, peers), "{yaml}");
++        let read_back: NetworkConfig =
++            serde_yaml::from_str(&serde_yaml::to_string(&config).unwrap()).unwrap();
++        assert_eq!(read_back.backend.peer_gate, Some(gate));
++    }
++
++    assert!(network(", peer_gate: {peers: []}").is_err(), "mode is required");
++    assert!(network(", peer_gate: {mode: on}").is_err());
++    assert!(network(", peer_gate: {mode: all, peers: [not-a-peer-id]}").is_err());
++    let unknown_key = network(", peer_gate: {mode: all, peer: []}").unwrap_err();
++    assert!(
++        unknown_key.contains("peer_gate") && unknown_key.contains("peer\""),
++        "{unknown_key}"
++    );
++}
++
+ fn repo_file(path_from_crate_root: &str) -> std::path::PathBuf {
+     Path::new(env!("CARGO_MANIFEST_DIR")).join(path_from_crate_root)
+ }
+diff --git a/services/api/src/http/libp2p.rs b/services/api/src/http/libp2p.rs
+--- a/services/api/src/http/libp2p.rs
++++ b/services/api/src/http/libp2p.rs
+@@ -1,11 +1,12 @@
+ use std::fmt::{Debug, Display};
+ 
+-use lb_libp2p::{Multiaddr, PeerId};
++use lb_libp2p::{Multiaddr, PeerGateSettings, PeerId};
+ use lb_network_service::{
+     NetworkService,
+     backends::libp2p::{
+         Command, Dial, Libp2p, Libp2pInfo,
+-        NetworkCommand::{Connect, Info},
++        NetworkCommand::{Connect, Info, SetPeerGate},
++        PeerGateUpdate,
+     },
+     message::NetworkMsg,
+ };
+@@ -64,3 +65,31 @@ where
+ 
+     dial_result.map_err(|e| Box::new(e) as overwatch::DynError)
+ }
++
++/// Replaces the peer gate setting (logos-node-android patch `0004-peer-gate`)
++/// until the next start.
++pub async fn set_peer_gate<TimeBackend, RuntimeServiceId>(
++    handle: &overwatch::overwatch::handle::OverwatchHandle<RuntimeServiceId>,
++    settings: PeerGateSettings,
++) -> Result<PeerGateUpdate, overwatch::DynError>
++where
++    RuntimeServiceId: AsServiceId<NetworkService<Libp2p, TimeBackend, RuntimeServiceId>>
++        + Debug
++        + Sync
++        + Display
++        + 'static,
++{
++    let relay = handle.relay().await?;
++    let (sender, receiver) = oneshot::channel();
++
++    relay
++        .send(NetworkMsg::Process(Command::Network(SetPeerGate {
++            settings,
++            reply: sender,
++        })))
++        .await?;
++
++    receiver
++        .await
++        .map_err(|e| Box::new(e) as overwatch::DynError)
++}
+diff --git a/services/network/src/backends/libp2p/command.rs b/services/network/src/backends/libp2p/command.rs
+--- a/services/network/src/backends/libp2p/command.rs
++++ b/services/network/src/backends/libp2p/command.rs
+@@ -1,6 +1,6 @@
+ use std::collections::HashSet;
+ 
+-use lb_libp2p::{Multiaddr, PeerId};
++use lb_libp2p::{Multiaddr, PeerGateMode, PeerGateSettings, PeerId};
+ use lb_time::Era;
+ use serde::{Deserialize, Serialize};
+ use tokio::sync::oneshot;
+@@ -17,6 +17,11 @@ pub enum NetworkCommand {
+     ConnectedPeers {
+         reply: oneshot::Sender<HashSet<PeerId>>,
+     },
++    /// Replaces the peer gate setting and closes the connections it refuses.
++    SetPeerGate {
++        settings: PeerGateSettings,
++        reply: oneshot::Sender<PeerGateUpdate>,
++    },
+ }
+ 
+ #[derive(Debug)]
+@@ -41,6 +46,21 @@ pub struct Dial {
+     pub result_sender: oneshot::Sender<Result<PeerId, lb_libp2p::DialError>>,
+ }
+ 
++/// The peer gate after an update.
++#[derive(Debug, Clone, Serialize, Deserialize)]
++#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
++pub struct PeerGateUpdate {
++    /// The mode now in force: `off`, `all` or `local`.
++    #[cfg_attr(feature = "openapi", schema(value_type = String))]
++    pub mode: PeerGateMode,
++    /// The allowed peers now in force.
++    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
++    pub peers: Vec<PeerId>,
++    /// Peers whose connections the new setting refuses and that were closed.
++    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>))]
++    pub disconnected: Vec<PeerId>,
++}
++
+ #[derive(Debug, Clone, Serialize, Deserialize)]
+ #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+ pub struct Libp2pInfo {
+diff --git a/services/network/src/backends/libp2p/config.rs b/services/network/src/backends/libp2p/config.rs
+--- a/services/network/src/backends/libp2p/config.rs
++++ b/services/network/src/backends/libp2p/config.rs
+@@ -1,7 +1,9 @@
+ use std::collections::HashMap;
+ 
+ use lb_core::era::ForkDigest;
+-use lb_libp2p::{Multiaddr, SwarmConfig, gossipsub::TopicHash, protocol_name::StreamProtocol};
++use lb_libp2p::{
++    Multiaddr, PeerGateSettings, SwarmConfig, gossipsub::TopicHash, protocol_name::StreamProtocol,
++};
+ use lb_time::era::EraSchedule;
+ 
+ pub type Libp2pEraSchedule = EraSchedule<Libp2pEraConfig>;
+@@ -13,6 +15,8 @@ pub struct Libp2pConfig {
+     pub inner: SwarmConfig,
+     /// Initial peers to connect to.
+     pub initial_peers: Vec<Multiaddr>,
++    /// Peer gate (logos-node-android patch `0004-peer-gate`). `None`: off.
++    pub peer_gate: Option<PeerGateSettings>,
+     pub era_schedule: Libp2pEraSchedule,
+ }
+ 
+diff --git a/services/network/src/backends/libp2p/mod.rs b/services/network/src/backends/libp2p/mod.rs
+--- a/services/network/src/backends/libp2p/mod.rs
++++ b/services/network/src/backends/libp2p/mod.rs
+@@ -18,7 +18,7 @@ use self::swarm::SwarmHandler;
+ pub use self::{
+     command::{
+         ChainSyncCommand, Command, Dial, DiscoveryCommand, Libp2pInfo, NetworkCommand,
+-        PubSubCommand,
++        PeerGateUpdate, PubSubCommand,
+     },
+     config::{Libp2pConfig, Libp2pEraConfig},
+ };
+diff --git a/services/network/src/backends/libp2p/swarm/mod.rs b/services/network/src/backends/libp2p/swarm/mod.rs
+--- a/services/network/src/backends/libp2p/swarm/mod.rs
++++ b/services/network/src/backends/libp2p/swarm/mod.rs
+@@ -42,7 +42,7 @@ use tokio_stream::StreamExt as _;
+ 
+ use super::{
+     Libp2pConfig, Message, TopicHash,
+-    command::{Command, Dial, NetworkCommand},
++    command::{Command, Dial, NetworkCommand, PeerGateUpdate},
+ };
+ use crate::backends::libp2p::{
+     Libp2pInfo, config::Libp2pEraSchedule, swarm::kademlia::PendingQueryData,
+@@ -103,6 +103,7 @@ pub struct SwarmHandler<Rng: rand_010::Rng + SeedableRng + Send + 'static> {
+     current_era: Era,
+     protocol_contract: ProtocolContract,
+     peer_advertised_protocols: HashMap<PeerId, AdvertisedProtocols>,
++    peer_gate_logged: bool,
+ }
+ 
+ /// The data limit of every era's topics: the largest any era sets, for a topic
+@@ -138,6 +139,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+         let Libp2pConfig {
+             inner,
+             era_schedule,
++            peer_gate,
+             ..
+         } = config;
+         // The swarm knows the data limits of every era's topics, which
+@@ -158,7 +160,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+         let max_data_size_by_topic = max_data_size_by_topic_of_eras(&era_schedule);
+         let protocol_contract =
+             ProtocolContract::from_config(&inner, &current_era_chain_sync_protocol_name);
+-        let swarm = Swarm::build(
++        let mut swarm = Swarm::build(
+             inner,
+             current_era_chain_sync_protocol_name,
+             chain_sync_max_block_size,
+@@ -166,6 +168,9 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+             rng,
+         )
+         .unwrap();
++        // Set before the swarm is first polled, so no connection is made
++        // without it.
++        swarm.set_peer_gate(peer_gate.unwrap_or_default());
+ 
+         // Keep the dialing history since swarm.connect doesn't return the
+         // result synchronously
+@@ -184,6 +189,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+             current_era,
+             protocol_contract,
+             peer_advertised_protocols: HashMap::new(),
++            peer_gate_logged: false,
+         }
+     }
+ 
+@@ -237,6 +243,7 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+                 self.handle_chainsync_event(event);
+             }
+             BehaviourEvent::AutonatServer(_) | BehaviourEvent::Nat(_) => {}
++            BehaviourEvent::PeerGate(never) => match never {},
+         }
+     }
+ 
+@@ -305,6 +312,16 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+                         // retried.
+                         self.pending_dials.remove(&connection_id);
+                     }
++                    // Refused by the peer gate: retrying cannot help until
++                    // the setting changes, so fail the dial at once.
++                    DialError::Denied { cause }
++                        if cause.downcast_ref::<lb_libp2p::PeerNotAllowed>().is_some() =>
++                    {
++                        tracing::debug!(target: LOG_TARGET, "Not dialing {peer_id:?}: {cause}");
++                        if let Some(dial) = self.pending_dials.remove(&connection_id) {
++                            log_error!(dial.result_sender.send(Err(DialError::Denied { cause })));
++                        }
++                    }
+                     error => {
+                         tracing::debug!(
+                             target: LOG_TARGET,
+@@ -317,6 +334,12 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+             SwarmEvent::ExternalAddrConfirmed { address } => {
+                 self.handle_external_addr_confirmed(&address);
+             }
++            // Logged here rather than when the swarm is built, which can be
++            // before the node's logger is ready.
++            SwarmEvent::NewListenAddr { .. } if !self.peer_gate_logged => {
++                self.peer_gate_logged = true;
++                log_peer_gate(&self.swarm.peer_gate());
++            }
+             _ => {}
+         }
+     }
+@@ -447,6 +470,22 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+                 let connected_peers = self.swarm.swarm().connected_peers().copied().collect();
+                 log_error!(reply.send(connected_peers));
+             }
++            NetworkCommand::SetPeerGate { settings, reply } => {
++                let disconnected = self.swarm.set_peer_gate(settings);
++                let settings = self.swarm.peer_gate();
++                log_peer_gate(&settings);
++                if !disconnected.is_empty() {
++                    tracing::info!(
++                        target: LOG_TARGET,
++                        "peer gate: disconnected {disconnected:?}"
++                    );
++                }
++                log_error!(reply.send(PeerGateUpdate {
++                    mode: settings.mode,
++                    peers: settings.peers,
++                    disconnected,
++                }));
++            }
+         }
+     }
+ 
+@@ -597,6 +636,16 @@ impl<Rng: rand_010::Rng + SeedableRng + Send + 'static> SwarmHandler<Rng> {
+     }
+ }
+ 
++fn log_peer_gate(settings: &lb_libp2p::PeerGateSettings) {
++    tracing::info!(
++        target: LOG_TARGET,
++        "logos-node-android patch 0004-peer-gate: mode {:?}, {} allowed peers: {:?}",
++        settings.mode,
++        settings.peers.len(),
++        settings.peers
++    );
++}
++
+ const fn exp_backoff(retry: usize) -> Duration {
+     Duration::from_secs(BACKOFF.pow(retry as u32))
+ }
+@@ -697,6 +746,7 @@ mod tests {
+         Libp2pConfig {
+             inner: create_swarm_config(port, !initial_peers.is_empty()),
+             initial_peers,
++            peer_gate: None,
+             era_schedule: one_era(max_data_size_by_topic),
+         }
+     }
+@@ -742,6 +792,7 @@ mod tests {
+         let config = Libp2pConfig {
+             inner: create_swarm_config(get_available_udp_port().unwrap(), false),
+             initial_peers: vec![],
++            peer_gate: None,
+             era_schedule,
+         };
+ 
+@@ -1697,4 +1748,138 @@ mod tests {
+         assert_eq!(info.discovered_peers, []);
+         assert_eq!(info.n_discovered_peers, 0);
+     }
++
++    // logos-node-android patch `0004-peer-gate`.
++
++    struct RunningNode {
++        commands_tx: mpsc::Sender<Command>,
++        peer_id: PeerId,
++        /// Listening address (127.0.0.1, a local address), without the peer id.
++        address: Multiaddr,
++        task: tokio::task::JoinHandle<()>,
++    }
++
++    fn gate(mode: lb_libp2p::PeerGateMode, peers: Vec<PeerId>) -> lb_libp2p::PeerGateSettings {
++        lb_libp2p::PeerGateSettings { mode, peers }
++    }
++
++    async fn start_node(peer_gate: Option<lb_libp2p::PeerGateSettings>) -> RunningNode {
++        let (commands_tx, commands_rx) = mpsc::channel(10);
++        let (pubsub_events_tx, _) = broadcast::channel(10);
++        let (chainsync_events_tx, _) = broadcast::channel(10);
++        let mut config =
++            create_libp2p_config(vec![], get_available_udp_port().unwrap(), HashMap::new());
++        config.peer_gate = peer_gate;
++        let mut handler = SwarmHandler::new(
++            config,
++            Era::genesis(),
++            commands_tx.clone(),
++            commands_rx,
++            pubsub_events_tx,
++            chainsync_events_tx,
++            StdRng::seed_from_u64(7),
++        );
++        let peer_id = *handler.swarm.swarm().local_peer_id();
++        let task = tokio::spawn(async move { handler.run(vec![]).await });
++        let info = wait_for_network_info(&commands_tx, |info| !info.listen_addresses.is_empty())
++            .await;
++        RunningNode {
++            commands_tx,
++            peer_id,
++            address: info.listen_addresses[0].clone(),
++            task,
++        }
++    }
++
++    async fn dial(from: &RunningNode, addr: Multiaddr) -> Result<PeerId, DialError> {
++        let (result_sender, result) = oneshot::channel();
++        from.commands_tx
++            .send(Command::Network(NetworkCommand::Connect(Dial {
++                addr,
++                retry_count: 0,
++                result_sender,
++            })))
++            .await
++            .unwrap();
++        // Well under the first retry's backoff: a refused dial is not retried.
++        tokio::time::timeout(Duration::from_secs(4), result)
++            .await
++            .expect("the dial should end without retries")
++            .expect("dial result")
++    }
++
++    async fn set_peer_gate(
++        node: &RunningNode,
++        settings: lb_libp2p::PeerGateSettings,
++    ) -> PeerGateUpdate {
++        let (reply, update) = oneshot::channel();
++        node.commands_tx
++            .send(Command::Network(NetworkCommand::SetPeerGate { settings, reply }))
++            .await
++            .unwrap();
++        update.await.unwrap()
++    }
++
++    async fn connected_peers(node: &RunningNode) -> Vec<PeerId> {
++        wait_for_network_info(&node.commands_tx, |_| true)
++            .await
++            .connected_peers
++    }
++
++    fn is_refused(error: &DialError) -> bool {
++        matches!(
++            error,
++            DialError::Denied { cause } if cause.downcast_ref::<lb_libp2p::PeerNotAllowed>().is_some()
++        )
++    }
++
++    /// Mode `local` on 127.0.0.1 behaves as mode `all`.
++    #[tokio::test]
++    async fn peer_gate_refuses_unlisted_peers_and_updates_at_runtime() {
++        use lb_libp2p::PeerGateMode::{All, Local, Off};
++
++        init_tracing();
++        for mode in [All, Local] {
++            let open = start_node(None).await;
++            let gated = start_node(Some(gate(mode, vec![PeerId::random()]))).await;
++
++            // Outbound: refused before dialing when the address names the
++            // peer, and after the handshake when it does not.
++            let named = open.address.clone().with(Protocol::P2p(open.peer_id));
++            assert!(is_refused(&dial(&gated, named.clone()).await.unwrap_err()));
++            assert!(is_refused(&dial(&gated, open.address.clone()).await.unwrap_err()));
++
++            // Inbound: the gated node drops the connection the open node
++            // makes. The dialer may see it open before it is dropped, so its
++            // own dial result says nothing either way.
++            drop(dial(&open, gated.address.clone()).await);
++            tokio::time::sleep(Duration::from_secs(1)).await;
++            assert!(connected_peers(&gated).await.is_empty(), "{mode:?}");
++            assert!(!connected_peers(&open).await.contains(&gated.peer_id));
++
++            // Listing the peer at runtime lets it in.
++            let update = set_peer_gate(&gated, gate(mode, vec![open.peer_id])).await;
++            assert_eq!((update.mode, update.peers), (mode, vec![open.peer_id]));
++            assert_eq!(dial(&open, gated.address.clone()).await.unwrap(), gated.peer_id);
++            wait_for_network_info(&gated.commands_tx, |info| {
++                info.connected_peers.contains(&open.peer_id)
++            })
++            .await;
++
++            // An empty list refuses everyone and disconnects it.
++            let update = set_peer_gate(&gated, gate(mode, vec![])).await;
++            assert_eq!(update.disconnected, vec![open.peer_id]);
++            wait_for_network_info(&gated.commands_tx, |info| info.connected_peers.is_empty())
++                .await;
++            assert!(is_refused(&dial(&gated, named.clone()).await.unwrap_err()));
++
++            // Mode off accepts every peer.
++            let update = set_peer_gate(&gated, gate(Off, vec![])).await;
++            assert_eq!(update.mode, Off);
++            assert_eq!(dial(&gated, named).await.unwrap(), open.peer_id);
++
++            open.task.abort();
++            gated.task.abort();
++        }
++    }
+ }
+diff --git a/tools/config/src/network.rs b/tools/config/src/network.rs
+--- a/tools/config/src/network.rs
++++ b/tools/config/src/network.rs
+@@ -59,6 +59,7 @@ pub fn create_network_configs(
+             backend: network::BackendSettings {
+                 initial_peers,
+                 swarm: swarm_config.to_owned(),
++                peer_gate: None,
+             },
+         })
+         .collect()

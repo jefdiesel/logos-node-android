@@ -60,6 +60,17 @@ Change `WAKU_VERSION` and `WAKU_SHA` in `.github/workflows/waku-build.yml` (the 
 commit it points to; the build fails if they disagree), and the `workflow_dispatch` default, then
 push. You can also run the workflow by hand with any tag or commit sha.
 
+## Patch: optional peer gate (messaging/patches/0001-peer-gate.patch)
+
+CI applies the patches in `messaging/patches` to logos-delivery 57e04dc only (and fails if one does not apply);
+the artifact's `PATCHES.txt` lists them with their sha256. `0001-peer-gate.patch` adds an opt-in peer gate for
+the local mesh: config `peer-gate-mode` (`off`, the default: no change; `all`: only `allowed-peers` may connect,
+an empty list refuses everyone; `local`: unlisted peers are refused only from local addresses such as a
+hotspot or Wi-Fi, internet peers are allowed) and `allowed-peers` (peer ids). At run time the library call
+`logosdelivery_ctx_waku_set_allowed_peers` takes `{"mode": ..., "peers": [...]}`, replaces the setting and
+disconnects the connected peers it now refuses. Its tests (`tests/test_peer_gate.nim` and the CLI tests) are
+upstream-style Nim tests, run outside this CI.
+
 ## The runner's own API on a Unix socket
 
 The library's REST server listens on TCP, and on a phone every installed app can connect to
@@ -76,10 +87,18 @@ wallet makes itself, on a Unix socket (`--api-socket PATH`, `runner/api_socket.h
 | `POST /messaging/v1/messages` | the message JSON as the library's `send` takes it; `{"requestId":"..."}` |
 | `GET /messaging/v1/events/received` | `[{"seq":N, ...the onMessageReceived event...}, ...]`, then cleared |
 | `GET /messaging/v1/events/send/<requestId>` | `{"requestId":"..","events":[{"kind":"propagated"},{"kind":"sent"}]}` (or `"error"` with its text, `"queued"`), then removed; 404 if none |
+| `GET /admin/v1/peers` | the connected peers: `[{"multiaddr":"<address>/p2p/<id>","protocols":[..],"connected":"Connected","peerId":".."}, ...]` |
+| `POST /admin/v1/peers` | `["/ip4/../tcp/../p2p/<id>", ...]` (at most 16): dial them; 200 means the dials were attempted |
+| `POST /admin/v1/peer-gate` | `{"mode":"off\|all\|local","peers":["<peer id>", ...]}`: set the peer gate (patch 0001); 200, empty |
 
 These are the same paths and answers as the library's REST API at the pinned commit
 (`rest/messaging_api`), evict-after-poll included, built from the same events, so a client
-changes only its transport. Between polls the runner keeps up to 256 request ids, and up to 256
+changes only its transport. The peer routes follow upstream's `rest/kernel_api/admin`, except: `GET
+/admin/v1/peers` lists only connected peers (upstream lists the whole peer store there), without `shards`,
+`agent`, `origin` and `score` and with an added `peerId`; `POST /admin/v1/peers` can't report a failed dial
+(the library's `waku_connect` doesn't), so check `GET` afterwards; it blocks up to about 30 s.
+`/admin/v1/peer-gate` has no upstream route: its body is checked (exactly `mode` and `peers`, peer ids in
+base58, at most 1024) and rebuilt before it reaches `waku_set_allowed_peers`. Between polls the runner keeps up to 256 request ids, and up to 256
 received messages **and at most 2 MiB of them** (their JSON records), dropping the oldest first (the
 gap shows in `seq`). The byte bound keeps every answer to `GET /messaging/v1/events/received` below
 what the wallet reads in one go (16 MiB over the socket; 4 MiB on the old TCP path): an answer it had to cut short would lose the whole batch,
@@ -103,7 +122,7 @@ ones out before a poll (as upstream's own 50-message cache can); they are counte
 - **Environment:** the library also reads every option it isn't given on the command line from the
   environment (`<PROGRAM>_<OPTION>`, e.g. `LIBWAKURUNNER_REST_ADMIN`). With `--api-socket` the runner
   removes every environment variable ending in `_REST`, `_REST_ADMIN`, `_METRICS_SERVER`,
-  `_WEBSOCKET_SUPPORT` or `_WEBSOCKET_SECURE_SUPPORT` (any case, any prefix) before it creates the
+  `_WEBSOCKET_SUPPORT` or `_WEBSOCKET_SECURE_SUPPORT` (any case, any prefix or none, any length) before it creates the
   node. The library has no other source for these options on this path (no TOML config file is read).
 - **Limits:** headers up to 16 KB, bodies up to 1 MB, 16 connections at once, 15 s to send or
   receive, one request per connection (`Connection: close`).

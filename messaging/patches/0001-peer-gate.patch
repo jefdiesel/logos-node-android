@@ -1,0 +1,965 @@
+From 5899d786241fe4b41482afdf1d663a9afe611c63 Mon Sep 17 00:00:00 2001
+From: degenjef <6190463+jefdiesel@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 07:06:27 -0500
+Subject: [PATCH] feat(peer-manager): optional peer gate (off/all/local) with
+ an allowed-peers list
+
+Adds an opt-in peer gate with two options (CLI or flat JSON):
+- `peer-gate-mode`: off | all | local. Absent = off: behaviour unchanged,
+  and `allowed-peers` is ignored (with a warning).
+- `allowed-peers`: peer ids, repeatable (`"allowed-peers": ["16Uiu2...", ...]`).
+
+Modes:
+- all: only listed peers, inbound and outbound, on any address. An empty
+  list refuses everyone.
+- local: a peer not on the list is refused only on a local address
+  (10/8, 172.16/12, 192.168/16, 169.254/16, 127/8, fe80::/10, fc00::/7,
+  ::1, and IPv4-mapped forms; NOT 100.64/10). On public addresses unlisted
+  peers are allowed as before. Listed peers are allowed everywhere.
+
+Where the gate sits:
+- Both directions, after the secure handshake (peer id proven): a
+  ConnManager `Connected` handler in the peer manager drops a refused
+  peer before it joins (no `Joined`, identify, metadata or relay; its
+  `Left` is swallowed, so no peer-store entry and no connection event for
+  the app). Local mode judges the address of the established connection
+  (`observedAddr`); an unknown address counts as local (fails closed).
+- Outbound, before any socket opens: DeliveryDialer gets a dial filter
+  that every switch dial goes through (peer manager, kademlia, mix, ping,
+  rendezvous, gossipsub PX). It refuses the dial, or in local mode strips
+  an unlisted peer's local dial addresses and refuses it if none are left.
+  PeerManager.connectPeer / dialPeer apply the same rule first.
+- Discovery: PeerManager.addPeer skips peers the gate would refuse, so
+  discv5, peer exchange and kademlia results never enter the peer store.
+- Config errors fail closed: an invalid mode or peer id fails node
+  creation, never a shorter list.
+
+Runtime update without restart: kernel FFI call
+`waku_set_allowed_peers({"mode": "off|all|local", "peers": [...]})`
+(C: logosdelivery_ctx_waku_set_allowed_peers). Both keys required, no
+others. It sets mode and list, then disconnects and forgets every peer the
+gate now refuses. Any invalid input is an error and changes nothing.
+
+Metric: logos_delivery_peers_refused{direction=inbound|outbound|dial}.
+
+Tests: tests/test_peer_gate.nim (address classifier, each mode's rules,
+nodes in each mode, raw switch dials, the handshake gate alone, discovery,
+runtime update) and a peer-gate suite in tests/app/test_cli_args.nim.
+
+Known limits:
+- Streams a refused peer pipelines right after the handshake can reach
+  the multistream handler in the short window while the connection is
+  being closed (libp2p marks the peer ready as soon as the Connected
+  handlers start). Closing that fully needs a gater inside nim-libp2p.
+- discv5 still sends and answers UDP discovery packets if it is on; it
+  only cannot turn them into connections.
+- Local mode dials by DNS name are allowed before the dial and judged on
+  the resolved connection address afterwards.
+- Local mode: an empty list refuses every peer on a local address. An
+  unlisted peer with any local (or unknown-address) connection is dropped
+  entirely, including its other connections. Circuit-relay connections
+  carry no remote address, so local mode refuses unlisted peers over them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ library/kernel_api/peer_manager_api.nim       |  35 +++
+ logos_delivery/waku/api/peer_manager.nim      |  20 ++
+ .../conf_builder/waku_conf_builder.nim        |  28 ++-
+ logos_delivery/waku/factory/node_factory.nim  |   3 +
+ logos_delivery/waku/factory/waku_conf.nim     |   6 +
+ logos_delivery/waku/node/delivery_dialer.nim  |  31 ++-
+ .../waku/node/peer_manager/peer_gate.nim      |  80 +++++++
+ .../waku/node/peer_manager/peer_manager.nim   | 107 ++++++++-
+ tests/all_tests_waku_ext.nim                  |   3 +-
+ tests/app/test_cli_args.nim                   |  49 ++++
+ tests/test_peer_gate.nim                      | 218 ++++++++++++++++++
+ tools/confutils/cli_args.nim                  |  16 ++
+ 12 files changed, 588 insertions(+), 8 deletions(-)
+ create mode 100644 logos_delivery/waku/node/peer_manager/peer_gate.nim
+ create mode 100644 tests/test_peer_gate.nim
+
+diff --git a/library/kernel_api/peer_manager_api.nim b/library/kernel_api/peer_manager_api.nim
+index 809ad22..098aa04 100644
+--- a/library/kernel_api/peer_manager_api.nim
++++ b/library/kernel_api/peer_manager_api.nim
+@@ -22,6 +22,41 @@ proc waku_connect(
+     return err(error)
+   return ok("")
+ 
++proc parsePeerGateJson(peerGateJson: string): Result[(string, seq[string]), string] =
++  ## A plain proc on purpose: an exception caught inside an {.ffi.} async
++  ## proc crashes the node on this nim-ffi/chronos (seen with malformed JSON).
++  const Expected =
++    "expected {\"mode\": \"off|all|local\", \"peers\": [peer id strings]}"
++  try:
++    let node = parseJson(peerGateJson)
++    if node.kind != JObject or node.len != 2 or not node.hasKey("mode") or
++        not node.hasKey("peers") or node["mode"].kind != JString or
++        node["peers"].kind != JArray:
++      return err(Expected)
++    var peerIds: seq[string]
++    for item in node["peers"]:
++      if item.kind != JString:
++        return err(Expected)
++      peerIds.add(item.getStr())
++    return ok((node["mode"].getStr(), peerIds))
++  except CatchableError as e:
++    return err("invalid JSON: " & e.msg)
++
++proc waku_set_allowed_peers(
++    self: LogosDelivery, peerGateJson: string
++): Future[Result[string, string]] {.ffi.} =
++  ## `peerGateJson` is `{"mode": "off"|"all"|"local", "peers": ["16Uiu2...", ...]}`,
++  ## both keys required, no others. Sets the peer gate (config options
++  ## `peer-gate-mode`, `allowed-peers`) and disconnects every connected peer it
++  ## now refuses. With all or local an empty list refuses every peer (local:
++  ## every peer on a local address). On any error the gate is left as it was.
++  let parsed = parsePeerGateJson(peerGateJson).valueOr:
++    return err(error)
++  (await self.waku.setPeerGate(parsed[0], parsed[1])).isOkOr:
++    error "SET_ALLOWED_PEERS failed", error = error
++    return err(error)
++  return ok("")
++
+ proc waku_disconnect_peer_by_id(
+     self: LogosDelivery, peerId: string
+ ): Future[Result[string, string]] {.ffi.} =
+diff --git a/logos_delivery/waku/api/peer_manager.nim b/logos_delivery/waku/api/peer_manager.nim
+index 143b4fb..eebdede 100644
+--- a/logos_delivery/waku/api/peer_manager.nim
++++ b/logos_delivery/waku/api/peer_manager.nim
+@@ -19,6 +19,26 @@ proc connect*(
+   except CatchableError as e:
+     return err(e.msg)
+ 
++proc setPeerGate*(
++    self: Waku, mode: string, peerIds: seq[string]
++): Future[Result[void, string]] {.async.} =
++  ## Sets the peer gate (off, all or local) and its allowed peers, and
++  ## disconnects every connected peer it now refuses. Everything is checked
++  ## first: on any error the gate is left as it was.
++  let gateMode = parsePeerGateMode(mode).valueOr:
++    return err(error)
++  var parsed: seq[PeerId]
++  for s in peerIds:
++    let pId = PeerId.init(s.strip()).valueOr:
++      return err("invalid peer id '" & s & "': " & $error)
++    parsed.add(pId)
++  try:
++    self.node.peerManager.setPeerGate(gateMode, parsed)
++    await self.node.peerManager.enforcePeerGate()
++    return ok()
++  except CatchableError as e:
++    return err(e.msg)
++
+ proc disconnectPeerById*(
+     self: Waku, peerId: string
+ ): Future[Result[bool, string]] {.async.} =
+diff --git a/logos_delivery/waku/factory/conf_builder/waku_conf_builder.nim b/logos_delivery/waku/factory/conf_builder/waku_conf_builder.nim
+index 21e07d2..35ccbf3 100644
+--- a/logos_delivery/waku/factory/conf_builder/waku_conf_builder.nim
++++ b/logos_delivery/waku/factory/conf_builder/waku_conf_builder.nim
+@@ -1,7 +1,8 @@
+ import
+   libp2p/crypto/crypto,
+   libp2p/multiaddress,
+-  std/[net, sequtils],
++  libp2p/peerid,
++  std/[net, sequtils, strutils],
+   stint,
+   chronicles,
+   chronos,
+@@ -170,6 +171,8 @@ type WakuConfBuilder* = object
+   maxConnections: Opt[int]
+   colocationLimit: Opt[int]
+   maxPureLibp2pPeers: Opt[int]
++  peerGateMode: Opt[string]
++  allowedPeers: seq[string]
+ 
+   agentString: Opt[string]
+ 
+@@ -324,6 +327,12 @@ proc withColocationLimit*(b: var WakuConfBuilder, colocationLimit: int) =
+ proc withMaxPureLibp2pPeers*(b: var WakuConfBuilder, maxPureLibp2pPeers: int) =
+   b.maxPureLibp2pPeers = Opt.some(maxPureLibp2pPeers)
+ 
++proc withPeerGateMode*(b: var WakuConfBuilder, peerGateMode: string) =
++  b.peerGateMode = Opt.some(peerGateMode)
++
++proc withAllowedPeers*(b: var WakuConfBuilder, allowedPeers: seq[string]) =
++  b.allowedPeers = allowedPeers
++
+ proc withRelayServiceRatio*(b: var WakuConfBuilder, relayServiceRatio: string) =
+   b.relayServiceRatio = Opt.some(relayServiceRatio)
+ 
+@@ -900,6 +909,21 @@ proc build*(
+   if maxPureLibp2pPeers < 0:
+     return err("max-pure-libp2p-peers must be 0 or more, got " & $maxPureLibp2pPeers)
+ 
++  var peerGateMode = PeerGateMode.Off
++  if builder.peerGateMode.isSome():
++    peerGateMode = parsePeerGateMode(builder.peerGateMode.get()).valueOr:
++      return err("peer-gate-mode: " & error)
++
++  # Fail closed: a peer id that does not parse is an error, never a shorter list.
++  var allowedPeers: seq[PeerId]
++  for s in builder.allowedPeers:
++    let peerId = PeerId.init(s.strip()).valueOr:
++      return err("allowed-peers: invalid peer id '" & s & "': " & $error)
++    allowedPeers.add(peerId)
++  if peerGateMode == PeerGateMode.Off and allowedPeers.len > 0:
++    warn "allowed-peers is ignored while peer-gate-mode is off",
++      allowedPeers = allowedPeers.len
++
+   # TODO: is there a strategy for experimental features? delete vs promote
+   let relayShardedPeerManagement =
+     builder.relayShardedPeerManagement.get(DefaultRelayShardedPeerManagement)
+@@ -994,6 +1018,8 @@ proc build*(
+     agentString: agentString,
+     colocationLimit: colocationLimit,
+     maxPureLibp2pPeers: maxPureLibp2pPeers,
++    peerGateMode: peerGateMode,
++    allowedPeers: allowedPeers,
+     maxRelayPeers: builder.maxRelayPeers,
+     relayServiceRatio: builder.relayServiceRatio.get(DefaultRelayServiceRatio),
+     rateLimit: rateLimit,
+diff --git a/logos_delivery/waku/factory/node_factory.nim b/logos_delivery/waku/factory/node_factory.nim
+index 2f50698..f15a78e 100644
+--- a/logos_delivery/waku/factory/node_factory.nim
++++ b/logos_delivery/waku/factory/node_factory.nim
+@@ -150,6 +150,9 @@ proc initNode(
+       "failed to create waku node instance: " & err
+   )
+ 
++  if conf.peerGateMode != PeerGateMode.Off:
++    node.peerManager.setPeerGate(conf.peerGateMode, conf.allowedPeers)
++
+   ok(node)
+ 
+ ## Mount protocols
+diff --git a/logos_delivery/waku/factory/waku_conf.nim b/logos_delivery/waku/factory/waku_conf.nim
+index 2602e8a..ce4ad5c 100644
+--- a/logos_delivery/waku/factory/waku_conf.nim
++++ b/logos_delivery/waku/factory/waku_conf.nim
+@@ -22,6 +22,7 @@ import
+   ../discovery/waku_discv5,
+   ../discovery/waku_kademlia,
+   ../node/waku_metrics,
++  ../node/peer_manager/peer_gate,
+   ../common/logging,
+   ../common/rate_limit/setting,
+   ../waku_enr/capabilities,
+@@ -197,6 +198,11 @@ type WakuConf* {.requiresInit.} = ref object
+     ## Inbound budget for peers that are not waku nodes but offer a protocol
+     ## this node consumes. 0 admits none.
+ 
++  peerGateMode*: PeerGateMode
++    ## Off admits every peer. See `PeerManager.setPeerGate`.
++  allowedPeers*: seq[PeerId]
++    ## The peers the gate allows when it is on.
++
+   rateLimit*: ProtocolRateLimitSettings
+ 
+   # TODO: those could be in a relay conf object
+diff --git a/logos_delivery/waku/node/delivery_dialer.nim b/logos_delivery/waku/node/delivery_dialer.nim
+index 7e7d3a3..0cd645d 100644
+--- a/logos_delivery/waku/node/delivery_dialer.nim
++++ b/logos_delivery/waku/node/delivery_dialer.nim
+@@ -68,6 +68,12 @@ method upgrade*(
+   self.quic.upgrade(conn, peerId)
+ 
+ const DialCancelled = "dial cancelled: the switch is stopping"
++const DialNotAllowed = "dial refused by the peer gate (allowed-peers)"
++
++type DialFilter* = proc(peerId: PeerId, addrs: seq[MultiAddress]): Opt[seq[MultiAddress]] {.
++  gcsafe, raises: []
++.}
++  ## The addresses the node may dial `peerId` on; none refuses the dial.
+ 
+ type DeliveryDialer* = ref object of Dialer
+   ## Logos Delivery dial policy layer. Replaces the switch dialer, so connect
+@@ -75,6 +81,7 @@ type DeliveryDialer* = ref object of Dialer
+   ## quic handshake so tcp is still tried when quic does not answer.
+   aborted: bool
+   abortEvent: AsyncEvent
++  dialFilter: DialFilter
+ 
+ proc install*(
+     T: typedesc[DeliveryDialer], switch: Switch, quicDialTimeout = QuicDialTimeout
+@@ -109,6 +116,21 @@ proc resumeDials*(switch: Switch) =
+     dialer.aborted = false
+     dialer.abortEvent.clear()
+ 
++proc setDialFilter*(switch: Switch, filter: DialFilter) =
++  ## Every dial goes only to the addresses `filter` keeps, and is refused,
++  ## before any socket opens, when it keeps none. nil removes the filter.
++  ## Covers every protocol that dials through the switch, not only the peer
++  ## manager.
++  if switch.dialer of DeliveryDialer:
++    DeliveryDialer(switch.dialer).dialFilter = filter
++
++proc filtered(
++    self: DeliveryDialer, peerId: PeerId, addrs: seq[MultiAddress]
++): Opt[seq[MultiAddress]] =
++  if self.dialFilter.isNil():
++    return Opt.some(addrs)
++  self.dialFilter(peerId, addrs)
++
+ proc finishesBeforeAbort(
+     self: DeliveryDialer, dial: FutureBase
+ ): Future[bool] {.async: (raises: [CancelledError]).} =
+@@ -136,8 +158,10 @@ method connect*(
+     reuseConnection = true,
+     dir = Direction.Out,
+ ) {.async: (raises: [DialFailedError, CancelledError]).} =
++  let dialAddrs = self.filtered(peerId, addrs).valueOr:
++    raise newException(DialFailedError, DialNotAllowed)
+   let dial = procCall Dialer(self).connect(
+-    peerId, sortQuicFirst(addrs), forceDial, reuseConnection, dir
++    peerId, sortQuicFirst(dialAddrs), forceDial, reuseConnection, dir
+   )
+   if not await self.finishesBeforeAbort(dial):
+     raise newException(DialFailedError, DialCancelled)
+@@ -150,7 +174,10 @@ method dial*(
+     protos: seq[string],
+     forceDial = false,
+ ): Future[Stream] {.async: (raises: [DialFailedError, CancelledError]).} =
+-  let dial = procCall Dialer(self).dial(peerId, sortQuicFirst(addrs), protos, forceDial)
++  let dialAddrs = self.filtered(peerId, addrs).valueOr:
++    raise newException(DialFailedError, DialNotAllowed)
++  let dial =
++    procCall Dialer(self).dial(peerId, sortQuicFirst(dialAddrs), protos, forceDial)
+   if not await self.finishesBeforeAbort(dial):
+     raise newException(DialFailedError, DialCancelled)
+   return await dial
+diff --git a/logos_delivery/waku/node/peer_manager/peer_gate.nim b/logos_delivery/waku/node/peer_manager/peer_gate.nim
+new file mode 100644
+index 0000000..d1abb63
+--- /dev/null
++++ b/logos_delivery/waku/node/peer_manager/peer_gate.nim
+@@ -0,0 +1,80 @@
++## Peer gate: which peers a node connects to. Pure helpers; the peer manager
++## applies them (see `PeerManager.setPeerGate`).
++{.push raises: [].}
++
++import std/[sequtils, strutils], results, libp2p/[multiaddress, multicodec]
++
++type PeerGateMode* {.pure.} = enum
++  Off = "off" ## no gate: every peer is allowed, as before
++  All = "all" ## only listed peers, on any address
++  Local = "local"
++    ## listed peers on any address; unlisted peers only on public addresses
++
++proc parsePeerGateMode*(s: string): Result[PeerGateMode, string] =
++  case s.strip().toLowerAscii()
++  of "off":
++    ok(PeerGateMode.Off)
++  of "all":
++    ok(PeerGateMode.All)
++  of "local":
++    ok(PeerGateMode.Local)
++  else:
++    err("invalid peer gate mode '" & s & "' (expected off, all or local)")
++
++proc isLocalIp4(b: openArray[byte]): bool =
++  b[0] == 10 or b[0] == 127 or (b[0] == 172 and (b[1] and 0xF0) == 16) or
++    (b[0] == 192 and b[1] == 168) or (b[0] == 169 and b[1] == 254)
++
++proc isLocalAddress*(ma: MultiAddress): bool =
++  ## True if `ma` starts with a loopback, private or link-local IP: 10/8,
++  ## 172.16/12, 192.168/16, 169.254/16, 127/8, fe80::/10, fc00::/7, ::1, and
++  ## the IPv4-mapped IPv6 forms of the IPv4 ranges. 100.64/10 (CGNAT,
++  ## Tailscale) is not local. A DNS name is not local: the address of an
++  ## established connection is always an IP, and is checked again then.
++  let first = ma[0].valueOr:
++    return false
++  let code = first.protoCode().valueOr:
++    return false
++  let ip = first.protoArgument().valueOr:
++    return false
++  if code == multiCodec("ip4") and ip.len == 4:
++    return isLocalIp4(ip)
++  if code == multiCodec("ip6") and ip.len == 16:
++    if ip[0 .. 9].allIt(it == 0) and ip[10] == 0xff and ip[11] == 0xff:
++      return isLocalIp4(ip[12 .. 15])
++    if ip[0 .. 14].allIt(it == 0) and ip[15] == 1:
++      return true
++    return (ip[0] == 0xfe and (ip[1] and 0xc0) == 0x80) or (ip[0] and 0xfe) == 0xfc
++  false
++
++proc gateDialAddrs*(
++    mode: PeerGateMode, listed: bool, addrs: seq[MultiAddress]
++): Opt[seq[MultiAddress]] =
++  ## The addresses the gate lets the node dial a peer on; none refuses the
++  ## peer. Local mode drops an unlisted peer's local addresses and refuses it
++  ## when only local ones were given.
++  if mode == PeerGateMode.Off or listed:
++    return Opt.some(addrs)
++  case mode
++  of PeerGateMode.All, PeerGateMode.Off:
++    Opt.none(seq[MultiAddress])
++  of PeerGateMode.Local:
++    let kept = addrs.filterIt(not it.isLocalAddress())
++    if addrs.len > 0 and kept.len == 0:
++      Opt.none(seq[MultiAddress])
++    else:
++      Opt.some(kept)
++
++proc gateRefusesConnection*(
++    mode: PeerGateMode, listed: bool, remoteAddrs: seq[Opt[MultiAddress]]
++): bool =
++  ## Whether the gate refuses a peer connected from `remoteAddrs` (one per
++  ## connection). Local mode refuses an unlisted peer if any of its
++  ## connections comes from a local address, or from an unknown one.
++  if mode == PeerGateMode.Off or listed:
++    return false
++  case mode
++  of PeerGateMode.All, PeerGateMode.Off:
++    true
++  of PeerGateMode.Local:
++    remoteAddrs.anyIt(it.isNone() or it.get().isLocalAddress())
+diff --git a/logos_delivery/waku/node/peer_manager/peer_manager.nim b/logos_delivery/waku/node/peer_manager/peer_manager.nim
+index 7a78a1a..c217dc2 100644
+--- a/logos_delivery/waku/node/peer_manager/peer_manager.nim
++++ b/logos_delivery/waku/node/peer_manager/peer_manager.nim
+@@ -27,11 +27,13 @@ import
+     common/utils/parse_size_units,
+     node/health_monitor/online_monitor,
+     node/waku_switch,
++    node/delivery_dialer,
+   ],
+   ./peer_store/peer_storage,
+-  ./waku_peer_store
++  ./waku_peer_store,
++  ./peer_gate
+ 
+-export waku_peer_store, peer_storage, peers
++export waku_peer_store, peer_storage, peers, peer_gate
+ 
+ const KnownAgents = [
+   "nwaku", "logos-delivery", "go-waku", "js-waku", "nim-libp2p", "go-libp2p",
+@@ -70,6 +72,9 @@ declarePublicGauge logos_delivery_pure_libp2p_peers,
+   "connected pure-libp2p peers: offer a protocol we consume, are not waku members"
+ declarePublicCounter logos_delivery_pure_libp2p_admissions,
+   "admission decisions for peers that do not speak waku metadata", ["outcome"]
++declarePublicCounter logos_delivery_peers_refused,
++  "connections and dials refused by the peer gate (peer-gate-mode, allowed-peers)",
++  ["direction"]
+ 
+ logScope:
+   topics = "waku node peer_manager"
+@@ -138,6 +143,12 @@ type PeerManager* = ref object
+     ## Inbound budget for pure-libp2p peers; 0 admits none (the default).
+   pureLibp2pPeers*: HashSet[PeerId]
+     ## Connected peers admitted as pure libp2p rather than as waku members.
++  gateMode: PeerGateMode
++    ## Off (the default) admits every peer, as before. See `setPeerGate`.
++  allowedPeers: HashSet[PeerId]
++    ## The listed peers, used when the gate is on.
++  refusedPeers: HashSet[PeerId]
++    ## Peers whose only connection was refused: their `Left` is not reported.
+ 
+ #~~~~~~~~~~~~~~~~~~~#
+ # Helper Functions  #
+@@ -171,6 +182,19 @@ proc insertOrReplace(ps: PeerStorage, remotePeerInfo: RemotePeerInfo) {.gcsafe.}
+     logos_delivery_peers_errors.inc(labelValues = ["storage_failure"])
+     return
+ 
++proc gateDialAddrs*(
++    pm: PeerManager, peerId: PeerId, addrs: seq[MultiAddress]
++): Opt[seq[MultiAddress]] =
++  ## The addresses the peer gate lets this node dial `peerId` on; none refuses.
++  gateDialAddrs(pm.gateMode, peerId in pm.allowedPeers, addrs)
++
++proc gateRefuses*(pm: PeerManager, peerId: PeerId): bool =
++  ## Whether the peer gate refuses `peerId` on its current connections.
++  let remoteAddrs = pm.switch.connManager.getConnections().getOrDefault(peerId).mapIt(
++      it.connection.observedAddr
++    )
++  gateRefusesConnection(pm.gateMode, peerId in pm.allowedPeers, remoteAddrs)
++
+ proc addPeer*(
+     pm: PeerManager, remotePeerInfo: RemotePeerInfo, origin = UnknownOrigin
+ ) {.gcsafe.} =
+@@ -180,6 +204,12 @@ proc addPeer*(
+     trace "skipping to manage our unmanageable self"
+     return
+ 
++  # Discovery (discv5, peer exchange, kademlia) and stored peers land here.
++  if pm.gateDialAddrs(remotePeerInfo.peerId, remotePeerInfo.addrs).isNone():
++    trace "skipping peer refused by the peer gate",
++      peerId = remotePeerInfo.peerId, origin
++    return
++
+   let isNewPeer = not pm.switch.peerStore.peerExists(remotePeerInfo.peerId)
+ 
+   pm.switch.peerStore.addPeer(remotePeerInfo, origin)
+@@ -391,6 +421,11 @@ proc connectPeer*(
+   if peerId == pm.switch.peerInfo.peerId:
+     return false
+ 
++  let dialAddrs = pm.gateDialAddrs(peerId, peer.addrs).valueOr:
++    logos_delivery_peers_refused.inc(labelValues = ["dial"])
++    debug "Not connecting: refused by the peer gate", peerId = peerId
++    return false
++
+   if not peerStore.peerExists(peerId):
+     pm.addPeer(peer)
+ 
+@@ -404,7 +439,7 @@ proc connectPeer*(
+     wireAddr = peer.addrs, peerId = peerId, failedAttempts = failedAttempts
+ 
+   var deadline = sleepAsync(dialTimeout)
+-  let workfut = pm.switch.connect(peerId, peer.addrs)
++  let workfut = pm.switch.connect(peerId, dialAddrs)
+ 
+   # Can't use catch: with .withTimeout() in this case
+   let res = catch:
+@@ -503,7 +538,7 @@ proc disconnectNode*(pm: PeerManager, peer: RemotePeerInfo) {.async.} =
+ proc dialPeer(
+     pm: PeerManager,
+     peerId: PeerID,
+-    addrs: seq[MultiAddress],
++    peerAddrs: seq[MultiAddress],
+     proto: string,
+     dialTimeout = DefaultDialTimeout,
+     source = "api",
+@@ -516,6 +551,11 @@ proc dialPeer(
+     error "dial shall not be used to connect to relays"
+     return Opt.none(Connection)
+ 
++  let addrs = pm.gateDialAddrs(peerId, peerAddrs).valueOr:
++    logos_delivery_peers_refused.inc(labelValues = ["dial"])
++    debug "Not dialing: refused by the peer gate", peerId = peerId
++    return Opt.none(Connection)
++
+   trace "Dialing peer", wireAddr = addrs, peerId = peerId, proto = proto
+ 
+   # Dial Peer
+@@ -948,8 +988,51 @@ proc onPeerIdentified(pm: PeerManager, peerId: PeerId) {.async.} =
+     asyncSpawn(pm.switch.disconnect(peerId))
+     pm.switch.peerStore.delete(peerId)
+ 
++proc onConnected(pm: PeerManager, peerId: PeerId, event: ConnEvent) {.async.} =
++  ## The peer gate, for both directions. libp2p awaits this handler after the
++  ## secure handshake has proven the peer id and before the peer joins, so a
++  ## refused peer never reaches `Joined`, identify or metadata. Streams it
++  ## opened at once may still start while the connection closes. Local mode
++  ## judges the address the connection actually came from or went to.
++  if not pm.gateRefuses(peerId):
++    return
++  let direction = if event.incoming: "inbound" else: "outbound"
++  logos_delivery_peers_refused.inc(labelValues = [direction])
++  debug "Refusing connection: refused by the peer gate",
++    peerId = peerId, direction = direction, mode = $pm.gateMode
++  if pm.switch.connManager.connCount(peerId) <= 1:
++    # The peer never joined, so its `Left` must not reach the books or the app.
++    pm.refusedPeers.incl(peerId)
++  await pm.switch.disconnect(peerId)
++
++proc setPeerGate*(pm: PeerManager, mode: PeerGateMode, peers: openArray[PeerId]) =
++  ## Sets the peer gate. Off admits every peer. All admits only `peers`, so
++  ## an empty list refuses everyone. Local refuses an unlisted peer only on a
++  ## local address (see `isLocalAddress`) and admits it on a public one.
++  ## Takes effect at once for new connections and dials, and forgets stored
++  ## peers it refuses; `enforcePeerGate` disconnects the connected ones.
++  pm.gateMode = mode
++  pm.allowedPeers = peers.toHashSet()
++  for peerId in toSeq(pm.switch.peerStore[AddressBook].book.keys):
++    if not pm.switch.isConnected(peerId) and
++        pm.gateDialAddrs(peerId, pm.switch.peerStore[AddressBook][peerId]).isNone():
++      pm.switch.peerStore.delete(peerId)
++  info "peer gate set", mode = $mode, allowedPeers = pm.allowedPeers.len
++
++proc enforcePeerGate*(pm: PeerManager) {.async.} =
++  ## Disconnects and forgets every connected peer the gate now refuses.
++  for peerId in pm.switch.connManager.connectedPeers():
++    if pm.gateRefuses(peerId):
++      info "Disconnecting peer: refused by the peer gate",
++        peerId = peerId, mode = $pm.gateMode
++      await pm.switch.disconnect(peerId)
++      pm.switch.peerStore.delete(peerId)
++
+ # called when a peer i) first connects to us ii) disconnects all connections from us
+ proc onPeerEvent(pm: PeerManager, peerId: PeerId, event: PeerEvent) {.async.} =
++  if event.kind == PeerEventKind.Left and not pm.refusedPeers.missingOrExcl(peerId):
++    return # refused by the allowed-peers gate before it joined
++
+   var peerStore = pm.switch.peerStore
+   var direction: PeerDirection
+   var connectedness: Connectedness
+@@ -1430,6 +1513,14 @@ proc new*(
+     except CatchableError:
+       error "exception in onPeerEvent", error = getCurrentExceptionMsg()
+ 
++  proc connectedHook(
++      peerId: PeerId, event: ConnEvent
++  ): Future[void] {.gcsafe, async: (raises: [CancelledError]).} =
++    try:
++      await onConnected(pm, peerId, event)
++    except CatchableError:
++      error "exception in onConnected", error = getCurrentExceptionMsg()
++
+   var peerStore = pm.switch.peerStore
+ 
+   proc peerStoreChanged(peerId: PeerId) {.gcsafe.} =
+@@ -1441,6 +1532,14 @@ proc new*(
+   pm.switch.addPeerEventHandler(peerHook, PeerEventKind.Left)
+   # identify writes the protocol book, then libp2p emits `Identified`
+   pm.switch.addPeerEventHandler(peerHook, PeerEventKind.Identified)
++  # The peer gate: refuse after the handshake, and before any dial.
++  pm.switch.addConnEventHandler(connectedHook, ConnEventKind.Connected)
++  pm.switch.setDialFilter(
++    proc(peerId: PeerId, addrs: seq[MultiAddress]): Opt[seq[MultiAddress]] {.
++        gcsafe, raises: []
++    .} =
++      pm.gateDialAddrs(peerId, addrs)
++  )
+ 
+   # called every time the peerstore is updated
+   peerStore[AddressBook].addHandler(peerStoreChanged)
+diff --git a/tests/all_tests_waku_ext.nim b/tests/all_tests_waku_ext.nim
+index 4400542..37f3520 100644
+--- a/tests/all_tests_waku_ext.nim
++++ b/tests/all_tests_waku_ext.nim
+@@ -28,7 +28,8 @@ import
+   ./test_peer_manager,
+   ./test_peer_store_extended,
+   ./test_peer_storage,
+-  ./test_pure_libp2p_peers
++  ./test_pure_libp2p_peers,
++  ./test_peer_gate
+ 
+ # Discovery
+ import
+diff --git a/tests/app/test_cli_args.nim b/tests/app/test_cli_args.nim
+index 6912337..9b8ed95 100644
+--- a/tests/app/test_cli_args.nim
++++ b/tests/app/test_cli_args.nim
+@@ -6,6 +6,7 @@ import
+   chronos,
+   libp2p/crypto/[crypto, secp],
+   libp2p/multiaddress,
++  libp2p/peerid,
+   nimcrypto/utils,
+   secp256k1,
+   confutils,
+@@ -16,6 +17,7 @@ import tools/confutils/cli_args
+ import
+   ../../logos_delivery/waku/factory/networks_config,
+   ../../logos_delivery/waku/factory/waku_conf,
++  ../../logos_delivery/waku/node/peer_manager/peer_gate,
+   ../../logos_delivery/waku/common/logging,
+   ../../logos_delivery/waku/common/utils/parse_size_units,
+   ../../logos_delivery/waku/waku_core/message/default_values
+@@ -758,3 +760,50 @@ suite "Waku external config - ignored dependent flags":
+ 
+     ## When / Then
+     check warningsOf(conf).len == 0
++
++suite "Waku external config - peer gate":
++  const
++    PeerA = "16Uiu2HAmPLe7Mzm8TsYUubgCAW1aJoeFScxrLj8ppHFivPo97bUZ"
++    PeerB = "16Uiu2HAmKSszzLXsZv16FJhESCUjjrMmNhboYGbiA4bvNgHgTzDw"
++
++  proc gateConf(cmdLine: seq[string]): ConfResult[WakuConf] =
++    var conf = WakuNodeConf.load(version = "", cmdLine = cmdLine)
++    applyModeFlags(conf, DefaultKernelModeFlags)
++    conf.toWakuConf()
++
++  test "absent: gate off, no list":
++    let wakuConf = gateConf(@[]).valueOr:
++      raiseAssert error
++    check:
++      wakuConf.peerGateMode == PeerGateMode.Off
++      wakuConf.allowedPeers.len == 0
++
++  test "mode and repeated --allowed-peers are all kept":
++    let wakuConf = gateConf(
++      @["--peer-gate-mode=local", "--allowed-peers=" & PeerA, "--allowed-peers=" & PeerB]
++    ).valueOr:
++      raiseAssert error
++    check:
++      wakuConf.peerGateMode == PeerGateMode.Local
++      wakuConf.allowedPeers == @[PeerId.init(PeerA).get(), PeerId.init(PeerB).get()]
++
++  test "mode all with no list is valid (refuses everyone)":
++    let wakuConf = gateConf(@["--peer-gate-mode=all"]).valueOr:
++      raiseAssert error
++    check:
++      wakuConf.peerGateMode == PeerGateMode.All
++      wakuConf.allowedPeers.len == 0
++
++  test "an invalid mode fails the config":
++    let res = gateConf(@["--peer-gate-mode=on"])
++    check:
++      res.isErr()
++      "peer-gate-mode" in res.error
++
++  test "an invalid peer id fails the config instead of shortening the list":
++    let res = gateConf(
++      @["--peer-gate-mode=all", "--allowed-peers=" & PeerA, "--allowed-peers=nope"]
++    )
++    check:
++      res.isErr()
++      "allowed-peers" in res.error
+diff --git a/tests/test_peer_gate.nim b/tests/test_peer_gate.nim
+new file mode 100644
+index 0000000..7b21d8e
+--- /dev/null
++++ b/tests/test_peer_gate.nim
+@@ -0,0 +1,218 @@
++{.used.}
++
++import std/[sequtils, strutils], testutils/unittests, chronos, results, libp2p/switch
++import
++  logos_delivery/waku/[waku_node, waku_core, node/peer_manager, node/delivery_dialer],
++  ./testlib/testasync,
++  ./testlib/wakucore,
++  ./testlib/wakunode
++
++const ClusterId = 42.uint16
++
++proc ma(s: string): MultiAddress =
++  MultiAddress.init(s).get()
++
++suite "Peer gate - address classifier":
++  test "local addresses":
++    for s in [
++      "/ip4/10.0.0.1/tcp/1", "/ip4/10.255.255.255/tcp/1", "/ip4/172.16.0.1/tcp/1",
++      "/ip4/172.31.255.255/tcp/1", "/ip4/192.168.1.20/tcp/1", "/ip4/169.254.3.4/tcp/1",
++      "/ip4/127.0.0.1/tcp/1", "/ip4/127.8.8.8/udp/1/quic-v1", "/ip6/::1/tcp/1",
++      "/ip6/fe80::1/tcp/1", "/ip6/febf::1/tcp/1", "/ip6/fc00::1/tcp/1",
++      "/ip6/fd12:3456::1/tcp/1", "/ip6/::ffff:192.168.0.1/tcp/1",
++    ]:
++      checkpoint s
++      check ma(s).isLocalAddress()
++
++  test "public addresses, CGNAT/Tailscale and names are not local":
++    for s in [
++      "/ip4/8.8.8.8/tcp/1", "/ip4/172.15.255.255/tcp/1", "/ip4/172.32.0.1/tcp/1",
++      "/ip4/192.169.0.1/tcp/1", "/ip4/169.253.0.1/tcp/1", "/ip4/100.64.0.1/tcp/1",
++      "/ip4/100.127.255.255/tcp/1", "/ip4/11.0.0.1/tcp/1", "/ip6/2001:db8::1/tcp/1",
++      "/ip6/fec0::1/tcp/1", "/ip6/fe00::1/tcp/1", "/ip6/::2/tcp/1",
++      "/ip6/::ffff:8.8.8.8/tcp/1", "/dns4/localhost/tcp/1",
++    ]:
++      checkpoint s
++      check not ma(s).isLocalAddress()
++
++  test "mode parsing":
++    check:
++      parsePeerGateMode("off").get() == PeerGateMode.Off
++      parsePeerGateMode("ALL").get() == PeerGateMode.All
++      parsePeerGateMode(" local ").get() == PeerGateMode.Local
++      parsePeerGateMode("").isErr()
++      parsePeerGateMode("on").isErr()
++
++suite "Peer gate - per mode":
++  let
++    lan = ma("/ip4/192.168.1.5/tcp/60000")
++    wan = ma("/ip4/8.8.8.8/tcp/60000")
++
++  test "off admits every peer":
++    check:
++      gateDialAddrs(PeerGateMode.Off, false, @[lan, wan]).get() == @[lan, wan]
++      not gateRefusesConnection(PeerGateMode.Off, false, @[Opt.some(lan)])
++
++  test "all admits only listed peers, on any address":
++    check:
++      gateDialAddrs(PeerGateMode.All, true, @[lan]).get() == @[lan]
++      gateDialAddrs(PeerGateMode.All, false, @[wan]).isNone()
++      gateDialAddrs(PeerGateMode.All, false, @[]).isNone()
++      not gateRefusesConnection(PeerGateMode.All, true, @[Opt.some(lan)])
++      gateRefusesConnection(PeerGateMode.All, false, @[Opt.some(wan)])
++
++  test "local refuses unlisted peers only on local addresses":
++    check:
++      # listed: anything goes
++      gateDialAddrs(PeerGateMode.Local, true, @[lan]).get() == @[lan]
++      not gateRefusesConnection(PeerGateMode.Local, true, @[Opt.some(lan)])
++      # unlisted: local addresses are dropped, public ones kept
++      gateDialAddrs(PeerGateMode.Local, false, @[lan, wan]).get() == @[wan]
++      gateDialAddrs(PeerGateMode.Local, false, @[lan]).isNone()
++      not gateRefusesConnection(PeerGateMode.Local, false, @[Opt.some(wan)])
++      gateRefusesConnection(PeerGateMode.Local, false, @[Opt.some(lan)])
++      gateRefusesConnection(PeerGateMode.Local, false, @[Opt.some(wan), Opt.some(lan)])
++      # an unknown remote address fails closed
++      gateRefusesConnection(PeerGateMode.Local, false, @[Opt.none(MultiAddress)])
++
++proc newMemberNode(): Future[WakuNode] {.async.} =
++  let node = newTestWakuNode(generateSecp256k1Key(), clusterId = ClusterId)
++  discard node.mountMetadata(ClusterId, @[])
++  await node.start()
++  node
++
++proc peerId(node: WakuNode): PeerId =
++  node.switch.peerInfo.peerId
++
++proc linked(a, b: WakuNode): bool =
++  ## Either side holds a connection to the other.
++  a.switch.isConnected(b.peerId) or b.switch.isConnected(a.peerId)
++
++proc tryConnect(a, b: WakuNode) {.async.} =
++  ## A refused peer may be cut off while its own upgrade is still running.
++  try:
++    discard await a.peerManager.connectPeer(b.peerInfo.toRemotePeerInfo())
++  except CatchableError:
++    discard
++
++const Settle = 1.seconds
++
++suite "Peer gate - nodes (all on 127.0.0.1)":
++  asyncTest "off: every peer connects, a list alone changes nothing":
++    let (a, c) = (await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.Off, [a.peerId])
++    await c.tryConnect(a)
++    checkUntilTimeout:
++      a.switch.isConnected(c.peerId)
++    await allFutures(a.stop(), c.stop())
++
++  asyncTest "all: only listed peers are let in":
++    let (a, b, c) = (await newMemberNode(), await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.All, [b.peerId])
++
++    await b.tryConnect(a)
++    checkUntilTimeout:
++      a.switch.isConnected(b.peerId)
++
++    await c.tryConnect(a)
++    await sleepAsync(Settle)
++    check:
++      not linked(a, c)
++      not a.switch.peerStore.peerExists(c.peerId)
++
++    await allFutures(a.stop(), b.stop(), c.stop())
++
++  asyncTest "all with an empty list refuses everyone":
++    let (a, b) = (await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.All, newSeq[PeerId]())
++    await b.tryConnect(a)
++    check not (await a.peerManager.connectPeer(b.peerInfo.toRemotePeerInfo()))
++    await sleepAsync(Settle)
++    check not linked(a, b)
++    await allFutures(a.stop(), b.stop())
++
++  asyncTest "local on a loopback address behaves like all":
++    let (a, b, c) = (await newMemberNode(), await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.Local, [b.peerId])
++
++    await b.tryConnect(a)
++    checkUntilTimeout:
++      a.switch.isConnected(b.peerId)
++
++    await c.tryConnect(a) # inbound from 127.0.0.1
++    check not (await a.peerManager.connectPeer(c.peerInfo.toRemotePeerInfo()))
++    await sleepAsync(Settle)
++    check not linked(a, c)
++    await allFutures(a.stop(), b.stop(), c.stop())
++
++  asyncTest "all: a raw switch dial is refused by the dialer itself":
++    let (a, c) = (await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.All, newSeq[PeerId]())
++    var msg = ""
++    try:
++      await a.switch.connect(c.peerId, c.switch.peerInfo.listenAddrs)
++    except DialFailedError as e:
++      msg = e.msg
++    check "peer gate" in msg
++    await sleepAsync(Settle)
++    check not linked(a, c)
++    await allFutures(a.stop(), c.stop())
++
++  asyncTest "local: without the dialer filter, the handshake gate still drops":
++    let (a, c) = (await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.Local, newSeq[PeerId]())
++    a.switch.setDialFilter(nil)
++    try:
++      await a.switch.connect(c.peerId, c.switch.peerInfo.listenAddrs)
++    except DialFailedError:
++      discard
++    await sleepAsync(Settle)
++    check not linked(a, c)
++    await allFutures(a.stop(), c.stop())
++
++  asyncTest "discovery: refused peers are not stored":
++    let (a, b, c) = (await newMemberNode(), await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.Local, [b.peerId])
++    let lanOnly = RemotePeerInfo.init(c.peerId, @[ma("/ip4/192.168.1.5/tcp/60000")])
++    let public = RemotePeerInfo.init(
++      PeerId.init(generateSecp256k1Key()).get(),
++      @[ma("/ip4/192.168.1.6/tcp/60000"), ma("/ip4/8.8.8.8/tcp/60000")],
++    )
++    a.peerManager.addPeer(lanOnly, PeerOrigin.Discv5)
++    a.peerManager.addPeer(public, PeerOrigin.Discv5)
++    a.peerManager.addPeer(b.peerInfo.toRemotePeerInfo(), PeerOrigin.Discv5)
++    check:
++      not a.switch.peerStore.peerExists(c.peerId)
++      a.switch.peerStore.peerExists(public.peerId)
++      a.switch.peerStore.peerExists(b.peerId)
++
++    a.peerManager.setPeerGate(PeerGateMode.All, [b.peerId])
++    check:
++      not a.switch.peerStore.peerExists(public.peerId)
++      a.switch.peerStore.peerExists(b.peerId)
++    await allFutures(a.stop(), b.stop(), c.stop())
++
++  asyncTest "runtime update drops refused peers; off reopens":
++    let (a, b, c) = (await newMemberNode(), await newMemberNode(), await newMemberNode())
++    a.peerManager.setPeerGate(PeerGateMode.All, [b.peerId, c.peerId])
++    await b.tryConnect(a)
++    await c.tryConnect(a)
++    checkUntilTimeout:
++      a.switch.isConnected(b.peerId) and a.switch.isConnected(c.peerId)
++
++    a.peerManager.setPeerGate(PeerGateMode.All, [b.peerId])
++    await a.peerManager.enforcePeerGate()
++    checkUntilTimeout:
++      not linked(a, c)
++    check a.switch.isConnected(b.peerId)
++
++    await c.tryConnect(a)
++    await sleepAsync(Settle)
++    check not linked(a, c)
++
++    a.peerManager.setPeerGate(PeerGateMode.Off, newSeq[PeerId]())
++    await c.tryConnect(a)
++    checkUntilTimeout:
++      a.switch.isConnected(c.peerId)
++
++    await allFutures(a.stop(), b.stop(), c.stop())
+diff --git a/tools/confutils/cli_args.nim b/tools/confutils/cli_args.nim
+index 2c66163..a2f2757 100644
+--- a/tools/confutils/cli_args.nim
++++ b/tools/confutils/cli_args.nim
+@@ -273,6 +273,19 @@ type WakuNodeConf* = object
+     name: "max-pure-libp2p-peers"
+   .}: Opt[int]
+ 
++  peerGateMode* {.
++    desc:
++      "Peer gate: off (default) allows every peer; all allows only the allowed-peers, inbound and outbound, including peers found by discovery, so an empty list refuses everyone; local refuses a peer not on allowed-peers only on a local address (loopback, private, link-local, not 100.64/10) and allows it on a public one.",
++    defaultValue: "",
++    name: "peer-gate-mode"
++  .}: string
++
++  allowedPeers* {.
++    desc:
++      "Peer id of a peer the peer gate allows (see peer-gate-mode). Argument may be repeated.",
++    name: "allowed-peers"
++  .}: seq[string]
++
+   peerStoreCapacity* {.
+     obsolete: "unused; removed in v0.42.0",
+     desc: "Deprecated. Maximum stored peers in the peerstore.",
+@@ -1355,6 +1368,9 @@ proc toWakuConf*(n: WakuNodeConf): ConfResult[WakuConf] =
+     b.withMaxPureLibp2pPeers(n.maxPureLibp2pPeers.get())
+   elif networkPresetConf.isNone():
+     b.withMaxPureLibp2pPeers(20)
++  if n.peerGateMode.strip() != "":
++    b.withPeerGateMode(n.peerGateMode)
++  b.withAllowedPeers(n.allowedPeers)
+ 
+   if n.peerStoreCapacity.isSome:
+     b.withPeerStoreCapacity(n.peerStoreCapacity.get())
+-- 
+2.50.1 (Apple Git-155)
+
