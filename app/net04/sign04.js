@@ -72,7 +72,7 @@
     <p class="msg" id="s4-deriving" role="status" hidden>Setting up your LEZ wallet…</p>
     <div class="card" id="s4-setup" hidden>
       <h3 id="h-s4-setup">Set up LEZ</h3>
-      <p class="msg bad" id="s4-auto-m" hidden></p>
+      <p class="note" id="s4-auto-m" hidden></p>
       <div class="s4-acts s4-col"><button type="button" class="primary" id="s4-derive">Make it from this wallet's keys</button><button type="button" id="s4-new" aria-controls="s4-create">Create new</button><button type="button" id="s4-use" aria-controls="s4-restore">Restore with a phrase</button></div>
     </div>
     <div class="card" id="s4-create" hidden>
@@ -223,7 +223,7 @@
   }
   function setupOpenNow() {               // a tap on "Set up LEZ first": the card
     if (!last || !last.available || last.ready) return false;
-    if (setupMode === null) { $("s4-setup").scrollIntoView({ block: "center" }); $("s4-derive").focus(); }
+    if (setupMode === null) { $("s4-setup").scrollIntoView({ block: "center" }); ($("s4-derive").hidden ? $("s4-new") : $("s4-derive")).focus(); }
     return true;
   }
 
@@ -268,8 +268,14 @@
     $("s4-deriving").hidden = !(v.deriving && !v.ready);
     clearTimeout(deriveTimer);
     if (v.deriving && !v.ready) deriveTimer = setTimeout(load, 1500);
-    // it couldn't be made by itself (the node never started, say): why, in one line on the card
-    if (!v.ready && !v.deriving && v.auto_error && !v.auto_off) { $("s4-auto-m").textContent = plain(v.auto_error); $("s4-auto-m").hidden = false; }
+    // when the node wallet's keys aren't here yet: hide "Make it from this wallet's keys", make "Create new" primary,
+    // and don't show that reason in red; only a real failure after a press shows red
+    const noKeys = v.node_keys === false || /keys aren't here yet/i.test(v.auto_error || "");
+    $("s4-derive").hidden = noKeys;
+    $("s4-derive").classList.toggle("primary", !noKeys);
+    $("s4-new").classList.toggle("primary", noKeys);
+    // it couldn't be made by itself (not simply missing node keys): quiet note, never red
+    if (!v.ready && !v.deriving && v.auto_error && !v.auto_off && !noKeys) { $("s4-auto-m").textContent = plain(v.auto_error); $("s4-auto-m").hidden = false; }
     // where this phone's LEZ account came from, and so what brings it back
     $("s4-origin").hidden = !v.ready;
     $("s4-origin").textContent = !v.ready ? "" : v.derived
@@ -681,6 +687,7 @@
     for (const id of ["s4-phrase", "s4-to", "s4-amt", "s4-rm-pin"]) $(id).value = "";
     $("s4-send").hidden = $("s4-recv").hidden = true; $("s4-rm").hidden = $("s4-rm-f").hidden = $("s4-unsure").hidden = true; box.hidden = true;
     $("s4-setup").hidden = $("s4-restore").hidden = $("s4-create").hidden = $("s4-c-bk").hidden = $("s4-bk-needed").hidden = true;
+    $("s4-derive").hidden = false; $("s4-derive").classList.add("primary"); $("s4-new").classList.remove("primary");
     const row = actsRow(); if (row) row.hidden = true;
     if ($("n4-nosign")) $("n4-nosign").hidden = true;
     secure(false);

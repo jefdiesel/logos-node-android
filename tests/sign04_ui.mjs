@@ -142,6 +142,20 @@ await shot("setup-card", "#s4-setup");
 check("the view can't open Receive before there is a wallet (panel says no)", !(await js(`window.SIGN04.panel("recv")`)) && !(await shown("#s4-recv")));
 await js(`window.SIGN04.setup(); true`);
 check("'Set up LEZ first' goes to the card (no phrase box opened)", (await shown("#s4-setup")) && !(await shown("#s4-restore")) && (await js(`document.activeElement && document.activeElement.id === "s4-derive"`)));
+// when the node wallet's keys aren't here yet (fresh phone): hide "Make it from this wallet's keys", make "Create new" primary, no red error
+check("no node keys yet: 'Make it from this wallet's keys' hidden, 'Create new' primary, 'Restore with a phrase' stays, no red line",
+  await js(`(() => { const orig = window.SIGN04.view();
+    window.SIGN04.render(Object.assign({}, orig, { node_keys: false, auto_error: "This wallet's keys aren't here yet: start the node once (Settings → Node), then try again." }));
+    const vis = [...document.querySelectorAll("#s4-setup button")].filter(b => !b.hidden).map(b => b.textContent);
+    const ok1 = document.getElementById("s4-auto-m").hidden && document.getElementById("s4-derive").hidden
+      && document.getElementById("s4-new").classList.contains("primary") && !document.getElementById("s4-derive").classList.contains("primary")
+      && vis.join("|") === "Create new|Restore with a phrase";
+    window.SIGN04.render(Object.assign({}, orig, { node_keys: true, auto_error: "Something else went wrong." }));
+    const ok2 = !document.getElementById("s4-auto-m").hidden && !document.getElementById("s4-auto-m").classList.contains("bad")
+      && !document.getElementById("s4-derive").hidden && document.getElementById("s4-derive").classList.contains("primary")
+      && !document.getElementById("s4-new").classList.contains("primary");
+    window.SIGN04.render(orig);
+    return ok1 && ok2; })()`));
 
 // ---- Create a new wallet, then Cancel: shown once, secured, not copyable; gone after Cancel ----
 const before = bodies.length;

@@ -1985,6 +1985,15 @@ def keystore_public():
         return None
 
 
+def keystore_has_secret():
+    """Whether the node's key file holds the LeaderFunding secret (so a LEZ account can be made from it)."""
+    try:
+        import signer04 as m4
+        return m4.keystore_leader_secret(keystore_text()) is not None
+    except Exception:
+        return False
+
+
 def keystore_location():
     """(path, where it came from): `kms.keystore` from the node's effective config, resolved against the config
     file's folder the way the node does it, or keystore.yaml beside the config when the config doesn't say."""
@@ -4239,6 +4248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # made from the wallet keys in place now (so "Make it from this wallet's keys" brings it back after a Remove)
             df = s4.state()["derived_from"]
             v["derived_current"] = bool(v["derived"]) and (df is None or df == keystore_public())
+            v["node_keys"] = keystore_has_secret()
             return self.reply(200, v)
         if path == "/api/wallet/last-balances":         # the rows' last-read balances, shown until a fresh read lands
             if not self.authed():
@@ -4548,6 +4558,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     code, obj = refused
                     return self.reply(403 if code == 401 else code, obj)      # 401 means "locked" to the page
                 code, obj = s4.remove(current_pk=keystore_public())
+                if code == 200 and isinstance(obj, dict):
+                    obj["node_keys"] = keystore_has_secret()
             elif what == "nft/init":
                 code, obj = s4.nft_init(body)
             elif what == "nft/send":
