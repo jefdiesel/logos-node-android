@@ -255,7 +255,7 @@ class NodeActivity : Activity() {
         }
         box.addView(look.body(name, dim = true, size = 14f).apply { setPadding(0, 0, 0, look.dp(2)) })
         val value = TextView(this).apply {
-            text = "Not known"
+            text = "…"
             setTextColor(look.p.ink)
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
@@ -283,7 +283,7 @@ class NodeActivity : Activity() {
         // 1. The height: the block number, or the last known one while the node's API answers nothing
         val heightCard = look.card().also { content.addView(it, look.cardParams()) }
         heightView = TextView(this).apply {
-            text = "Not known"
+            visibility = View.GONE                          // until the first update: never a lone "Not known" number
             setTextColor(p.ink)
             setTypeface(typeface, Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
@@ -291,7 +291,7 @@ class NodeActivity : Activity() {
         }.also { heightCard.addView(it) }
         heightSub = look.body("blocks on this device", dim = true, size = 14f).apply { visibility = View.GONE }
             .also { heightCard.addView(it) }
-        statusLine = look.live("Checking the node…").apply { setPadding(0, look.dp(8), 0, 0) }.also { heightCard.addView(it) }
+        statusLine = look.live("Checking the node…").also { heightCard.addView(it) }
 
         // 2. The stats
         val statsCard = look.card().apply { setPadding(look.dp(16), look.dp(4), look.dp(16), look.dp(4)) }
@@ -505,8 +505,10 @@ class NodeActivity : Activity() {
         main.post {
             if (isFinishing || isDestroyed) return@post
             heightView.text = cards.big
+            heightView.visibility = View.VISIBLE
             heightView.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (cards.sub != null) 34f else 20f)
             heightSub.visibility = if (cards.sub != null) View.VISIBLE else View.GONE
+            statusLine.setPadding(0, look.dp(8), 0, 0)
             cards.sub?.let { heightSub.text = it }
             if (statusLine.text.toString() != cards.status) statusLine.text = cards.status   // (read out only when it changes)
             stateValue.text = cards.state

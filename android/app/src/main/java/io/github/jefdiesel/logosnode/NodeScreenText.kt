@@ -34,7 +34,7 @@ object NodeScreenText {
             sub = "blocks on this device",
             status = when (word) {
                 "Online" -> "Online: the node is following the chain."
-                "Catching up" -> "Catching up with the network. New blocks a minute shows how fast."
+                "Catching up" -> "Catching up with the network."
                 "Not known" -> "The node is running."
                 else -> "The node is running ($word)."
             },
