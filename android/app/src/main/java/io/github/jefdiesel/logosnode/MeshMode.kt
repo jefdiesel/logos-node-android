@@ -227,6 +227,9 @@ class KeptHotspotTracker(
 
     val hasKeptNetwork: Boolean get() = synchronized(lock) { keptHosted || keptJoined }
 
+    /** Whether the hosted ([hosted] true) or the joined network is kept now. */
+    fun isKept(hosted: Boolean): Boolean = synchronized(lock) { if (hosted) keptHosted else keptJoined }
+
     fun adopt(hosted: Boolean, joined: Boolean) = synchronized(lock) {
         if (hosted) keptHosted = true
         if (joined) keptJoined = true

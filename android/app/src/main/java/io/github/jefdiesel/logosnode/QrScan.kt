@@ -73,3 +73,20 @@ class QrScan(
         }
     }
 }
+
+/**
+ * What the scanner is for: its one line of help above the frame (Jef 2026-12-09). The caller passes the key
+ * (ScanActivity.EXTRA_PURPOSE; the page's window.LogosAndroid.scanQrFor(purpose)); anything else gets the general line.
+ */
+enum class ScanPurpose(val key: String, val help: String) {
+    PAIRING("pairing", "Scan the other phone's pairing code"),
+    SEND("send", "Scan a LEZ Receive code"),
+    MESSAGING("messaging", "Scan a messaging address"),
+    SAFETY("safety", "Scan their safety code"),
+    ANY("any", "Point the camera at a QR code");
+
+    companion object {
+        fun parse(key: String?): ScanPurpose = entries.firstOrNull { it.key == key?.trim()?.lowercase() } ?: ANY
+    }
+}
+

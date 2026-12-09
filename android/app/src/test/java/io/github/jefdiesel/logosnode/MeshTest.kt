@@ -300,7 +300,7 @@ class MeshTest {
             pairedAtMs = 1_700_000_001_000L,
         )
         store.addOrUpdate(unnamed)
-        assertEquals("device ${MeshConnectionCheck.shortId(NODE_B)}", unnamed.displayLabel())
+        assertEquals("Unnamed phone", unnamed.displayLabel())   // no peer ids in names (0.5.57); they are under Details
 
         // Reload from disk
         val reloaded = PairedDeviceStore(file).list()

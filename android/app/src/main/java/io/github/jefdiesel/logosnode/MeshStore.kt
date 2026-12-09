@@ -17,6 +17,10 @@ import java.util.concurrent.atomic.AtomicLong
 class MeshFiles(val dir: File) {
     val modeFile = File(dir, "mode.txt")
     val pairedFile = File(dir, "paired-devices.json")
+    /** Which paired devices are connected now, for the wallet's Settings line (MeshLive; written by the node's process). */
+    val liveFile = File(dir, "live.json")
+    /** What to pick up again after the app restarts (MeshResumeStore). */
+    val resumeFile = File(dir, "resume.json")
 
     fun mkdirs() {
         dir.mkdirs()
@@ -85,6 +89,8 @@ data class PairedDevice(
     val lastSeenMs: Long? = null,
     val nameStatus: NameCheck.Status = if (claimedName != null) NameCheck.Status.NOT_CHECKED else NameCheck.Status.NONE,
     val wakuVerified: Boolean = false,
+    /** The phone's model from its pairing code ("Pixel 8"), when it sent one (0.5.57 and later). */
+    val deviceName: String? = null,
 ) {
     /** Keyed by the two peer ids, never a MAC address. */
     val key: String get() = keyOf(nodeId, wakuId)
@@ -102,10 +108,13 @@ data class PairedDevice(
         }
     }
 
+    /** Its nickname if it has one, else its LNS name claim, else its phone model, else "Unnamed phone". No peer ids. */
+    fun shortName(): String = label.trim().ifEmpty { claimedName?.trim().orEmpty() }
+        .ifEmpty { deviceName?.trim().orEmpty() }.ifEmpty { "Unnamed phone" }
+
     /** Display title: claimed names always show "(not checked yet)" until verified online. */
     fun displayLabel(): String {
-        val base = label.trim().ifEmpty { claimedName?.trim().orEmpty() }
-            .ifEmpty { "device ${MeshConnectionCheck.shortId(nodeId)}" }
+        val base = shortName()
         val claimed = claimedName?.trim()?.takeIf { it.isNotEmpty() } ?: return base
         return when (nameStatus) {
             NameCheck.Status.VERIFIED -> base
@@ -137,6 +146,7 @@ data class PairedDevice(
             lastSeenMs = lastSeenMs,
             nameStatus = nameStatus,
             wakuVerified = false,
+            deviceName = payload.device?.let { MeshQr.cleanDevice(it) },
         )
     }
 }
@@ -196,6 +206,7 @@ class PairedDeviceStore(private val file: File) {
                 pairedAtMs = if (old.pairedAtMs > 0L) old.pairedAtMs else device.pairedAtMs,
                 lastSeenMs = device.lastSeenMs ?: old.lastSeenMs,
                 wakuVerified = nextWakuVerified,
+                deviceName = device.deviceName ?: old.deviceName,
             )
         } else {
             val cleanVerified = device.wakuVerified && device.wakuId != null && MeshQr.isValidBase58PeerId(device.wakuId)
@@ -273,6 +284,7 @@ class PairedDeviceStore(private val file: File) {
         put("paired_at", d.pairedAtMs)
         d.lastSeenMs?.let { put("last_seen", it) }
         put("name_status", d.nameStatus.key)
+        d.deviceName?.let { put("device", it) }
     }
 
     private fun fromJson(o: JSONObject): PairedDevice? {
@@ -298,6 +310,7 @@ class PairedDeviceStore(private val file: File) {
             lastSeenMs = lastSeen,
             nameStatus = status,
             wakuVerified = wakuVerified,
+            deviceName = (o.opt("device") as? String)?.let { MeshQr.cleanDevice(it) },
         )
     }
 
@@ -311,3 +324,55 @@ class PairedDeviceStore(private val file: File) {
         return out
     }
 }
+
+/**
+ * Which paired devices are connected now, for the wallet's Settings > Connections line. The node's process writes
+ * files/mesh/live.json after each mesh sync or refresh ({"at", "node": [...], "waku": [...]}, paired peer ids only); the
+ * wallet's process reads it and names the devices with their current nicknames. Older than [FRESH_MS]: not known.
+ */
+object MeshLive {
+    const val FRESH_MS = 3L * 60_000L
+
+    data class Snapshot(val nodeIds: Set<String>, val wakuIds: Set<String>, val atMs: Long)
+
+    fun toJson(st: MeshSyncState, devices: List<PairedDevice>, nowMs: Long): String {
+        val node = devices.map { it.nodeId }.filter { it in st.connectedNodePeers }
+        val waku = devices.mapNotNull { it.allowedWakuId }.filter { st.wakuRunning && it in st.connectedWakuPeers }
+        return JSONObject().put("at", nowMs).put("node", JSONArray(node)).put("waku", JSONArray(waku)).toString()
+    }
+
+    fun parse(text: String, nowMs: Long): Snapshot? = try {
+        val o = JSONObject(text)
+        val at = o.optLong("at", 0L)
+        if (at <= 0L || nowMs - at > FRESH_MS || at - nowMs > FRESH_MS) null
+        else {
+            fun ids(k: String): Set<String> {
+                val a = o.optJSONArray(k) ?: return emptySet()
+                return (0 until a.length()).mapNotNull { a.opt(it) as? String }.toSet()
+            }
+            Snapshot(ids("node"), ids("waku"), at)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    fun read(file: File, nowMs: Long): Snapshot? = try {
+        if (file.isFile) parse(file.readText(), nowMs) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Writes it only when the connected set changed or the last write is getting old (no write per 3 s refresh). */
+    fun write(file: File, st: MeshSyncState, devices: List<PairedDevice>, nowMs: Long) {
+        try {
+            val prev = read(file, nowMs)
+            val next = toJson(st, devices, nowMs)
+            val nextSnap = parse(next, nowMs)
+            if (prev != null && nextSnap != null && prev.nodeIds == nextSnap.nodeIds && prev.wakuIds == nextSnap.wakuIds &&
+                nowMs - prev.atMs < FRESH_MS / 2) return
+            AtomicFiles.writePrivate(file, next)
+        } catch (_: Exception) {
+        }
+    }
+}
+

@@ -17,7 +17,13 @@ phone. Unofficial community work, testnet only.
   settings from a labelled row at its end (Wallet settings: Names, Hide balances; Messages settings), ending in "All
   settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`): its gear opens a small menu,
   Browser settings or All settings (main Settings, back in the wallet as an activity result). Connections (the local
-  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. In the app, Settings >
+  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. Connections and Pair a
+  device (0.5.57) draw in the app's look (`AppLook.kt`: BrowserPalette, light/dark from the page's Appearance via
+  `files/appearance.txt`); their words are in `MeshText.kt`, the per-mode cards in `MeshCards` (hosting a hotspot only
+  under Bridge), nicknames are `PairedDevice.label` (fallback: LNS claim, then the phone model sent as `dev` in the
+  pairing code). After an app restart `MeshResume.kt` + `files/mesh/resume.json` restart the host's hotspot (new
+  name: the other phone scans once) or rejoin the saved hotspot (joiner); `files/mesh/live.json` feeds Settings >
+  Connections' line. The scanner (`ScanActivity`) takes a purpose (`ScanPurpose`; the page calls `scanQrFor`). In the app, Settings >
   Node opens the native Node screen at once (the node icon still opens the web Node page); the Node screen's "Mobile
   mode" button comes back to the web Settings > Node page, where Mobile mode lives (a result to WalletActivity). The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
   lookups (Messages, sending to a name) read the LNS registry on LEZ 0.4 (`lns_registry` in `lez04.json`) through

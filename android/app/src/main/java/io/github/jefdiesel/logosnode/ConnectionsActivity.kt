@@ -3,17 +3,15 @@ package io.github.jefdiesel.logosnode
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -25,8 +23,10 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Connections screen: mode selector (Online / Mesh only / Bridge), private Wi-Fi status,
- * live paired devices (rename / remove), and "Pair a device".
+ * Connections screen, in the app's look (AppLook: the web app's colours, light or dark as Settings > Appearance chose):
+ * a top bar with Back; Mode as three cards (Online / Mesh only / Bridge); the paired devices, one row each (its name,
+ * connected now or not, each node's state; tap for Rename, Remove and the peer ids); the card for the chosen mode (the
+ * hotspot under Bridge, the paired phone's hotspot under Mesh only, MeshCards); "Pair a new device"; the status last.
  * Uses the process-wide [NodeService.mesh] singleton and coalesced sync queue.
  */
 class ConnectionsActivity : Activity() {
@@ -43,24 +43,33 @@ class ConnectionsActivity : Activity() {
     private lateinit var meshFiles: MeshFiles
     private lateinit var pairedStore: PairedDeviceStore
     private lateinit var controller: MeshController
+    private lateinit var look: AppLook
 
-    private lateinit var content: ScrollView
+    private lateinit var content: LinearLayout
     private lateinit var lockedNote: TextView
     private val controls = mutableListOf<View>()
     private var dialog: AlertDialog? = null
 
-    private val modeButtons = LinkedHashMap<MeshMode, RadioButton>()
+    private val modeCards = LinkedHashMap<MeshMode, AppLook.Choice>()
     private lateinit var modeNoteView: TextView
-    private lateinit var networkView: TextView
-    private lateinit var privateWifiSwitch: Switch
-    private lateinit var hotspotStopButton: Button
-    private lateinit var statusView: TextView
     private lateinit var feedbackView: TextView
-    private lateinit var reconnectButton: Button
+    private lateinit var devicesCard: LinearLayout
+    private lateinit var hostCard: LinearLayout
+    private lateinit var hostText: TextView
+    private lateinit var hostButton: Button
+    private lateinit var joinCard: LinearLayout
+    private lateinit var joinText: TextView
+    private lateinit var joinButton: Button
+    private lateinit var wifiCard: LinearLayout
+    private lateinit var wifiText: TextView
+    private lateinit var privateWifiSwitch: Switch
     private lateinit var pairButton: Button
-    private lateinit var devicesContainer: LinearLayout
+    private lateinit var statusView: TextView
+    private lateinit var reconnectButton: Button
 
     private var syncingUi = false
+    /** The mode card shown as chosen. */
+    private var shownMode = MeshMode.DEFAULT
     private var busy = false
     private var visible = false
     private var launchingChild = false
@@ -104,10 +113,13 @@ class ConnectionsActivity : Activity() {
         meshFiles = mesh.meshFiles
         pairedStore = mesh.pairedStore
         controller = mesh.controller
+        look = AppLook(this)
 
-        content = layout().also { Insets.pad(it) }
+        val root = layout()
+        Insets.pad(root)
+        look.applyWindow(root)
         content.visibility = View.INVISIBLE
-        setContentView(content)
+        setContentView(root)
         runAction {
             val screen = gate.enter()
             val list = pairedStore.list()
@@ -130,9 +142,11 @@ class ConnectionsActivity : Activity() {
         launchingChild = false
         if (::pairButton.isInitialized) {
             pairButton.isEnabled = !busy
-            pairButton.text = "Pair a device"
+            pairButton.text = PAIR_LABEL
         }
         MeshWifi.addStateListener(wifiStateListener)
+        // in front now: a hotspot or join Android refused in the background after a restart is tried again
+        mesh.resumeIfNeeded("Connections opened")
         runAction {
             val screen = gate.enter()
             val list = pairedStore.list()
@@ -200,6 +214,7 @@ class ConnectionsActivity : Activity() {
                 controls.forEach { it.visibility = View.VISIBLE }
                 lockedNote.visibility = View.GONE
                 content.visibility = View.VISIBLE
+                renderCards()                              // the mode-specific cards show only for their mode
             }
         }
     }
@@ -227,101 +242,117 @@ class ConnectionsActivity : Activity() {
         }
     }
 
-    private fun layout(): ScrollView {
-        val dp = resources.displayMetrics.density
-        val pad = (16 * dp).toInt()
-        val column = LinearLayout(this).apply {
+    private fun layout(): LinearLayout {
+        val p = look.p
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(look.bar("Connections") { finish() }, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding(look.dp(16), look.dp(12), look.dp(16), look.dp(32))
         }
-        fun text(size: Float, value: String = "") = TextView(this).apply {
-            textSize = size
-            text = value
-            setPadding(0, pad / 2, 0, pad / 2)
-            setTextIsSelectable(true)
-        }
-        fun control(v: View) = v.also { controls += it; column.addView(it) }
+        fun control(v: View, lp: LinearLayout.LayoutParams = LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP)) =
+            v.also { controls += it; content.addView(it, lp) }
 
-        column.addView(text(22f, "Connections"))
-        lockedNote = text(
-            14f,
-            "The wallet is locked, so connection controls are hidden. Go back and unlock the wallet to use them.",
-        ).apply { visibility = View.GONE }.also { column.addView(it) }
+        lockedNote = look.body("The wallet is locked, so connection controls are hidden. Go back and unlock the wallet to use them.")
+            .apply { visibility = View.GONE }.also { content.addView(it) }
 
-        control(text(18f, "Mode"))
+        // 1. Mode
+        control(look.section("Mode"))
         for (mode in MeshMode.entries) {
-            val rb = RadioButton(this).apply {
-                text = mode.label
-                textSize = 16f
-                setOnClickListener {
-                    if (!syncingUi) selectMode(mode)
-                }
-            }
-            modeButtons[mode] = rb
-            control(rb)
-            val desc = TextView(this).apply {
-                text = mode.summary
-                textSize = 13f
-                setPadding((32 * dp).toInt(), 0, 0, (10 * dp).toInt())
-            }
-            control(desc)
+            val choice = look.choice(mode.label, modeLine(mode)) { if (!syncingUi) selectMode(mode) }
+            modeCards[mode] = choice
+            control(choice.view, look.cardParams(bottomDp = 10))
         }
-        modeNoteView = text(13f).apply { visibility = View.GONE }.also { control(it) }
+        modeNoteView = look.body(dim = true, size = 14f).apply { visibility = View.GONE }.also { control(it) }
+        feedbackView = look.live().apply { visibility = View.GONE }.also { control(it) }
 
-        control(text(18f, "Local Wi-Fi"))
-        networkView = text(14f).also { control(it) }
+        // 2. Paired devices
+        control(look.section("Paired devices"))
+        devicesCard = look.card().apply { setPadding(look.dp(14), look.dp(4), look.dp(14), look.dp(4)) }
+            .also { control(it, look.cardParams()) }
+
+        // 3. The chosen mode's card: the hotspot (Bridge), the paired phone's hotspot (Mesh only), a private Wi-Fi
+        hostCard = look.card().also { control(it, look.cardParams()) }
+        hostCard.addView(look.heading("Hotspot on this phone"))
+        hostText = look.body().also { hostCard.addView(it) }
+        hostButton = look.primary("Start hotspot").apply { setOnClickListener { onHostButton() } }
+            .also { hostCard.addView(it, look.buttonParams()) }
+
+        joinCard = look.card().also { control(it, look.cardParams()) }
+        joinCard.addView(look.heading("Paired phone's hotspot"))
+        joinText = look.body().also { joinCard.addView(it) }
+        joinButton = look.primary("Scan its code").apply { setOnClickListener { onJoinButton() } }
+            .also { joinCard.addView(it, look.buttonParams()) }
+
+        wifiCard = look.card().also { control(it, look.cardParams()) }
+        wifiCard.addView(look.heading("This Wi-Fi"))
+        wifiText = look.body().also { wifiCard.addView(it) }
         privateWifiSwitch = Switch(this).apply {
             text = "This Wi-Fi is private (allow mesh)"
-            visibility = View.GONE
-            setOnCheckedChangeListener { _, on ->
-                if (!syncingUi) togglePrivateWifi(on)
-            }
-        }.also { control(it) }
-        hotspotStopButton = Button(this).apply {
-            text = "Stop hotspot"
-            visibility = View.GONE
-            setOnClickListener { stopOrLeaveHotspot() }
-        }.also { control(it) }
+            setTextColor(p.ink)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            minHeight = look.dp(52)
+            thumbTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(p.accent, p.fieldLine))
+            trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(p.accent, p.line))
+            setOnCheckedChangeListener { _, on -> if (!syncingUi) togglePrivateWifi(on) }
+        }.also { wifiCard.addView(it, look.buttonParams(4)) }
 
-        control(text(18f, "Status"))
-        statusView = text(14f).also { control(it) }
-        feedbackView = text(14f).apply { visibility = View.GONE }.also { control(it) }
-        reconnectButton = Button(this).apply {
-            text = "Reconnect paired devices"
-            setOnClickListener { reconnectNow() }
-        }.also { control(it) }
-        control(
-            text(
-                13f,
-                "Reconnect works on a lasting private Wi-Fi. A pair made over a phone hotspot needs a new scan " +
-                    "next time because Android gives each hotspot a new name and password.",
-            )
-        )
+        // 4. Pair a new device
+        pairButton = look.primary(PAIR_LABEL).apply {
+            setOnClickListener { openPairing(this, PAIR_LABEL) }
+        }.also { control(it, look.buttonParams(4)) }
 
-        control(text(18f, "Paired devices"))
-        pairButton = Button(this).apply {
-            text = "Pair a device"
-            setOnClickListener {
-                if (busy) return@setOnClickListener
-                isEnabled = false
-                text = "Opening…"
-                guarded(
-                    onDenied = {
-                        isEnabled = !busy
-                        text = "Pair a device"
-                    },
-                ) {
-                    launchingChild = true
-                    startActivity(Intent(this@ConnectionsActivity, MeshPairActivity::class.java))
-                }
-            }
-        }.also { control(it) }
-        devicesContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, pad / 2, 0, pad)
-        }.also { control(it) }
+        // 5. Status, last
+        control(look.section("Status"), LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP).apply { topMargin = look.dp(14) })
+        val statusCard = look.card().also { control(it, look.cardParams()) }
+        statusView = look.live().also { statusCard.addView(it) }
+        reconnectButton = look.secondary("Reconnect paired devices").apply { setOnClickListener { reconnectNow() } }
+            .also { statusCard.addView(it, look.buttonParams()) }
+        statusCard.addView(look.body(
+            "Reconnect works on a lasting private Wi-Fi, or while the same hotspot is still up. When a phone starts its " +
+                "hotspot again it gets a new name from Android, so the other phone scans its new code once.",
+            dim = true, size = 13f,
+        ))
 
-        return ScrollView(this).apply { addView(column, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        root.addView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(content, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        }, LinearLayout.LayoutParams(AppLook.MATCH, 0, 1f))
+        return root
+    }
+
+    private fun modeLine(mode: MeshMode): String = when (mode) {
+        MeshMode.ONLINE -> "The internet only, like any app."
+        MeshMode.MESH_ONLY -> "No internet: only your paired phones, nearby."
+        MeshMode.BRIDGE -> "The internet, and hosts a hotspot for your paired phones."
+    }
+
+    /** Opens Pair a device (optionally starting the hotspot or the scanner at once there). */
+    private fun openPairing(button: Button, label: String, extra: String? = null) {
+        if (busy) return
+        button.isEnabled = false
+        button.text = "Opening…"
+        guarded(
+            onDenied = {
+                button.isEnabled = !busy
+                button.text = label
+            },
+        ) {
+            launchingChild = true
+            val i = Intent(this, MeshPairActivity::class.java)
+            if (extra != null) i.putExtra(extra, true)
+            startActivity(i)
+        }
+    }
+
+    private fun onHostButton() {
+        if (MeshWifi.isHostingHotspot) stopOrLeaveHotspot(host = true)
+        else openPairing(hostButton, "Start hotspot", MeshPairActivity.EXTRA_START_HOTSPOT)
+    }
+
+    private fun onJoinButton() {
+        if (MeshWifi.isJoinedHotspot) stopOrLeaveHotspot(host = false)
+        else openPairing(joinButton, "Scan its code", MeshPairActivity.EXTRA_SCAN)
     }
 
     private fun selectMode(mode: MeshMode) {
@@ -337,6 +368,7 @@ class ConnectionsActivity : Activity() {
         }
         val needsNodeRestart = MeshMode.requiresNodeRestart(prev, mode) && NodeService.active
         setBusy(true, if (needsNodeRestart) "Restarting the node…" else "Applying ${mode.label}…")
+        renderModeSelection(mode, currentState())          // the card shows chosen at once
         guarded(
             onDenied = {
                 setBusy(false, null)
@@ -346,6 +378,7 @@ class ConnectionsActivity : Activity() {
             runAction {
                 try {
                     meshFiles.writeMode(mode)
+                    if (mode == MeshMode.ONLINE) mesh.forgetResume("Online chosen")
                     if (needsNodeRestart) {
                         startForegroundService(
                             Intent(this, NodeService::class.java)
@@ -434,26 +467,28 @@ class ConnectionsActivity : Activity() {
         }
     }
 
-    private fun stopOrLeaveHotspot() {
+    private fun stopOrLeaveHotspot(host: Boolean) {
         if (busy) return
-        val wasHost = MeshWifi.isHostingHotspot
-        hotspotStopButton.isEnabled = false
-        hotspotStopButton.text = if (wasHost) "Stopping…" else "Leaving…"
-        setBusy(true, if (wasHost) "Stopping hotspot…" else "Leaving hotspot…")
+        val button = if (host) hostButton else joinButton
+        val idle = if (host) "Stop hotspot" else "Leave hotspot"
+        button.isEnabled = false
+        button.text = if (host) "Stopping…" else "Leaving…"
+        setBusy(true, if (host) "Stopping the hotspot…" else "Leaving the hotspot…")
         guarded(
             onDenied = {
-                hotspotStopButton.text = if (wasHost) "Stop hotspot" else "Leave hotspot"
+                button.text = idle
                 setBusy(false, null)
             },
         ) {
             runAction {
-                mesh.clearKeptPairingNetwork(hosted = wasHost, joined = !wasHost)
-                if (wasHost) MeshWifi.stopHotspot() else MeshWifi.leaveHotspot(this)
+                mesh.forgetResume(if (host) "hotspot stopped by the person" else "hotspot left by the person")
+                mesh.clearKeptPairingNetwork(hosted = host, joined = !host)
+                if (host) MeshWifi.stopHotspot() else MeshWifi.leaveHotspot(this)
                 requestServiceSync("hotspot closed") { st ->
                     val list = pairedStore.list()
                     main.post {
                         if (isFinishing || isDestroyed) return@post
-                        setBusy(false, if (wasHost) "Private hotspot stopped." else "Disconnected from peer hotspot.")
+                        setBusy(false, if (host) "Hotspot stopped." else "Left the paired phone's hotspot.")
                         renderAll(st, list)
                     }
                 }
@@ -475,7 +510,7 @@ class ConnectionsActivity : Activity() {
             requestServiceSync("manual reconnect") { st ->
                 val list = pairedStore.list()
                 val msg = buildSyncResultMessage(
-                    if (st.connectedNodePeers.isEmpty()) "Checked peers. No paired devices connected yet." else "Updated peer connections.",
+                    if (MeshStatusText.nearbyNodes(list, st) == 0) "Checked. No paired device is connected yet." else "Updated the connections.",
                     st,
                 )
                 main.post {
@@ -488,79 +523,96 @@ class ConnectionsActivity : Activity() {
         }
     }
 
-    private fun confirmRename(device: PairedDevice, renameBtn: Button) {
+    /** Tap on a device: its state, Rename, Remove, and its peer ids behind "Details". */
+    private fun openDevice(device: PairedDevice) {
         if (busy) return
-        renameBtn.isEnabled = false
-        renameBtn.text = "Opening…"
-        guarded(
-            onDenied = {
-                renameBtn.text = "Rename"
-                renameBtn.isEnabled = !busy
-            },
-        ) {
-            renameBtn.text = "Rename"
-            renameBtn.isEnabled = !busy
-            val input = EditText(this).apply {
-                setText(device.label.ifEmpty { device.claimedName.orEmpty() })
-                hint = "Device name"
-                setSingleLine(true)
+        guarded {
+            val st = currentState()
+            val row = MeshStatusText.deviceRow(device, st)
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(look.dp(22), look.dp(4), look.dp(22), look.dp(4))
+            }
+            box.addView(look.body(listOf(row.connection, row.node, row.messaging).joinToString("\n")))
+            val rename = look.secondary("Rename").also { box.addView(it, look.buttonParams()) }
+            val remove = look.secondary("Remove").apply { setTextColor(look.p.bad) }.also { box.addView(it, look.buttonParams(10)) }
+            val details = look.body(device.peerSummary().replace("  ·  ", "\n"), dim = true, size = 13f).apply {
+                typeface = Typeface.MONOSPACE
+                setTextIsSelectable(true)
+                visibility = View.GONE
+            }
+            val detailsButton = look.secondary("Details").also { box.addView(it, look.buttonParams(10)) }
+            box.addView(details)
+            detailsButton.setOnClickListener {
+                val open = details.visibility != View.VISIBLE
+                details.visibility = if (open) View.VISIBLE else View.GONE
+                detailsButton.text = if (open) "Hide details" else "Details"
             }
             dialog?.dismiss()
-            dialog = AlertDialog.Builder(this)
-                .setTitle("Rename device")
-                .setView(input)
+            val d = AlertDialog.Builder(this)
+                .setCustomTitle(look.dialogTitle(row.name))
+                .setView(ScrollView(this).apply { addView(box) })
+                .setNegativeButton("Close", null)
+                .create()
+            rename.setOnClickListener { d.dismiss(); confirmRename(device) }
+            remove.setOnClickListener { d.dismiss(); confirmRemove(device) }
+            dialog = look.show(d)
+        }
+    }
+
+    private fun confirmRename(device: PairedDevice) {
+        if (busy) return
+        guarded {
+            val input = look.field("Nickname").apply {
+                setText(device.label.ifEmpty { device.shortName().takeIf { it != "Unnamed phone" }.orEmpty() })
+                setSelection(text.length)
+            }
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(look.dp(22), look.dp(8), look.dp(22), look.dp(4))
+                addView(input, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+                addView(look.body("Only on this phone. Empty: its device name.", dim = true, size = 13f))
+            }
+            dialog?.dismiss()
+            dialog = look.show(AlertDialog.Builder(this)
+                .setCustomTitle(look.dialogTitle("Rename ${device.shortName()}"))
+                .setView(box)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save") { _, _ ->
                     val newName = input.text.toString().trim()
-                    setBusy(true, "Saving name…")
+                    setBusy(true, "Saving the name…")
                     guarded(onDenied = { setBusy(false, null) }) {
                         runAction {
                             val ok = pairedStore.rename(device.nodeId, device.wakuId, newName)
                             val list = pairedStore.list()
                             main.post {
                                 if (isFinishing || isDestroyed) return@post
-                                setBusy(false, if (ok) "Device renamed." else "Device not found.")
+                                setBusy(false, if (ok) "Saved." else "That device isn't paired any more.")
                                 renderAll(currentState(), list)
                             }
                         }
                     }
                 }
-                .show()
+                .create())
         }
     }
 
-    private fun confirmRemove(device: PairedDevice, removeBtn: Button) {
+    private fun confirmRemove(device: PairedDevice) {
         if (busy) return
-        removeBtn.isEnabled = false
-        removeBtn.text = "Opening…"
-        guarded(
-            onDenied = {
-                removeBtn.text = "Remove"
-                removeBtn.isEnabled = !busy
-            },
-        ) {
-            removeBtn.text = "Remove"
-            removeBtn.isEnabled = !busy
+        guarded {
             dialog?.dismiss()
-            dialog = AlertDialog.Builder(this)
-                .setTitle("Remove ${device.displayLabel()}?")
-                .setMessage("This device will be removed from your paired list and blocked on both nodes in Mesh modes.")
+            dialog = look.show(AlertDialog.Builder(this)
+                .setCustomTitle(look.dialogTitle("Remove ${device.shortName()}?"))
+                .setMessage("It leaves your paired list, and in Mesh only and Bridge both nodes refuse it until you pair again.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Remove") { _, _ ->
-                    removeBtn.isEnabled = false
-                    removeBtn.text = "Removing…"
-                    setBusy(true, "Removing device and updating nodes…")
-                    guarded(
-                        onDenied = {
-                            removeBtn.text = "Remove"
-                            setBusy(false, null)
-                        },
-                    ) {
+                    setBusy(true, "Removing it and updating the nodes…")
+                    guarded(onDenied = { setBusy(false, null) }) {
                         runAction {
                             pairedStore.remove(device.nodeId, device.wakuId)
                             requestServiceSync("pair removed") { st ->
                                 val list = pairedStore.list()
-                                val msg = buildSyncResultMessage("Device removed and allowed list updated.", st)
+                                val msg = buildSyncResultMessage("Removed.", st)
                                 main.post {
                                     if (isFinishing || isDestroyed) return@post
                                     setBusy(false, msg)
@@ -570,7 +622,7 @@ class ConnectionsActivity : Activity() {
                         }
                     }
                 }
-                .show()
+                .create())
         }
     }
 
@@ -578,6 +630,7 @@ class ConnectionsActivity : Activity() {
         val wakuRunning = NodeService.messaging?.running == true
         val st = controller.refreshConnected(wakuRunning)
         NodeService.meshStatus = st
+        mesh.publishLive(st)
         val list = pairedStore.list()
         main.post { renderAll(st, list) }
     }
@@ -593,11 +646,12 @@ class ConnectionsActivity : Activity() {
         busy = isBusy
         reconnectButton.isEnabled = !isBusy
         pairButton.isEnabled = !isBusy
-        hotspotStopButton.isEnabled = !isBusy
+        hostButton.isEnabled = !isBusy
+        joinButton.isEnabled = !isBusy
         privateWifiSwitch.isEnabled = !isBusy
         val allowed = currentState().meshModesAllowed
-        for ((mode, rb) in modeButtons) {
-            rb.isEnabled = !isBusy && (mode == MeshMode.ONLINE || allowed)
+        for ((mode, card) in modeCards) {
+            card.set(selected = mode == shownMode, enabled = !isBusy && (mode == MeshMode.ONLINE || allowed))
         }
         if (!message.isNullOrBlank()) {
             feedbackView.text = message
@@ -610,14 +664,13 @@ class ConnectionsActivity : Activity() {
         return if (issues.isEmpty()) base else "$base\n${issues.joinToString("\n")}"
     }
 
-    private fun renderModeSelection(savedMode: MeshMode, st: MeshSyncState) {
+    private fun renderModeSelection(shown: MeshMode, st: MeshSyncState) {
         syncingUi = true
         val allowed = st.meshModesAllowed
         // When gate is unsupported, MeshController already saved ONLINE and turned the gate off.
-        val shownMode = if (allowed) savedMode else MeshMode.ONLINE
-        for ((mode, rb) in modeButtons) {
-            rb.isChecked = (mode == shownMode)
-            rb.isEnabled = !busy && (mode == MeshMode.ONLINE || allowed)
+        shownMode = if (allowed) shown else MeshMode.ONLINE
+        for ((mode, card) in modeCards) {
+            card.set(selected = mode == shownMode, enabled = !busy && (mode == MeshMode.ONLINE || allowed))
         }
         syncingUi = false
         val unsupported = listOfNotNull(
@@ -625,141 +678,126 @@ class ConnectionsActivity : Activity() {
             if (st.wakuRunning && !st.wakuGateSupported) st.wakuMessage ?: MeshWaku.UNSUPPORTED_MESSAGE else null,
         )
         if (unsupported.isNotEmpty()) {
-            modeNoteView.text = unsupported.joinToString("\n") + "\nMesh modes are disabled."
+            modeNoteView.text = unsupported.joinToString("\n") + "\nMesh only and Bridge are off."
             modeNoteView.visibility = View.VISIBLE
         } else {
             modeNoteView.visibility = View.GONE
         }
     }
 
-    private fun renderAll(st: MeshSyncState, devices: List<PairedDevice>) {
-        if (isFinishing || isDestroyed) return
-        renderModeSelection(meshFiles.readMode(), st)
-
-        // Network / private Wi-Fi section
+    /** Shows only the cards the chosen mode needs (MeshCards), and fills them. */
+    private fun renderCards() {
+        if (gate.screen != NodeGate.Screen.FULL) return
+        val mode = meshFiles.readMode()
         val hosting = MeshWifi.hotspotWifi
         val joined = MeshWifi.joinedWifi
         val onWifi = MeshWifi.isOnWifi(this)
-        val ssid = if (onWifi) MeshWifi.currentWifiSsid(this) else null
-        syncingUi = true
-        when {
-            hosting != null -> {
-                networkView.text = "Hosting private hotspot: ${hosting.ssid}. Mesh is active on this hotspot. " +
-                    "Next time, scan a new QR code because Android gives each hotspot a new name and password."
-                privateWifiSwitch.visibility = View.GONE
-                hotspotStopButton.text = "Stop hotspot"
-                hotspotStopButton.visibility = View.VISIBLE
-            }
-            joined != null -> {
-                networkView.text = "Connected to peer hotspot: ${joined.ssid}. Mesh is active on this hotspot. " +
-                    "Next time, scan a new QR code because Android gives each hotspot a new name and password."
-                privateWifiSwitch.visibility = View.GONE
-                hotspotStopButton.text = "Leave hotspot"
-                hotspotStopButton.visibility = View.VISIBLE
-            }
-            onWifi -> {
-                val marked = MeshWifi.isCurrentWifiMarkedPrivate(this)
-                networkView.text = if (ssid != null) {
-                    "On Wi-Fi \"$ssid\". Mesh is offered only on a private hotspot or a Wi-Fi you mark as private."
-                } else {
-                    "On Wi-Fi. Mesh is offered only on a private hotspot or a Wi-Fi you mark as private."
-                }
-                privateWifiSwitch.isChecked = marked
-                privateWifiSwitch.visibility = View.VISIBLE
-                hotspotStopButton.visibility = View.GONE
-            }
-            else -> {
-                networkView.text = "Not on Wi-Fi. Start a private hotspot in Pair a device, or connect to a private Wi-Fi."
-                privateWifiSwitch.visibility = View.GONE
-                hotspotStopButton.visibility = View.GONE
-            }
-        }
-        syncingUi = false
+        val v = MeshCards.visible(mode, hosting != null, joined != null, onWifi)
+        val resume = mesh.resumeStore.read()
+        val resumeLine = mesh.resumeLine(currentState())
 
-        // Status section
-        val statusLines = mutableListOf<String>()
-        statusLines += "Blockchain node: " + (st.nodeMessage ?: "gate ${st.mode.gateMode}, ${st.connectedNodePeers.size} peer(s) connected")
-        statusLines += if (st.wakuRunning) {
-            "Messaging node: " + (st.wakuMessage ?: "gate ${st.mode.gateMode}, ${st.connectedWakuPeers.size} peer(s) connected")
+        hostCard.visibility = if (v.hostCard) View.VISIBLE else View.GONE
+        if (hosting != null) {
+            hostText.text = "Hosting \"${hosting.ssid}\". A paired phone joins it by scanning this phone's code in " +
+                "$PAIR_LABEL." + (if (resumeLine != null && resume?.role == MeshResumeRecord.Role.HOST) "\n$resumeLine" else "")
+            restyle(hostButton, primary = false, label = "Stop hotspot")
         } else {
-            "Messaging node: off"
+            hostText.text = (if (resumeLine != null && resume?.role == MeshResumeRecord.Role.HOST) "$resumeLine\n" else "") +
+                "Start a private hotspot so your paired phones can join it. Android gives it a new name each time it starts."
+            restyle(hostButton, primary = true, label = "Start hotspot")
         }
-        st.dialMessage?.let { statusLines += it }
-        val restartMsg = NodeService.meshRestartMessage
-        if (restartMsg != null) {
-            statusLines += restartMsg
-            if (!busy && feedbackView.visibility == View.VISIBLE &&
-                feedbackView.text.toString().contains("Restarting the node")
-            ) {
-                feedbackView.text = "Mode set to ${meshFiles.readMode().label}."
-            }
-        }
-        pairedStore.lastError?.let { statusLines += it }
-        statusView.text = statusLines.joinToString("\n")
+        hostButton.visibility = if (hosting != null || v.hostStart) View.VISIBLE else View.GONE
 
-        // Paired devices list
+        joinCard.visibility = if (v.joinCard) View.VISIBLE else View.GONE
+        val peer = resume?.takeIf { it.role == MeshResumeRecord.Role.JOINER }?.peer?.ifBlank { null }
+        if (joined != null) {
+            joinText.text = (if (peer != null) "On $peer's hotspot (\"${joined.ssid}\")." else "On a paired phone's hotspot (\"${joined.ssid}\").")
+            restyle(joinButton, primary = false, label = "Leave hotspot")
+        } else {
+            joinText.text = resumeLine?.takeIf { resume?.role == MeshResumeRecord.Role.JOINER }
+                ?: "Not on a paired phone's hotspot. Scan the code of the phone that hosts one (it hosts in Bridge)."
+            restyle(joinButton, primary = true, label = if (resume?.needsScan == true) "Scan the new code" else "Scan its code")
+        }
+
+        wifiCard.visibility = if (v.privateWifi) View.VISIBLE else View.GONE
+        if (v.privateWifi) {
+            val ssid = MeshWifi.currentWifiSsid(this)
+            wifiText.text = (if (ssid != null) "On Wi-Fi \"$ssid\". " else "On Wi-Fi. ") +
+                "Mesh works here only if you mark this Wi-Fi as private (your own, not a café's)."
+            syncingUi = true
+            privateWifiSwitch.isChecked = MeshWifi.isCurrentWifiMarkedPrivate(this)
+            syncingUi = false
+        }
+    }
+
+    private fun restyle(b: Button, primary: Boolean, label: String) {
+        if (b.text.toString().endsWith("…") && busy) return   // a press in progress keeps its own words
+        val model = if (primary) look.primary(label) else look.secondary(label)
+        b.background = model.background
+        b.setTextColor(model.textColors)
+        b.text = label
+    }
+
+    private fun renderAll(st: MeshSyncState, devices: List<PairedDevice>) {
+        if (isFinishing || isDestroyed) return
+        renderModeSelection(meshFiles.readMode(), st)
+        renderCards()
+
+        // Status: the plain counts, then anything waiting or wrong
+        val restartMsg = NodeService.meshRestartMessage
+        if (restartMsg != null && !busy && feedbackView.visibility == View.VISIBLE &&
+            feedbackView.text.toString().contains("Restarting the node")
+        ) {
+            feedbackView.text = "Mode set to ${meshFiles.readMode().label}."
+        }
+        statusView.text = MeshStatusText.statusLines(
+            st, devices, restartMessage = restartMsg, storeError = pairedStore.lastError, resumeLine = mesh.resumeLine(st),
+        ).joinToString("\n")
+
         renderDevices(devices, st)
     }
 
     private fun renderDevices(devices: List<PairedDevice>, st: MeshSyncState) {
-        val dp = resources.displayMetrics.density
-        devicesContainer.removeAllViews()
+        val p = look.p
+        devicesCard.removeAllViews()
         if (devices.isEmpty()) {
-            devicesContainer.addView(TextView(this).apply {
-                text = "No paired devices yet."
-                textSize = 14f
-                setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
+            devicesCard.addView(look.body("No paired devices yet. Pair one below.", dim = true).apply {
+                setPadding(0, look.dp(14), 0, look.dp(14))
             })
             return
         }
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-        for (d in devices) {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(0, (10 * dp).toInt(), 0, (10 * dp).toInt())
-            }
-            val nodeConn = d.nodeId in st.connectedNodePeers
-            val wakuConn = !d.wakuId.isNullOrBlank() && d.wakuId in st.connectedWakuPeers
-            val statusLine = when {
-                nodeConn && (!st.wakuRunning || d.wakuId.isNullOrBlank() || wakuConn) -> "Connected"
-                nodeConn -> "Connected (blockchain node only)"
-                wakuConn -> "Connected (messaging node only)"
-                d.lastSeenMs != null -> "Not connected · last seen ${fmt.format(Date(d.lastSeenMs))}"
-                else -> "Not connected · not seen yet"
-            }
-            row.addView(TextView(this).apply {
-                text = d.displayLabel()
-                textSize = 16f
+        val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.US)
+        devices.forEachIndexed { i, d ->
+            if (i > 0) devicesCard.addView(look.divider(), look.dividerParams())
+            val row = MeshStatusText.deviceRow(d, st)
+            val v = look.row { openDevice(d) }
+            val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            head.addView(TextView(this).apply {
+                text = row.name
+                setTextColor(p.ink)
                 setTypeface(typeface, Typeface.BOLD)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            }, LinearLayout.LayoutParams(0, AppLook.WRAP, 1f))
+            head.addView(TextView(this).apply {
+                text = "›"
+                setTextColor(p.dim)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             })
-            row.addView(TextView(this).apply {
-                text = statusLine
-                textSize = 14f
-                setPadding(0, (2 * dp).toInt(), 0, (2 * dp).toInt())
+            v.addView(head)
+            v.addView(look.body(row.connection, size = 15f).apply {
+                if (row.connectedNow) setTypeface(typeface, Typeface.BOLD)
             })
-            row.addView(TextView(this).apply {
-                text = d.peerSummary()
-                textSize = 12f
-                typeface = Typeface.MONOSPACE
-            })
-            val actions = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, (4 * dp).toInt(), 0, 0)
+            v.addView(look.body(row.node + "\n" + row.messaging, dim = true, size = 14f))
+            if (!row.connectedNow && d.lastSeenMs != null) {
+                v.addView(look.body("Last seen ${fmt.format(Date(d.lastSeenMs))}", dim = true, size = 13f))
             }
-            val renameBtn = Button(this).apply {
-                text = "Rename"
-                isEnabled = !busy
-            }
-            renameBtn.setOnClickListener { confirmRename(d, renameBtn) }
-            actions.addView(renameBtn)
-            val removeBtn = Button(this).apply {
-                text = "Remove"
-                isEnabled = !busy
-            }
-            removeBtn.setOnClickListener { confirmRemove(d, removeBtn) }
-            actions.addView(removeBtn)
-            row.addView(actions)
-            devicesContainer.addView(row)
+            v.contentDescription = row.lines.joinToString(". ") + ". Tap to rename or remove."
+            devicesCard.addView(v, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
         }
+    }
+
+    private companion object {
+        const val PAIR_LABEL = "Pair a new device"
     }
 }

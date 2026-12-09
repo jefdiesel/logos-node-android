@@ -913,6 +913,7 @@ function connState1() {
   if (!bridgeHas("meshState")) return "";
   let st = null; try { st = JSON.parse(window.LogosAndroid.meshState()); } catch (e) {}
   if (!st || typeof st.mode !== "string") return "";
+  if (typeof st.line === "string" && st.line) return st.line.slice(0, 120);   // "Mesh only · Pixel8 connected" (app 0.5.57+)
   const n = Number(st.paired) || 0;
   return st.mode + " · " + (n ? n + " paired device" + (n === 1 ? "" : "s") : "no paired devices");
 }
@@ -1185,7 +1186,12 @@ function startScan(handler) {
   const was = scanHandler; scanHandler = null;
   if (was && was.end) try { was.end(); } catch (e) {}   // a scan started again: the earlier one ends here
   scanHandler = handler;
-  try { window.LogosAndroid.scanQr(); return true; } catch (e) { scanHandler = null; return false; }
+  // what the scan is for (handler.purpose: "send", "messaging", "safety"): the scanner's line of help (app 0.5.57+)
+  try {
+    if (handler && handler.purpose && typeof window.LogosAndroid.scanQrFor === "function") window.LogosAndroid.scanQrFor(String(handler.purpose));
+    else window.LogosAndroid.scanQr();
+    return true;
+  } catch (e) { scanHandler = null; return false; }
 }
 const scanEnd = () => { const h = scanHandler; scanHandler = null; if (h && h.end) try { h.end(); } catch (e) {} return h; };
 window.logosScanned = text => { const h = scanEnd(); if (h) h.ok(typeof text === "string" ? text : ""); };
@@ -1212,6 +1218,7 @@ $("b-scan").addEventListener("click", () => {
   const say = (cls, ...kids) => { m.className = "msg " + cls; m.replaceChildren(...kids); m.hidden = false; };
   const b = $("b-scan"); b.disabled = true; b.textContent = "Scanning…";
   const started = startScan({
+    purpose: "send",
     end: () => { b.disabled = false; b.textContent = "Scan"; },
     ok: text => {
       const p = parseScan(text);

@@ -453,6 +453,7 @@
     const say = (cls, text) => { const m = now().msg; if (!m) return; m.className = "msg " + cls; m.textContent = text; m.hidden = !text; };
     say("", ""); busy(true);
     const started = startScan({
+      purpose: "send",
       end: () => { if (g === gen) busy(false); },
       ok: text => {
         if (g !== gen) return;                      // answered after a lock: it fills nothing

@@ -691,6 +691,20 @@ await noOldHeader("New chat");
 await js(`[...document.querySelectorAll("#mg-found button")].find(b => b.textContent === "Start chat").click(); true`);
 await waitFor("the chat opens", `!!document.querySelector(".ov .cmp")`);
 await shot("chat-new");
+// (0.9.52) no safety-code prompt in a new chat: it is a small quiet button in their profile, and it shows the code at once
+check("a new chat has no safety-code prompt", await js(`!document.getElementById("cv-teach") && !/safety code/i.test(document.querySelector(".ov .cv-in").innerText)`));
+await click(".ov .who");
+await waitFor("bob's profile, from the new chat", `!!document.getElementById("pv-safety")`);
+check("Compare safety code: a small quiet button in view, not in the closed Details", await js(`(() => {
+  const b = document.getElementById("pv-safety"), r = b.getBoundingClientRect(), cs = getComputedStyle(b);
+  return !b.closest("details") && r.width > 0 && r.height >= 44 && b.classList.contains("small") && !b.classList.contains("primary")
+    && cs.backgroundColor !== getComputedStyle(document.documentElement).getPropertyValue("--accent"); })()`));
+await click("#pv-safety");
+await waitFor("tapping it shows the code at once", `!!document.querySelector(".ov[aria-label='Safety code'] #sf-code") && document.querySelectorAll("#sf-code span").length === 12`);
+await js(`history.back(); true`);
+await waitFor("back on the profile", `!document.querySelector(".ov[aria-label='Safety code']") && !!document.getElementById("pv-safety")`);
+await js(`history.back(); true`);
+await waitFor("back in the new chat", `!!document.querySelector(".ov .cmp") && !document.getElementById("pv-note")`);
 
 // ---- a conversation: yesterday's messages, replies both ways, a long one ----
 const bob = await chatOf(w, B), carol = await chatOf(w, C);

@@ -582,7 +582,9 @@ class MeshController(
                         connectedWakuPeers = connectedWaku,
                         updatedAtMs = now,
                     )
-                    return PairConnectResult.Connected(device, MeshConnectionCheck.connectedBanner(payload.name, payload.nodeId))
+                    // named as everywhere else: its nickname (kept from an earlier pair), its LNS name, its phone model
+                    val saved = pairedStore.list().firstOrNull { it.nodeId == device.nodeId } ?: device
+                    return PairConnectResult.Connected(device, MeshConnectionCheck.connectedBanner(saved.shortName(), payload.nodeId))
                 }
 
                 if (nowMs() >= deadline) break

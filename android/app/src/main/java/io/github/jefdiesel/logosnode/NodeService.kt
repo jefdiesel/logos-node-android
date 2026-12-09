@@ -55,20 +55,155 @@ class NodeService : Service() {
                     wakuRunning = messaging?.running == true,
                 )
                 meshStatus = st
+                publishLive(st)
                 st
             },
             onNewRequestWhileRunning = { controller.interruptBackoff() },
             lastState = { controller.state },
         )
 
+        // ---- picking the mesh up again after the app restarts (MeshResume.kt) ----
+        val resumeStore = MeshResumeStore(meshFiles.resumeFile)
+        private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        /** An automatic hotspot start or join is waiting for Android's answer: which one. */
+        @Volatile private var resumeInFlight: MeshResumeRecord.Role? = null
+        @Volatile private var resumeStartFailed = false
+        private val resumeTimeout = Runnable { resumeInFlight = null }
+
         init {
             MeshWifi.addEventListener { ev ->
                 when (ev) {
                     MeshWifi.WifiEvent.HotspotStopped -> keptHotspot.clear(hosted = true, joined = false)
-                    MeshWifi.WifiEvent.JoinLost -> keptHotspot.clear(hosted = false, joined = true)
+                    MeshWifi.WifiEvent.JoinLost -> {
+                        val wasKept = keptHotspot.isKept(hosted = false)
+                        keptHotspot.clear(hosted = false, joined = true)
+                        // the kept hotspot went away without the person leaving it (leaving forgets the record first):
+                        // try the saved details once more (the host may just have been out of reach)
+                        if (wasKept) mainHandler.postDelayed({ resumeIfNeeded("joined hotspot lost") }, 5_000)
+                    }
+                    is MeshWifi.WifiEvent.HotspotReady -> if (resumeInFlight == MeshResumeRecord.Role.HOST) {
+                        resumeDone()
+                        keptHotspot.adopt(hosted = true, joined = false)
+                        resumeStore.read()?.let { saveResume(MeshResumePlan.afterHotspotRestarted(it, System.currentTimeMillis())) }
+                        nodeLog.app("mesh: hotspot started again after a restart (it has a new name: the other phone scans once)")
+                        requestSync("hotspot started again")
+                    }
+                    is MeshWifi.WifiEvent.HotspotError -> if (resumeInFlight == MeshResumeRecord.Role.HOST) {
+                        resumeDone()
+                        resumeStartFailed = true
+                        nodeLog.app("mesh: couldn't start the hotspot again by itself: ${ev.message}")
+                    }
+                    is MeshWifi.WifiEvent.JoinReady -> if (resumeInFlight == MeshResumeRecord.Role.JOINER) {
+                        val rec = resumeStore.read()
+                        if (rec?.wifi?.ssid == ev.wifi.ssid) {
+                            resumeDone()
+                            keptHotspot.adopt(hosted = false, joined = true)
+                            nodeLog.app("mesh: joined the paired phone's hotspot again after a restart")
+                            requestSync("joined hotspot again")
+                        }
+                    }
+                    is MeshWifi.WifiEvent.JoinError -> if (resumeInFlight == MeshResumeRecord.Role.JOINER) {
+                        resumeDone()
+                        resumeStore.read()?.let { saveResume(MeshResumePlan.afterJoinFailed(it)) }
+                        nodeLog.app("mesh: the saved hotspot didn't answer (its phone restarted it with a new name): a new scan is needed")
+                        requestSync("saved hotspot gone")
+                    }
                     else -> {}
                 }
             }
+        }
+
+        private fun resumeDone() {
+            resumeInFlight = null
+            mainHandler.removeCallbacks(resumeTimeout)
+        }
+
+        private fun saveResume(rec: MeshResumeRecord) {
+            try { resumeStore.write(rec) } catch (e: Exception) { nodeLog.app("mesh: couldn't save the resume record: ${e.javaClass.simpleName}") }
+        }
+
+        /**
+         * After a pair that kept its hotspot: remember it, so a restart of the app picks it up again. [peer]: the other
+         * phone's name for the one line on screen. Never logs the hotspot's details.
+         */
+        fun rememberForResume(hosted: Boolean, peer: String) {
+            val rec = MeshResumePlan.afterPairing(hosted, if (hosted) null else MeshWifi.joinedWifi, peer, System.currentTimeMillis()) ?: return
+            resumeStartFailed = false
+            saveResume(rec)
+        }
+
+        /** The person stopped or left the hotspot, stopped the node, or chose Online: nothing to pick up again. */
+        fun forgetResume(reason: String) {
+            if (resumeStore.read() != null) nodeLog.app("mesh: not resuming the hotspot after a restart ($reason)")
+            resumeStore.clear()
+            resumeStartFailed = false
+        }
+
+        /**
+         * Starts the hotspot again (host) or joins the saved one again (joiner) when the record says so and nothing is
+         * up yet. Called when the node's service starts and when the app or Connections comes to the front, so a
+         * start Android refused in the background is tried again then. Idempotent.
+         */
+        fun resumeIfNeeded(reason: String) {
+            mainHandler.post {
+                val rec = resumeStore.read()
+                val action = MeshResumePlan.decide(
+                    mode = meshFiles.readMode(),
+                    record = rec,
+                    hosting = MeshWifi.isHostingHotspot,
+                    joined = MeshWifi.isJoinedHotspot,
+                    hasHotspotPermission = MeshWifi.hasHotspotPermission(appContext),
+                    inFlight = resumeInFlight != null,
+                )
+                when (action) {
+                    MeshResumePlan.Action.None -> {}
+                    MeshResumePlan.Action.Forget -> forgetResume("Online")
+                    MeshResumePlan.Action.StartHotspot -> {
+                        resumeInFlight = MeshResumeRecord.Role.HOST
+                        resumeStartFailed = false
+                        mainHandler.postDelayed(resumeTimeout, 60_000)
+                        nodeLog.app("mesh: starting the hotspot again ($reason)")
+                        MeshWifi.startHotspot(appContext)
+                    }
+                    is MeshResumePlan.Action.Join -> {
+                        resumeInFlight = MeshResumeRecord.Role.JOINER
+                        mainHandler.postDelayed(resumeTimeout, 60_000)
+                        nodeLog.app("mesh: joining the paired phone's hotspot again ($reason)")
+                        MeshWifi.joinHotspot(appContext, action.wifi)
+                    }
+                }
+            }
+        }
+
+        private fun peerConnected(st: MeshSyncState): Boolean = pairedStore.list().any { d ->
+            d.nodeId in st.connectedNodePeers || (d.allowedWakuId?.let { it in st.connectedWakuPeers } == true)
+        }
+
+        /** The one line about what is left after a restart, or null (Connections). */
+        fun resumeLine(st: MeshSyncState): String? = MeshResumePlan.line(
+            record = resumeStore.read(),
+            mode = meshFiles.readMode(),
+            hosting = MeshWifi.isHostingHotspot,
+            joined = MeshWifi.isJoinedHotspot,
+            peerConnected = peerConnected(st),
+            hasHotspotPermission = MeshWifi.hasHotspotPermission(appContext),
+            startFailed = resumeStartFailed,
+            inFlight = resumeInFlight != null,
+        )
+
+        /** Which paired devices are connected now, for the wallet's Settings line (files/mesh/live.json). */
+        fun publishLive(st: MeshSyncState) {
+            MeshLive.write(meshFiles.liveFile, st, pairedStore.list(), System.currentTimeMillis())
+            // the other phone scanned the restarted hotspot's new code and is back: the restart note is done
+            val rec = resumeStore.read()
+            if (rec != null && rec.restarted && peerConnected(st)) saveResume(rec.copy(restarted = false))
+        }
+
+        /** Re-reads the connected peers and publishes them (the node's service, once a minute in a mesh mode). */
+        fun refreshLive() {
+            val st = controller.refreshConnected(messaging?.running == true)
+            meshStatus = st
+            publishLive(st)
         }
 
         fun log(message: String) = nodeLog.app(message)
@@ -91,10 +226,11 @@ class NodeService : Service() {
             }
         }
 
-        fun adoptPairingNetwork(hosted: Boolean, joined: Boolean) {
+        fun adoptPairingNetwork(hosted: Boolean, joined: Boolean, peer: String = "") {
             keptHotspot.adopt(hosted = hosted, joined = joined)
             if (hosted || joined) {
                 nodeLog.app("mesh: keeping pairing network (hosted=$hosted, joined=$joined; idle limit 30 min)")
+                rememberForResume(hosted = hosted, peer = peer)
             }
         }
 
@@ -110,6 +246,7 @@ class NodeService : Service() {
             if (!keptHotspot.hasKeptNetwork) return
             val st = controller.refreshConnected(messaging?.running == true)
             meshStatus = st
+            publishLive(st)
             val paired = pairedStore.list()
             val hasConnected = paired.any { d ->
                 val w = d.allowedWakuId
@@ -117,6 +254,7 @@ class NodeService : Service() {
             }
             val action = keptHotspot.checkIdle(hasConnected, nowMs)
             if (action.any) {
+                forgetResume("30 min with no paired phone connected")
                 applyReleaseAction(action, "30 min with no paired peer connected")
             }
         }
@@ -970,6 +1108,7 @@ class NodeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                meshRuntime.forgetResume("node stopped by the person")
                 if (importRunning) {
                     importCancel = true
                     log.app("stop requested during a snapshot import: cancelling it")
@@ -1039,6 +1178,7 @@ class NodeService : Service() {
             }
         }
         // ACTION_START, or a null intent when Android restarts this sticky service
+        meshRuntime.resumeIfNeeded(intent?.getStringExtra(AutoStart.EXTRA_AUTO) ?: "service started")
         val auto = intent?.getStringExtra(AutoStart.EXTRA_AUTO)
         if (auto != null) {
             // started by itself (AutoStart: app updated, phone started, app opened): nothing to do if it already
@@ -1587,6 +1727,7 @@ class NodeService : Service() {
             statsTick()
             try {
                 meshRuntime.checkKeptHotspotIdle()
+                if (meshRuntime.meshFiles.readMode().dialsMesh) meshRuntime.refreshLive()
             } catch (_: Exception) {
             }
         }

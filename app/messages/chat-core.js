@@ -418,10 +418,11 @@ export class Chat {
   checkedButChanged(pid) { const st = this.keyState(pid); return st.changed && this.isChecked(pid); }
   /**
    * The safety code to compare with `pid` now: for the address on chain when it changed (that is the one to
-   * check), else for the pinned one. { key, code, changed } or null when there's no address to compare.
+   * check), else for the pinned one, else (nothing pinned yet: a new chat) for the one on chain.
+   * { key, code, changed } or null when there's no address to compare.
    */
   safetyFor(pid) {
-    const st = this.keyState(pid), key = st.changed ? st.chain : st.pinned;
+    const st = this.keyState(pid), key = st.changed ? st.chain : (st.pinned || st.chain || null);
     return key ? { key, code: safetyCode(this.me.public, key), changed: st.changed } : null;
   }
   /**

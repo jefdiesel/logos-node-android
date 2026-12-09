@@ -129,7 +129,6 @@ body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
 .meta.note-w{font-size:13px;color:var(--warn)}.meta .ic{color:var(--dim)}
 .cv-empty{margin:auto;text-align:center;color:var(--dim);font-size:14px;padding:30px 20px;max-width:320px}
 .cv-empty .av{margin:0 auto 12px}
-.cv-empty .lnk{border:0;background:none;color:var(--accent);font-weight:600;font-size:14px;padding:0 6px;width:auto}
 .cmp{flex:none;display:flex;align-items:flex-end;gap:8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line)}
 .cmp .wrap{flex:1;max-width:640px;margin:0 auto;display:flex;align-items:flex-end;gap:8px}
 .cmp textarea{flex:1;min-width:0;font:inherit;font-size:16px;color:var(--ink);background:var(--field);border:1.5px solid var(--field-line);border-radius:22px;padding:10px 15px;resize:none;height:46px;max-height:150px;line-height:1.35}
@@ -142,6 +141,7 @@ body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
 .cmp-note button{margin-left:8px;min-height:44px;font-size:13px;padding:4px 14px}
 .pv-scroll{flex:1;overflow-y:auto;padding:16px 16px 40px}.pv-in{max-width:520px;margin:0 auto}
 .pv-head{text-align:center;padding:6px 0 18px}.pv-head .av{margin:0 auto}
+.pv-safety{margin:-6px 0 14px}.pv-safety button{color:var(--ink)}
 .pv-head h3{font-size:24px;margin:12px 0 2px;letter-spacing:-.02em;overflow-wrap:anywhere}.pv-head p{margin:2px 0 0;color:var(--dim);font-size:14px}
 .pv-head .state{display:inline-block;margin-top:8px;font-size:13px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid var(--line)}
 .state.ok{color:var(--ok)}.state.warn{color:var(--warn)}.state.bad{color:var(--bad)}
@@ -659,6 +659,7 @@ const scanSay = text => { findSeq++; $("mg-found").replaceChildren(el("p", { cla
 $("mg-scan").hidden = !SCAN;
 $("mg-scan").addEventListener("click", () => {
   const started = startScan({
+    purpose: "messaging",
     ok: text => {
       const p = parseScan(text);
       if (p.error) return scanSay(p.error);
@@ -1030,10 +1031,9 @@ function renderConvo(toBottom = false) {
   const list = chat.messages(cv.id);
   const kids = [];
   if (!list.length) {
+    // (no safety-code prompt here: it is a quiet button in their profile, Jef 2026-12-09)
     const pid = c.kind === "direct" ? chat.peer(c) : null;
-    const teach = pid && !chat.isChecked(pid) ? el("button", { type: "button", className: "lnk", id: "cv-teach", style: "margin-top:10px;min-height:44px", textContent: "Compare a safety code to be sure this is them." }) : null;
-    if (teach) teach.addEventListener("click", () => openSafety(pid));
-    kids.push(el("div", { className: "cv-empty" }, el("p", { style: "margin:0", textContent: "Say hello. Only " + (pid ? chat.label(pid) : "the people in this chat") + " can read this." }), teach));
+    kids.push(el("div", { className: "cv-empty" }, el("p", { style: "margin:0", textContent: "Say hello. Only " + (pid ? chat.label(pid) : "the people in this chat") + " can read this." })));
   }
   let lastDay = null, prev = null;
   list.forEach((m, i) => {
@@ -1205,6 +1205,12 @@ function renderProfile() {
     acc.addEventListener("click", async () => { acc.disabled = true; await chat.acceptKey(pid).catch(() => {}); renderProfile(); if (cv.id) checkSend(true); });
     parts.push(el("section", { className: "card" }, el("p", { className: "msg warn", style: "margin:0", textContent: pid + "'s messaging address changed. That happens with a new phone, or when someone else took over the name. Check with them another way if you can." }), acc));
   }
+  // the safety code: a small quiet button, always in view (not in the closed Details); it opens the code at once
+  if (st.pinned || st.chain) {
+    const safetyB = el("button", { type: "button", className: "small", id: "pv-safety", textContent: "Compare safety code" });
+    safetyB.addEventListener("click", () => openSafety(pid));
+    parts.push(el("div", { className: "pv-safety" }, safetyB));
+  }
   // nickname and note: on this phone only; made once per profile view, so a redraw never touches typing
   if (!n.mine) n.mine = profileNotes(pid, p);
   parts.push(n.mine);
@@ -1227,8 +1233,6 @@ function renderProfile() {
   // details: the messaging address, short unless asked for
   const full = el("code", { className: "cmd", hidden: true, textContent: shareable(st.pinned || "") });
   const reveal = el("button", { type: "button", className: "small", textContent: "Show full address" });
-  const safetyB = el("button", { type: "button", className: "small", id: "pv-safety", textContent: "Compare safety code", style: "margin-right:8px" });
-  safetyB.addEventListener("click", () => openSafety(pid));
   reveal.addEventListener("click", () => { full.hidden = !full.hidden; reveal.textContent = full.hidden ? "Show full address" : "Hide"; });
   const pqOn = chat.isPostQuantum(convoIdOf(pid));
   const det = el("details", { className: "card", style: "padding:14px 16px" }, el("summary", { textContent: "Details" }),
@@ -1238,7 +1242,7 @@ function renderProfile() {
       st.changed && st.chain === st.pinned ? el("div", {}, el("dt", { textContent: "Post-quantum key" }), el("dd", { className: "fp", textContent: st.chainPq ? shortFp(st.chainPq) : "removed" })) : null,
       st.pinned ? el("div", {}, el("dt", { textContent: "Safety code" }), el("dd", { id: "pv-checked", textContent: chat.isChecked(pid) ? "Checked in person" : "Not checked" })) : null,
       pqOn ? el("div", {}, el("dt", { textContent: "Post-quantum" }), el("dd", { id: "pv-pq", textContent: "on" })) : null),
-    st.pinned ? safetyB : null, st.pinned ? reveal : null, full,
+    st.pinned ? reveal : null, full,
     el("p", { className: "note", textContent: addr
       ? "Messages from this address prove they hold it; there's no name to check it against. Compare the short code with them if it matters."
       : "Kept from your first contact. If " + pid + "'s messaging address ever changes, the chat asks you to accept the change before anything is sent to it." }));
@@ -1423,7 +1427,7 @@ function openRequest(id) {
   }
   const why = g.proof === "name" && g.lookalike ? "Not " + g.lookalike + " from your chats: another LNS name that looks like it." : g.proof === "claim" ? (g.chainRead ? g.claimed + "'s messaging address is a different one. Don't trust what it says." : "The name service hasn't answered yet, so this isn't checked.")
     : g.proof === "none" ? "This message doesn't prove where it came from."
-    : "Accept to chat. Compare a safety code to be sure this is them.";
+    : "Accept to chat.";
   const inner = el("div", { className: "pv-in" }, head, el("p", { className: "note", textContent: why }), msgs, acts, say);
   const box = el("div", { className: "ov", role: "dialog", ariaModal: "true", ariaLabel: "Request" },
     el("div", { className: "ov-top bar" }, back, el("h2", { className: "bar-t", textContent: "Request" })), el("div", { className: "pv-scroll" }, inner));
@@ -1465,10 +1469,18 @@ function openSafety(pid) {
     el("div", { className: "ov-top bar" }, back, el("h2", { className: "bar-t", textContent: "Safety code" })), el("div", { className: "pv-scroll" }, inner));
   document.body.append(box);
   pushOv("sf", () => box.remove());
-  let qrOn = false;
+  let qrOn = false, looked = false;
   const draw = (sayText = "", sayCls = "") => {
     const sf = chat && chat.safetyFor(pid);
-    if (!sf) return inner.replaceChildren(el("p", { className: "note", textContent: "There's no messaging address to compare yet." }));
+    if (!sf) {
+      if (!looked && chat && !isAddressId(pid)) {        // nothing known yet: read their address, then show the code
+        looked = true;
+        inner.replaceChildren(el("p", { className: "note", role: "status", textContent: "Reading " + chat.label(pid) + "'s messaging address…" }));
+        chat.lookup(pid).catch(() => {}).then(() => { if (box.isConnected) draw(); });
+        return;
+      }
+      return inner.replaceChildren(el("p", { className: "note", textContent: "There's no messaging address to compare yet." }));
+    }
     const who = chat.label(pid), checked = chat.isChecked(pid) && !sf.changed;
     const parts = [el("p", { className: "note", style: "margin-top:0", textContent: "Compare it with the code on " + who + "'s phone." })];
     if (sf.changed) parts.push(el("p", { className: "msg warn", textContent: who + "'s messaging address changed. This code is for the new one." }));
@@ -1483,7 +1495,7 @@ function openSafety(pid) {
     if (typeof SCAN !== "undefined" && SCAN) {
       const scan = el("button", { type: "button", id: "sf-scan", textContent: "Scan their code" });
       scan.addEventListener("click", () => {
-        const started = startScan({ ok: async text => {
+        const started = startScan({ purpose: "safety", ok: async text => {
           const got = readSafetyScan(text), cur = chat && chat.safetyFor(pid);
           if (!got || !cur) return draw("That isn't a safety code or a messaging address.", "bad");
           if ((got.code && got.code !== cur.code) || (got.key && got.key !== cur.key)) return draw(got.code ? "The codes don't match. Don't mark them as checked." : "That's not " + chat.label(pid) + "'s messaging address.", "bad");

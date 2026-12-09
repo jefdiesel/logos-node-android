@@ -54,7 +54,8 @@ class WalletActivity : Activity() {
         toPage = { js -> main.post { if (FingerprintUnlock.isOwnPage(web.url)) web.evaluateJavascript(js, null) } },
     )
 
-    /** QR scan: the page's window.LogosAndroid.scanQr(), see QrScan. */
+    /** QR scan: the page's window.LogosAndroid.scanQr() / scanQrFor(purpose), see QrScan. */
+    private var scanPurpose = ScanPurpose.ANY
     private var scanAnswer: ((QrScan.Result) -> Unit)? = null
     private var cameraAnswer: ((Boolean?) -> Unit)? = null
     private val qr = QrScan(
@@ -62,7 +63,9 @@ class WalletActivity : Activity() {
         askCamera = { onAnswer -> askCamera(onAnswer) },
         openScanner = { onResult ->
             scanAnswer = onResult
-            startActivityForResult(Intent(this, ScanActivity::class.java), SCAN_QR)
+            val purpose = scanPurpose
+            scanPurpose = ScanPurpose.ANY
+            startActivityForResult(Intent(this, ScanActivity::class.java).putExtra(ScanActivity.EXTRA_PURPOSE, purpose.key), SCAN_QR)
         },
         pageUrl = { web.url },
         toPage = { js -> web.evaluateJavascript(js, null) },
@@ -275,6 +278,12 @@ class WalletActivity : Activity() {
         if (cover.visibility == View.VISIBLE) Log.i(TAG, "cover: gone, the page shows")
         cover.visibility = View.GONE
         main.post { runQueuedUnlock() }
+    }
+
+    /** The page's background as the page drew it (Settings > Appearance): light or dark for the native screens. */
+    private fun rememberAppearance(color: Int) {
+        val app = applicationContext
+        thread(name = "appearance", isDaemon = true) { AppAppearance.save(app, color) }
     }
 
     /** The window behind the page (status bar area) in `color`, with status bar icons that read on it. */
@@ -493,7 +502,7 @@ class WalletActivity : Activity() {
                 }
                 retryMs = WalletPage.FIRST_RETRY_MS
                 hideCover()
-                WalletPage.parseCssColor(check.background)?.let { setBars(it) }
+                WalletPage.parseCssColor(check.background)?.let { setBars(it); rememberAppearance(it) }
                 Log.i(TAG, "page shown: web app ${check.version}, ${check.children} elements")
                 if (debugAllowed(intent) && intent.getBooleanExtra("probe", false)) {
                     // debug builds started with --ez probe true: the page's structure, in logcat. Never the
@@ -578,15 +587,18 @@ class WalletActivity : Activity() {
         }
 
         /**
-         * Settings > Connections' one line: the local mesh's mode and how many devices are paired, as JSON {mode,
-         * paired}, read from the files the node's service keeps (files/mesh). Read only: the mesh itself runs in the
+         * Settings > Connections' one line: the local mesh's mode, how many devices are paired and which are connected
+         * now, as JSON {mode, paired, line} ("Mesh only · Pixel8 connected"), read from the files the node's service keeps (files/mesh). Read only: the mesh itself runs in the
          * node's process, not here.
          */
         @JavascriptInterface
         fun meshState(): String {
             val files = MeshFiles(java.io.File(filesDir, "mesh"))
-            val paired = try { PairedDeviceStore(files.pairedFile).list().size } catch (_: Exception) { 0 }
-            return org.json.JSONObject().put("mode", files.readMode().label).put("paired", paired).toString()
+            val devices = try { PairedDeviceStore(files.pairedFile).list() } catch (_: Exception) { emptyList() }
+            val mode = files.readMode()
+            val live = MeshLive.read(files.liveFile, System.currentTimeMillis())
+            return org.json.JSONObject().put("mode", mode.label).put("paired", devices.size)
+                .put("line", MeshStatusText.summary(mode, devices, live)).toString()
         }
 
         /** The page's fingerprint button (web app 0.7.6). The answer comes back as logosNativeUnlocked/Failed. */
@@ -619,6 +631,15 @@ class WalletActivity : Activity() {
             }
         }
 
+        /** The same, saying what the scan is for (ScanPurpose: "send", "messaging", "safety"): the scanner's line of help. */
+        @JavascriptInterface
+        fun scanQrFor(purpose: String?) {
+            main.post {
+                if (!qr.busy) scanPurpose = ScanPurpose.parse(purpose)
+                qr.request()
+            }
+        }
+
         /**
          * Settings > Appearance (web app 0.9.10): the page's background after a theme change, so the window
          * behind it and the system bars' icons match, as they do after each page load (PAGE_CHECK).
@@ -627,7 +648,7 @@ class WalletActivity : Activity() {
         fun setTheme(background: String) {
             main.post {
                 if (!FingerprintUnlock.isOwnPage(web.url)) return@post
-                WalletPage.parseCssColor(background)?.let { setBars(it) }
+                WalletPage.parseCssColor(background)?.let { setBars(it); rememberAppearance(it) }
             }
         }
 

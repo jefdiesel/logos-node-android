@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -24,7 +25,10 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * "Pair a device" screen: mutual QR pairing over a private hotspot or private Wi-Fi.
+ * "Pair a device" screen: mutual QR pairing over a private hotspot or private Wi-Fi, in the app's look (AppLook).
+ * Top to bottom: the step line ("1 Show your code ✓ · 2 Scan theirs · 3 Connect", PairSteps) and what is left, the
+ * Scan button (the main action, above the code), the result, this phone's code, its optional LNS name, and the hotspot
+ * (started here only in Bridge, MeshCards; Stop whenever this phone hosts one). Peer ids only behind "Details".
  *
  * One phone starts a LocalOnlyHotspot (putting its SSID/password in its QR) or both share a Wi-Fi
  * marked private. Both phones show their QR and scan each other's (reusing ScanActivity).
@@ -43,8 +47,16 @@ class MeshPairActivity : Activity() {
     private lateinit var meshWaku: MeshWaku
     private lateinit var controller: MeshController
 
-    private lateinit var content: ScrollView
+    private lateinit var look: AppLook
+    private lateinit var content: LinearLayout
     private lateinit var lockedNote: TextView
+    private lateinit var stepView: TextView
+    private lateinit var nextView: TextView
+    private lateinit var detailsButton: Button
+    private lateinit var hotspotCard: LinearLayout
+    @Volatile private var codeReady = false
+    private var scanned = false
+    private var connected = false
     private val controls = mutableListOf<View>()
     private var dialog: AlertDialog? = null
 
@@ -82,7 +94,7 @@ class MeshPairActivity : Activity() {
                 if (ours && !isFinishing && !isDestroyed) {
                     hotspotButton.isEnabled = !busy
                     hotspotButton.text = "Stop hotspot"
-                    resultView.text = "Private hotspot \"${event.wifi.ssid}\" is ready. Let the other device scan your QR code."
+                    resultView.text = "Hotspot \"${event.wifi.ssid}\" is ready. Let the other phone scan your code."
                     runIo { refreshOwnQr() }
                 }
             }
@@ -97,7 +109,7 @@ class MeshPairActivity : Activity() {
                 }
                 if (ours && !isFinishing && !isDestroyed) {
                     hotspotButton.isEnabled = !busy
-                    hotspotButton.text = "Start private hotspot"
+                    hotspotButton.text = START_HOTSPOT
                     resultView.text = event.message
                 }
             }
@@ -111,8 +123,8 @@ class MeshPairActivity : Activity() {
                 if (!isFinishing && !isDestroyed) {
                     if (wasOurs && !busy) {
                         hotspotButton.isEnabled = true
-                        hotspotButton.text = "Start private hotspot"
-                        resultView.text = "Private hotspot was stopped by Android."
+                        hotspotButton.text = START_HOTSPOT
+                        resultView.text = "Android stopped the hotspot."
                     }
                     runIo { refreshOwnQr() }
                 }
@@ -171,16 +183,38 @@ class MeshPairActivity : Activity() {
         meshNode = mesh.meshNode
         meshWaku = mesh.meshWaku
         controller = mesh.controller
+        look = AppLook(this)
 
-        content = layout().also { Insets.pad(it) }
+        val root = layout()
+        Insets.pad(root)
+        look.applyWindow(root)
         content.visibility = View.INVISIBLE
-        setContentView(content)
+        setContentView(root)
+        renderSteps()
         MeshWifi.addEventListener(wifiEventListener)
+        // opened from Connections' "Start hotspot" or "Scan its code": do that at once (once, not on recreation)
+        val startHotspot = savedInstanceState == null && intent?.getBooleanExtra(EXTRA_START_HOTSPOT, false) == true
+        val scanNow = savedInstanceState == null && intent?.getBooleanExtra(EXTRA_SCAN, false) == true
         runIo {
             val screen = gate.enter()
-            main.post { show(screen) }
+            main.post {
+                show(screen)
+                if (screen == NodeGate.Screen.FULL) {
+                    if (startHotspot && !MeshWifi.isHostingHotspot) onHotspotButton()
+                    else if (scanNow) onScanButton()
+                }
+            }
             if (screen == NodeGate.Screen.FULL) refreshOwnQr()
         }
+    }
+
+    /** The step line and what is left (PairSteps), from where pairing stands now. */
+    private fun renderSteps() {
+        if (!::stepView.isInitialized) return
+        val st = PairSteps.State(codeReady = codeReady, scanned = scanned, connecting = busy && scanned, connected = connected)
+        stepView.text = PairSteps.line(st)
+        nextView.text = PairSteps.next(st)
+        stepView.contentDescription = PairSteps.line(st).replace(" ✓", " done").replace(" · ", ". ") + ". " + PairSteps.next(st)
     }
 
     override fun onResume() {
@@ -188,7 +222,7 @@ class MeshPairActivity : Activity() {
         launchingChild = false
         if (::scanButton.isInitialized && !busy) {
             scanButton.isEnabled = true
-            scanButton.text = "Scan other device's QR"
+            scanButton.text = SCAN_LABEL
         }
         runIo {
             val screen = gate.enter()
@@ -342,79 +376,88 @@ class MeshPairActivity : Activity() {
         }
     }
 
-    private fun layout(): ScrollView {
+    private fun layout(): LinearLayout {
+        val p = look.p
         val dp = resources.displayMetrics.density
-        val pad = (16 * dp).toInt()
-        val column = LinearLayout(this).apply {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(look.bar("Pair a device") { finish() }, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding(look.dp(16), look.dp(12), look.dp(16), look.dp(32))
         }
-        fun text(size: Float, value: String = "", selectable: Boolean = true) = TextView(this).apply {
-            textSize = size
-            text = value
-            setPadding(0, pad / 2, 0, pad / 2)
-            setTextIsSelectable(selectable)
-        }
-        fun control(v: View) = v.also { controls += it; column.addView(it) }
+        fun control(v: View, lp: LinearLayout.LayoutParams = LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP)) =
+            v.also { controls += it; content.addView(it, lp) }
 
-        column.addView(text(22f, "Pair a device"))
-        lockedNote = text(
-            14f,
-            "The wallet is locked, so pairing is hidden. Go back and unlock the wallet to pair a device.",
-        ).apply { visibility = View.GONE }.also { column.addView(it) }
+        lockedNote = look.body("The wallet is locked, so pairing is hidden. Go back and unlock the wallet to pair a device.")
+            .apply { visibility = View.GONE }.also { content.addView(it) }
 
-        control(
-            text(
-                14f,
-                "Pairing is mutual: both devices scan each other's QR code over a private hotspot or a private Wi-Fi. " +
-                    "Nothing is saved until the connection succeeds. A pair made over a phone hotspot needs a new scan " +
-                    "next time because Android gives each hotspot a new name and password; Reconnect works on a lasting private Wi-Fi.",
-            )
-        )
-
-        control(text(18f, "1. Private hotspot (host phone)"))
-        // Never selectable so hotspot details/status are never accidentally copied as selectable text.
-        hotspotStatusView = text(14f, selectable = false).also { control(it) }
-        hotspotButton = Button(this).apply {
-            text = "Start private hotspot"
-            setOnClickListener { onHotspotButton() }
+        // the steps, then the main action (Scan) above the code
+        stepView = TextView(this).apply {
+            setTextColor(p.ink)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setPadding(0, look.dp(6), 0, look.dp(2))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }.also { control(it) }
+        nextView = look.body(dim = true, size = 14f).also { control(it) }
+        scanButton = look.primary(SCAN_LABEL).apply { setOnClickListener { onScanButton() } }
+            .also { control(it, look.buttonParams()) }
+        // Never selectable so hotspot details/status are never accidentally copied as selectable text.
+        resultView = look.live().also { control(it) }
 
-        control(text(18f, "2. Your QR code"))
-        val nameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        nameInput = EditText(this).apply {
-            hint = "Your LNS name (optional)"
-            setSingleLine(true)
-        }
-        nameRow.addView(nameInput, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        updateQrButton = Button(this).apply {
-            text = "Update QR"
-            setOnClickListener { applyNameAndRefreshQr() }
-        }
-        nameRow.addView(updateQrButton)
-        control(nameRow)
-
+        // this phone's code
+        val codeCard = look.card().also { control(it, look.cardParams(topDp = 10)) }
+        codeCard.addView(look.heading("Your code"))
+        codeCard.addView(look.body("The other phone scans this. Both phones scan each other; nothing is saved until they connect.", dim = true, size = 14f))
         val qrSize = (240 * dp).toInt()
         qrImage = ImageView(this).apply {
             visibility = View.GONE
-            contentDescription = "This device's pairing QR code"
-            setPadding(0, (8 * dp).toInt(), 0, (8 * dp).toInt())
-        }.also {
-            controls += it
-            column.addView(it, LinearLayout.LayoutParams(qrSize, qrSize))
+            contentDescription = "This phone's pairing code"
+            setBackgroundColor(android.graphics.Color.WHITE)
+            setPadding(look.dp(8), look.dp(8), look.dp(8), look.dp(8))
         }
-        qrCaptionView = text(13f, "Loading this device's addresses…").apply {
+        codeCard.addView(qrImage, LinearLayout.LayoutParams(qrSize, qrSize).apply { topMargin = look.dp(10) })
+        qrCaptionView = look.body("Loading this phone's addresses…", dim = true, size = 13f).apply {
             typeface = Typeface.MONOSPACE
-        }.also { control(it) }
+            setTextIsSelectable(true)
+            visibility = View.GONE
+        }
+        detailsButton = look.secondary("Details").apply {
+            setOnClickListener {
+                val open = qrCaptionView.visibility != View.VISIBLE
+                qrCaptionView.visibility = if (open) View.VISIBLE else View.GONE
+                text = if (open) "Hide details" else "Details"
+            }
+        }
+        codeCard.addView(detailsButton, look.buttonParams(10))
+        codeCard.addView(qrCaptionView)
+        codeCard.addView(look.body("Your LNS name, to show on their phone (optional)", dim = true, size = 13f).apply {
+            setPadding(0, look.dp(14), 0, look.dp(4))
+        })
+        val nameRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        nameInput = look.field("alice")
+        nameRow.addView(nameInput, LinearLayout.LayoutParams(0, AppLook.WRAP, 1f))
+        updateQrButton = look.secondary("Update").apply { setOnClickListener { applyNameAndRefreshQr() } }
+        nameRow.addView(updateQrButton, LinearLayout.LayoutParams(AppLook.WRAP, AppLook.WRAP).apply { marginStart = look.dp(8) })
+        codeCard.addView(nameRow, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
 
-        control(text(18f, "3. Scan the other device"))
-        scanButton = Button(this).apply {
-            text = "Scan other device's QR"
-            setOnClickListener { onScanButton() }
-        }.also { control(it) }
-        resultView = text(15f, selectable = false).also { control(it) }
+        // the hotspot: started here only in Bridge (MeshCards); Stop whenever this phone hosts one
+        hotspotCard = look.card().also { control(it, look.cardParams()) }
+        hotspotCard.addView(look.heading("Hotspot"))
+        hotspotStatusView = look.body().also { hotspotCard.addView(it) }
+        hotspotButton = look.secondary(START_HOTSPOT).apply { setOnClickListener { onHotspotButton() } }
+            .also { hotspotCard.addView(it, look.buttonParams()) }
 
-        return ScrollView(this).apply { addView(column, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)) }
+        control(look.body(
+            "Pair over a private hotspot (one phone in Bridge hosts it) or a Wi-Fi you marked private in Connections. " +
+                "When a phone starts its hotspot again it has a new name, so the other phone scans its new code once.",
+            dim = true, size = 13f,
+        ))
+        root.addView(ScrollView(this).apply {
+            isFillViewport = true
+            addView(content, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        }, LinearLayout.LayoutParams(AppLook.MATCH, 0, 1f))
+        return root
     }
 
     private fun applyNameAndRefreshQr() {
@@ -444,7 +487,7 @@ class MeshPairActivity : Activity() {
         guarded(
             onDenied = {
                 hotspotButton.isEnabled = !busy
-                hotspotButton.text = if (MeshWifi.isHostingHotspot) "Stop hotspot" else "Start private hotspot"
+                hotspotButton.text = if (MeshWifi.isHostingHotspot) "Stop hotspot" else START_HOTSPOT
             },
         ) {
             if (MeshWifi.isHostingHotspot) {
@@ -452,12 +495,13 @@ class MeshPairActivity : Activity() {
                     startingHotspotHere = false
                     startedHotspotHere = false
                 }
+                mesh.forgetResume("hotspot stopped by the person")
                 mesh.clearKeptPairingNetwork(hosted = true, joined = false)
                 MeshWifi.stopHotspot()
                 NodeService.requestMeshSync(applicationContext, "hotspot stopped")
                 hotspotButton.isEnabled = !busy
-                hotspotButton.text = "Start private hotspot"
-                resultView.text = "Private hotspot stopped."
+                hotspotButton.text = START_HOTSPOT
+                resultView.text = "Hotspot stopped."
                 runIo { refreshOwnQr() }
                 return@guarded
             }
@@ -465,16 +509,16 @@ class MeshPairActivity : Activity() {
                 startHotspotNow()
             } else {
                 hotspotButton.isEnabled = !busy
-                hotspotButton.text = "Start private hotspot"
+                hotspotButton.text = START_HOTSPOT
                 dialog?.dismiss()
-                dialog = AlertDialog.Builder(this)
+                dialog = look.show(AlertDialog.Builder(this)
                     .setMessage(MeshWifi.hotspotPermissionReason())
                     .setPositiveButton("Continue") { _, _ ->
                         launchingChild = true
                         requestPermissions(arrayOf(MeshWifi.hotspotPermission()), REQ_HOTSPOT_PERM)
                     }
                     .setNegativeButton("Cancel", null)
-                    .show()
+                    .create())
             }
         }
     }
@@ -486,7 +530,7 @@ class MeshPairActivity : Activity() {
         }
         hotspotButton.isEnabled = false
         hotspotButton.text = "Starting hotspot…"
-        resultView.text = "Starting private Wi-Fi hotspot…"
+        resultView.text = "Starting the hotspot…"
         MeshWifi.startHotspot(applicationContext)
     }
 
@@ -497,23 +541,23 @@ class MeshPairActivity : Activity() {
         guarded(
             onDenied = {
                 scanButton.isEnabled = !busy
-                scanButton.text = "Scan other device's QR"
+                scanButton.text = SCAN_LABEL
             },
         ) {
             if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 openScanner()
             } else {
                 scanButton.isEnabled = !busy
-                scanButton.text = "Scan other device's QR"
+                scanButton.text = SCAN_LABEL
                 dialog?.dismiss()
-                dialog = AlertDialog.Builder(this)
-                    .setMessage("To scan a pairing QR code, the app needs the camera while the scanner is open.")
+                dialog = look.show(AlertDialog.Builder(this)
+                    .setMessage("To scan a pairing code, the app needs the camera while the scanner is open.")
                     .setPositiveButton("Continue") { _, _ ->
                         launchingChild = true
                         requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA_PERM)
                     }
                     .setNegativeButton("Cancel", null)
-                    .show()
+                    .create())
             }
         }
     }
@@ -522,11 +566,14 @@ class MeshPairActivity : Activity() {
         launchingChild = true
         try {
             @Suppress("DEPRECATION")
-            startActivityForResult(Intent(this, ScanActivity::class.java), REQ_SCAN_QR)
+            startActivityForResult(
+                Intent(this, ScanActivity::class.java).putExtra(ScanActivity.EXTRA_PURPOSE, ScanPurpose.PAIRING.key),
+                REQ_SCAN_QR,
+            )
         } catch (_: Exception) {
             launchingChild = false
             scanButton.isEnabled = !busy
-            scanButton.text = "Scan other device's QR"
+            scanButton.text = SCAN_LABEL
             resultView.text = QrScan.NO_SCANNER
         }
     }
@@ -569,9 +616,12 @@ class MeshPairActivity : Activity() {
         }
         val payload = (parsed as MeshQr.ParseResult.Ok).payload
         if (myNodeId != null && payload.nodeId == myNodeId) {
-            resultView.text = "That is this device's own QR code. Scan the other device instead."
+            resultView.text = "That is this phone's own code. Scan the other phone's instead."
             return
         }
+        scanned = true
+        connected = false
+        renderSteps()
 
         // If QR carries hotspot credentials and we aren't hosting our own hotspot, join it first.
         val wifi = payload.wifi
@@ -688,16 +738,17 @@ class MeshPairActivity : Activity() {
                         joinedHotspotHere = false
                     }
                     if (handHosted || handJoined) {
-                        mesh.adoptPairingNetwork(hosted = handHosted, joined = handJoined)
+                        mesh.adoptPairingNetwork(hosted = handHosted, joined = handJoined, peer = res.device.shortName())
                     }
                 }
                 NodeService.meshStatus = controller.state
                 NodeService.requestMeshSync(applicationContext, "pair added")
                 main.post {
                     if (isFinishing || isDestroyed) return@post
+                    connected = true
                     setPairingBusy(
                         false,
-                        "${res.banner}\nSaved. If the other device hasn't scanned your QR code yet, let it scan now.",
+                        "${res.banner}\nSaved. If the other phone hasn't scanned your code yet, let it scan now.",
                     )
                 }
             }
@@ -728,11 +779,13 @@ class MeshPairActivity : Activity() {
     private fun setPairingBusy(isBusy: Boolean, statusText: String) {
         if (isFinishing || isDestroyed) return
         busy = isBusy
+        if (!isBusy && !connected) scanned = false         // failed or cancelled: scanning theirs is the step again
         scanButton.isEnabled = !isBusy
-        scanButton.text = if (isBusy) "Connecting…" else "Scan other device's QR"
+        scanButton.text = if (isBusy) "Connecting…" else if (connected) "Scan another phone" else SCAN_LABEL
         hotspotButton.isEnabled = !isBusy
         updateQrButton.isEnabled = !isBusy
         resultView.text = statusText
+        renderSteps()
     }
 
     /** Reads local peer ids and local private IPv4s off the main thread and renders this phone's QR. */
@@ -765,6 +818,7 @@ class MeshPairActivity : Activity() {
                         wakuAddrs = wakuAddrs,
                         wifi = hosting,
                         name = name,
+                        device = MeshQr.cleanDevice(android.os.Build.MODEL),
                     )
                 )
             } catch (_: Exception) {
@@ -777,36 +831,61 @@ class MeshPairActivity : Activity() {
             try { MeshWifi.qrBitmap(it, (240 * dp).toInt()) } catch (_: Exception) { null }
         }
 
+        val waiting = when {
+            nodePeerId == null -> "Your code shows once the blockchain node is running."
+            nodeAddrs.isEmpty() -> "Your code shows once this phone is on a hotspot or a private Wi-Fi."
+            else -> null
+        }
+        val mode = mesh.meshFiles.readMode()
         val caption = when {
-            nodePeerId == null -> "Blockchain node peer id is not available yet. Start the blockchain node first."
-            nodeAddrs.isEmpty() -> "No local Wi-Fi or hotspot address yet. Start a private hotspot or connect to Wi-Fi."
+            waiting != null -> waiting
             else -> buildString {
-                append("Node: ${MeshConnectionCheck.shortId(nodePeerId)}\n")
+                append("Node: ${MeshConnectionCheck.shortId(nodePeerId ?: "")}\n")
                 append(if (validWakuId != null) "Messaging: ${MeshConnectionCheck.shortId(validWakuId)}\n" else "Messaging: off (or peer id not exposed yet)\n")
                 append("Addr: ${nodeAddrs.first()}")
                 if (name != null) append("\nName claim: $name")
             }
         }
 
+        val cards = MeshCards.visible(mode, hosting != null, MeshWifi.isJoinedHotspot, MeshWifi.isOnWifi(this))
         main.post {
             if (isFinishing || isDestroyed) return@post
-            hotspotStatusView.text = if (hosting != null) {
-                "Private hotspot active: ${hosting.ssid}"
-            } else {
-                "No hotspot running. Start one on the host phone, or use a Wi-Fi marked private."
+            hotspotStatusView.text = when {
+                hosting != null -> "This phone hosts the hotspot \"${hosting.ssid}\". Your code carries its name and password."
+                cards.hostStart -> "In Bridge this phone can host the hotspot your paired phones join."
+                MeshWifi.isJoinedHotspot -> "This phone is on a paired phone's hotspot."
+                else -> "To host a hotspot, choose Bridge in Connections. Or scan the code of the phone that hosts one."
             }
-            hotspotButton.text = if (hosting != null) "Stop hotspot" else "Start private hotspot"
+            hotspotButton.text = if (hosting != null) "Stop hotspot" else START_HOTSPOT
+            hotspotButton.visibility = if (hosting != null || cards.hostStart) View.VISIBLE else View.GONE
             if (bitmap != null) {
                 qrImage.setImageBitmap(bitmap)
                 qrImage.visibility = View.VISIBLE
             } else {
                 qrImage.visibility = View.GONE
             }
+            codeReady = bitmap != null
             qrCaptionView.text = caption
+            if (waiting != null) {
+                qrCaptionView.visibility = View.VISIBLE
+                qrCaptionView.typeface = Typeface.DEFAULT
+                detailsButton.visibility = View.GONE
+            } else {
+                qrCaptionView.typeface = Typeface.MONOSPACE
+                if (detailsButton.visibility != View.VISIBLE) qrCaptionView.visibility = View.GONE
+                detailsButton.visibility = View.VISIBLE
+            }
+            renderSteps()
         }
     }
 
     companion object {
+        /** From Connections' "Start hotspot": start it at once. */
+        const val EXTRA_START_HOTSPOT = "start_hotspot"
+        /** From Connections' "Scan its code": open the scanner at once. */
+        const val EXTRA_SCAN = "scan"
+        private const val SCAN_LABEL = "Scan their code"
+        private const val START_HOTSPOT = "Start hotspot"
         private const val REQ_SCAN_QR = 41
         private const val REQ_CAMERA_PERM = 42
         private const val REQ_HOTSPOT_PERM = 43

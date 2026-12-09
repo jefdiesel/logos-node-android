@@ -19,13 +19,14 @@ object MeshQr {
     const val VERSION = 1
     const val MAX_BYTES = 2048
     const val MAX_ADDRS_PER_NODE = 8
+    const val MAX_DEVICE_CHARS = 40
     const val MAX_MULTIADDR_LEN = 256
     const val MAX_NAME_LEN = 32
     const val MAX_SSID_BYTES = 32
     const val MIN_PASS_LEN = 8
     const val MAX_PASS_LEN = 63
 
-    private val TOP_KEYS = setOf("v", "node", "waku", "addrs", "wifi", "name")
+    private val TOP_KEYS = setOf("v", "node", "waku", "addrs", "wifi", "name", "dev")
     private val ADDRS_KEYS = setOf("node", "waku")
     private val WIFI_KEYS = setOf("ssid", "pass")
 
@@ -46,6 +47,8 @@ object MeshQr {
         val wakuAddrs: List<String> = emptyList(),
         val wifi: WifiInfo? = null,
         val name: String? = null,
+        /** The phone's model ("Pixel 8"), the paired device's name until it is given a nickname. Since 0.5.57. */
+        val device: String? = null,
     )
 
     sealed class ParseResult {
@@ -84,6 +87,7 @@ object MeshQr {
             root.put("wifi", JSONObject().put("ssid", w.ssid).put("pass", w.pass))
         }
         payload.name?.let { root.put("name", it) }
+        payload.device?.let { d -> cleanDevice(d)?.let { root.put("dev", it) } }
 
         val json = root.toString()
         require(json.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Pairing code is too large" }
@@ -170,6 +174,13 @@ object MeshQr {
             n
         } else null
 
+        val device: String? = if (obj.has("dev")) {
+            val d = obj.opt("dev") as? String
+                ?: return ParseResult.Error("Device name must be a string.")
+            if (!isValidDevice(d)) return ParseResult.Error("Device name has an invalid format.")
+            d
+        } else null
+
         return ParseResult.Ok(
             Payload(
                 version = version,
@@ -179,8 +190,20 @@ object MeshQr {
                 wakuAddrs = wakuAddrs,
                 wifi = wifi,
                 name = name,
+                device = device,
             )
         )
+    }
+
+    /** A phone's model name for the code: letters, digits, spaces and - _ . ( ) + only, 1..40 characters. */
+    fun isValidDevice(d: String): Boolean =
+        d.length in 1..MAX_DEVICE_CHARS && d.trim() == d && d.all { it.isLetterOrDigit() || it in " -_.()+" } &&
+            d.none { it.isISOControl() } && d.any { it.isLetterOrDigit() }
+
+    /** Build.MODEL made fit for the code (other characters dropped, cut to 40), or null if nothing is left. */
+    fun cleanDevice(raw: String?): String? {
+        val kept = raw.orEmpty().filter { it.isLetterOrDigit() || it in " -_.()+" }.replace(Regex(" {2,}"), " ").trim().take(MAX_DEVICE_CHARS).trim()
+        return kept.takeIf { isValidDevice(it) }
     }
 
     private fun parseAddrList(raw: Any?, required: Boolean): List<String>? {

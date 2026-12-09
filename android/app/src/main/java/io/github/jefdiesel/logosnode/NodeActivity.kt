@@ -323,7 +323,12 @@ class NodeActivity : Activity() {
         }
         val replayLines = try { files.replayInfo.readLines().filter { it.isNotBlank() } } catch (_: Exception) { emptyList() }
         val replay = ReplayInfo.summary(replayLines, BuildConfig.NODE_VARIANT)
-        val statusText = (if (pids.isEmpty()) "" else nodeStatus(ReplayInfo.catchingUp(replayLines))) +
+        val lastHeight = ReplayInfo.parseLastHeight(
+            try { java.io.File(WalletServer.dataDir(this), "node-last-height.json").readText() } catch (_: Exception) { null }
+        )
+        val rechecking = if (pids.isEmpty()) null else ReplayInfo.recheckingCount(replayLines)
+        val waiting = ReplayInfo.waitingStatus(lastHeight, processRunning = pids.isNotEmpty(), wanted = NodeService.active, rechecking = rechecking)
+        val statusText = (if (pids.isEmpty()) waiting else nodeStatus(waiting)) +
             (if (replay.isEmpty()) "" else "\n\nLast start:\n" + replay.joinToString("\n"))
         val walletText = WalletServer.describe(this)
         val full = gate.screen == NodeGate.Screen.FULL
@@ -422,8 +427,8 @@ class NodeActivity : Activity() {
             .show()
     }
 
-    /** The node's state from its API; `catchingUp` (ReplayInfo.catchingUp) says what it does while that answers nothing. */
-    private fun nodeStatus(catchingUp: String?): String = try {
+    /** The node's state from its API; `waiting` (ReplayInfo.waitingStatus) while that answers nothing. */
+    private fun nodeStatus(waiting: String): String = try {
         val info = JSONObject(get("/cryptarchia/info"))
         val c = info.optJSONObject("cryptarchia_info") ?: info
         val net = try {
@@ -433,9 +438,9 @@ class NodeActivity : Activity() {
         }
         val peers = net?.optJSONArray("connected_peers")?.length()?.toString()
             ?: net?.opt("n_peers")?.toString() ?: "?"
-        "Block height: ${c.opt("height")}\nState: ${c.opt("state")}\nPhase: ${info.opt("phase")}\nPeers: $peers"
-    } catch (e: Exception) {
-        catchingUp ?: "Node API not answering yet (${e.javaClass.simpleName}: ${e.message})"
+        "Block height: ${c.opt("height")}\nState: ${ReplayInfo.stateWord(c.opt("state")?.toString())}\nPhase: ${info.opt("phase")}\nPeers: $peers"
+    } catch (_: Exception) {
+        waiting
     }
 
     /** GET on the node's API (its Unix socket with patch 0002, NodeApi); throws when it doesn't answer 200. */
