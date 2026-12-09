@@ -33,12 +33,14 @@ class NodeService : Service() {
         val meshNode = MeshNode(nodeFiles)
         val meshWaku = MeshWaku(MessagingFiles(File(appContext.filesDir, "waku"))) { wakuIdentity(appContext) }
         val keptHotspot = KeptHotspotTracker()
+        @Volatile var onNodeRestart: ((String) -> Unit)? = null
         val controller = MeshController(
             modeStore = meshFiles,
             pairedStore = pairedStore,
             node = meshNode,
             waku = meshWaku,
             log = { nodeLog.app(it) },
+            onNodeRestartRequired = { reason -> requestNodeRestart(reason) },
         )
         private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "mesh-sync").apply { isDaemon = true }
@@ -70,6 +72,24 @@ class NodeService : Service() {
         }
 
         fun log(message: String) = nodeLog.app(message)
+
+        fun requestNodeRestart(reason: String) {
+            val cb = onNodeRestart
+            if (cb != null) {
+                cb(reason)
+            } else if (active) {
+                try {
+                    appContext.startForegroundService(
+                        Intent(appContext, NodeService::class.java)
+                            .setAction(ACTION_MESH_SYNC)
+                            .putExtra("reason", reason)
+                            .putExtra("restart_node", true)
+                    )
+                } catch (e: Exception) {
+                    nodeLog.app("mesh ($reason): could not ask service to restart node: $e")
+                }
+            }
+        }
 
         fun adoptPairingNetwork(hosted: Boolean, joined: Boolean) {
             keptHotspot.adopt(hosted = hosted, joined = joined)
@@ -180,6 +200,8 @@ class NodeService : Service() {
         /** Local mesh: re-apply peer gates to both nodes and dial paired devices (Mesh only / Bridge). */
         const val ACTION_MESH_SYNC = "io.github.jefdiesel.logosnode.MESH_SYNC"
         @Volatile var meshStatus: MeshSyncState = MeshSyncState()
+        /** Shown on Connections when a mesh mode node restart is deferred while the wallet is busy. */
+        @Volatile var meshRestartMessage: String? = null
 
         private val meshLock = Object()
         @Volatile private var meshRuntimeInstance: MeshRuntime? = null
@@ -228,11 +250,33 @@ class NodeService : Service() {
     @Volatile private var lastMeshOnWifi: Boolean? = null
     @Volatile private var nodeGateRetryThread: Thread? = null
     @Volatile private var wakuGateRetryThread: Thread? = null
+    private val meshRestartTracker = MeshNodeRestartTracker()
+    @Volatile private var startingMeshMode: MeshMode = MeshMode.DEFAULT
+    private var meshRestartCallback: ((String) -> Unit)? = null
+    private val meshRestartRetry = Runnable {
+        if (!serviceDestroyed) {
+            batteryWork.execute {
+                retryMeshNodeRestart()
+                main.post { stopIfIdle() }
+            }
+        }
+    }
 
     @Volatile private var serviceDestroyed = false
 
     private fun setUpMesh() {
         meshStatus = meshRuntime.controller.state
+        meshRestartMessage = null
+        val cb: (String) -> Unit = { reason ->
+            if (!serviceDestroyed) {
+                batteryWork.execute {
+                    restartNodeForMesh(reason)
+                    main.post { stopIfIdle() }
+                }
+            }
+        }
+        meshRestartCallback = cb
+        meshRuntime.onNodeRestart = cb
         watchMeshNetwork()
     }
 
@@ -240,15 +284,72 @@ class NodeService : Service() {
         meshRuntime.requestSync(reason) { onDone?.invoke() }
     }
 
-    /** Restarts the running blockchain node using the planned-restart path so it reloads user_config.yaml. */
-    private fun restartNodeForMesh(reason: String) {
-        if (process == null || hold || importRunning || stopping || stopRequested) {
-            log.app("mesh ($reason): skipping node restart (running=${process != null}, hold=$hold, import=$importRunning)")
-            return
+    private fun scheduleMeshRestartRetry() {
+        main.removeCallbacks(meshRestartRetry)
+        main.postDelayed(meshRestartRetry, MeshNodeRestartTracker.RETRY_INTERVAL_MS)
+    }
+
+    private fun cancelMeshRestartRetry() {
+        main.removeCallbacks(meshRestartRetry)
+    }
+
+    private fun retryMeshNodeRestart() {
+        val reason = meshRestartTracker.pendingBusyReason ?: return
+        restartNodeForMesh(reason)
+    }
+
+    /** Once [p] has started, checks whether mesh mode changed in MESH_ONLY-ness during startup. */
+    private fun checkMeshRestartAfterStart(p: Process) {
+        batteryWork.execute {
+            if (p.isAlive && process === p) {
+                val reason = meshRestartTracker.consumePostStartReason(meshRuntime.meshFiles.readMode())
+                if (reason != null) {
+                    restartNodeForMesh(reason)
+                }
+            }
         }
-        log.app("mesh ($reason): restarting the node to read the updated config")
-        plannedRestart = "mesh mode ($reason)"
-        killNode()
+    }
+
+    /**
+     * Restarts the running blockchain node using the planned-restart path so it reloads user_config.yaml.
+     * Defers while the node is starting (restarts once up if MESH_ONLY-ness still differs) or while the
+     * wallet is busy (keeps the mode saved, shows the reason on Connections, and retries every 30 s).
+     */
+    private fun restartNodeForMesh(reason: String) {
+        val p = process
+        val processRunning = p != null && p.isAlive
+        val nodeStarting = !processRunning && supervisor?.isAlive == true
+        val blocked = hold || importRunning || stopping || stopRequested || serviceDestroyed
+        val currentMode = meshRuntime.meshFiles.readMode()
+        val action = meshRestartTracker.requestRestart(
+            reason = reason,
+            processRunning = processRunning,
+            nodeStarting = nodeStarting,
+            blockedByLifecycle = blocked,
+            currentMode = currentMode,
+            walletBusyReason = { walletBusy(System.currentTimeMillis()) },
+        )
+        meshRestartMessage = meshRestartTracker.message
+        when (action) {
+            is MeshNodeRestartTracker.Action.RestartNow -> {
+                cancelMeshRestartRetry()
+                log.app("mesh (${action.reason}): restarting the node to read the updated config")
+                plannedRestart = "mesh mode (${action.reason})"
+                killNode()
+            }
+            is MeshNodeRestartTracker.Action.DeferredUntilStarted -> {
+                cancelMeshRestartRetry()
+                log.app("mesh (${action.reason}): node is starting; will restart once it is up if mode still differs")
+            }
+            is MeshNodeRestartTracker.Action.DeferredWalletBusy -> {
+                log.app("mesh (${action.reason}): not restarting now: ${action.busyReason} (retrying in ${MeshNodeRestartTracker.RETRY_INTERVAL_MS / 1000} s)")
+                scheduleMeshRestartRetry()
+            }
+            is MeshNodeRestartTracker.Action.Skip -> {
+                cancelMeshRestartRetry()
+                log.app("mesh ($reason): skipping node restart (${action.why})")
+            }
+        }
     }
 
     /** Retries the runtime peer-gate POST after node start until applied/unsupported or the node exits. */
@@ -995,6 +1096,10 @@ class NodeService : Service() {
         log.app("service destroyed")
         serviceDestroyed = true
         stopRequested = true
+        cancelMeshRestartRetry()
+        if (meshRuntime.onNodeRestart === meshRestartCallback) meshRuntime.onNodeRestart = null
+        meshRestartTracker.onSupervisorStopped()
+        meshRestartMessage = null
         nodeGateRetryThread?.interrupt()
         wakuGateRetryThread?.interrupt()
         meshRuntime.releaseKeptPairingNetworks("service destroyed")
@@ -1053,6 +1158,9 @@ class NodeService : Service() {
         if (stopping) return
         stopping = true
         stopRequested = true
+        cancelMeshRestartRetry()
+        meshRestartTracker.onSupervisorStopped()
+        meshRestartMessage = null
         meshRuntime.releaseKeptPairingNetworks("node stopped")
         setStatus("stopping")
         thread(name = "node-stop") {
@@ -1098,14 +1206,22 @@ class NodeService : Service() {
                 }
                 wakeLock?.let { if (!it.isHeld) it.acquire() }
                 val started = System.currentTimeMillis()
+                var reprepare = false
                 val exit = try {
                     prepare()                                // also stops a node left over from an earlier run
-                    // only a note: before the start nothing of ours can answer, and any app may hold that port; the
-                    // node's API goes to its socket, so whoever is there gets nothing from us (watchTcp, review S1)
-                    if (NodeApi.onSocket && NodeApi.tcpAnswers()) {
-                        log.app("another program answers on 127.0.0.1:${NodeFiles.API_PORT}; the node's API is on its socket, starting anyway")
+                    val modeAfterPrepare = meshRuntime.meshFiles.readMode()
+                    if (!stopRequested && !hold && meshRestartTracker.needsReprepareBeforeStart(modeAfterPrepare)) {
+                        log.app("mesh: mode changed during prepare (${startingMeshMode.key} -> ${modeAfterPrepare.key}); rewriting config before start")
+                        reprepare = true
+                        0
+                    } else {
+                        // only a note: before the start nothing of ours can answer, and any app may hold that port; the
+                        // node's API goes to its socket, so whoever is there gets nothing from us (watchTcp, review S1)
+                        if (NodeApi.onSocket && NodeApi.tcpAnswers()) {
+                            log.app("another program answers on 127.0.0.1:${NodeFiles.API_PORT}; the node's API is on its socket, starting anyway")
+                        }
+                        runNode()
                     }
-                    runNode()
                 } catch (e: InterruptedException) {
                     break
                 } catch (e: Exception) {
@@ -1114,6 +1230,10 @@ class NodeService : Service() {
                 }
                 if (stopRequested) break
                 if (hold) continue                           // stopped on purpose for the import
+                if (reprepare) {
+                    backoffSeconds = 5
+                    continue
+                }
                 val ranMs = System.currentTimeMillis() - started
                 val planned = plannedRestart
                 if (planned != null) {                       // mobile mode stopped it for another profile: start at once
@@ -1142,6 +1262,9 @@ class NodeService : Service() {
                 backoffSeconds = minOf(backoffSeconds * 2, 300)
             }
         } finally {
+            cancelMeshRestartRetry()
+            meshRestartTracker.onSupervisorStopped()
+            meshRestartMessage = null
             wakeLock?.let { if (it.isHeld) it.release() }
             meshRuntime.releaseKeptPairingNetworks("node stopped")
             log.app("supervisor stopped")
@@ -1197,6 +1320,8 @@ class NodeService : Service() {
         }
         files.writeConfig(swarm, meshMode = meshMode, allowedPeers = allowedNodePeers)
         startingProfile = profile
+        startingMeshMode = meshMode
+        meshRestartTracker.onConfigWritten(meshMode)
         files.linkBinary()
         // a node left over from an earlier run of the app would hold the database lock and the ports
         for (pid in NodeProcesses.pids()) {
@@ -1231,6 +1356,7 @@ class NodeService : Service() {
         try {
             val p = synchronized(startLock) {
                 if (hold || stopRequested) return -1                    // an import took the state meanwhile
+                meshRestartTracker.onProcessStarted(startingMeshMode)
                 processBuilder(listOf(launcher.path, files.config.name))
                     .apply { if (forceFull) environment()["LOGOS_REPLAY_VERIFY"] = "full" }
                     .apply {
@@ -1249,9 +1375,10 @@ class NodeService : Service() {
             runningProfile = startingProfile
             lastRunProfile = startingProfile
             nodeStartedAt = System.currentTimeMillis()
-            log.app("node started on the ${startingProfile.key} profile (mobile mode ${mobileMode(this).key})")
+            log.app("node started on the ${startingProfile.key} profile (mobile mode ${mobileMode(this).key}, mesh mode ${startingMeshMode.key})")
             publishMobileState()
             setStatus(if (startingProfile == NodeProfile.LIGHT) "node running (light)" else "node running")
+            checkMeshRestartAfterStart(p)
             try {
                 p.inputStream.bufferedReader().forEachLine { line ->
                     if (!servicesStarted && line.contains("Running chain ")) servicesStarted = true
@@ -1267,8 +1394,12 @@ class NodeService : Service() {
             process = null
             return code
         } finally {
+            process = null
             runningProfile = null
             onlineSince = 0L
+            cancelMeshRestartRetry()
+            meshRestartTracker.onProcessStopped()
+            meshRestartMessage = meshRestartTracker.message
             publishMobileState()
         }
     }

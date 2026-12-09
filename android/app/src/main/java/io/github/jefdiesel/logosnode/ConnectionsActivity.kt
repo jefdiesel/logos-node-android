@@ -358,6 +358,14 @@ class ConnectionsActivity : Activity() {
                             if (isFinishing || isDestroyed) return@post
                             setBusy(false, "Mode set to ${mode.label}. Restarting the node…")
                             renderAll(currentState().copy(mode = mode), list)
+                            main.postDelayed({
+                                if (visible && !isFinishing && !isDestroyed) {
+                                    runAction {
+                                        val updated = pairedStore.list()
+                                        main.post { renderAll(currentState(), updated) }
+                                    }
+                                }
+                            }, 400)
                         }
                     } else {
                         requestServiceSync("mode changed to ${mode.key}") { st ->
@@ -677,6 +685,15 @@ class ConnectionsActivity : Activity() {
             "Messaging node: off"
         }
         st.dialMessage?.let { statusLines += it }
+        val restartMsg = NodeService.meshRestartMessage
+        if (restartMsg != null) {
+            statusLines += restartMsg
+            if (!busy && feedbackView.visibility == View.VISIBLE &&
+                feedbackView.text.toString().contains("Restarting the node")
+            ) {
+                feedbackView.text = "Mode set to ${meshFiles.readMode().label}."
+            }
+        }
         pairedStore.lastError?.let { statusLines += it }
         statusView.text = statusLines.joinToString("\n")
 
@@ -720,12 +737,8 @@ class ConnectionsActivity : Activity() {
                 textSize = 14f
                 setPadding(0, (2 * dp).toInt(), 0, (2 * dp).toInt())
             })
-            val idParts = buildString {
-                append("Node: ${MeshConnectionCheck.shortId(d.nodeId)}")
-                if (!d.wakuId.isNullOrBlank()) append("  ·  Messaging: ${MeshConnectionCheck.shortId(d.wakuId)}")
-            }
             row.addView(TextView(this).apply {
-                text = idParts
+                text = d.peerSummary()
                 textSize = 12f
                 typeface = Typeface.MONOSPACE
             })

@@ -294,3 +294,141 @@ class PrivateWifiMark<T : Any> {
         marked = null
     }
 }
+
+/**
+ * Tracks blockchain-node restarts required when mesh mode changes to or from [MeshMode.MESH_ONLY]:
+ * - Remembers the [MeshMode] written into user_config.yaml and the mode the running process uses.
+ * - Flags restarts requested while the node is starting (process not up yet) so they run once it is up.
+ * - Defers restarts while the wallet is busy (retrying every [RETRY_INTERVAL_MS]) until the wallet
+ *   is free, the node stops, or the saved mode returns to one that matches the running config.
+ */
+class MeshNodeRestartTracker {
+    sealed class Action {
+        data class RestartNow(val reason: String) : Action()
+        data class DeferredUntilStarted(val reason: String) : Action()
+        data class DeferredWalletBusy(val reason: String, val busyReason: String, val message: String) : Action()
+        data class Skip(val why: String) : Action()
+    }
+
+    private val lock = Object()
+    private var configWrittenMode: MeshMode? = null
+    private var runningMode: MeshMode? = null
+    private var pendingWhileStarting: String? = null
+    private var retryReason: String? = null
+    private var statusMessage: String? = null
+
+    val writtenMode: MeshMode? get() = synchronized(lock) { configWrittenMode }
+    val activeRunningMode: MeshMode? get() = synchronized(lock) { runningMode }
+    val message: String? get() = synchronized(lock) { statusMessage }
+    val pendingBusyReason: String? get() = synchronized(lock) { retryReason }
+    val hasPendingStartRestart: Boolean get() = synchronized(lock) { pendingWhileStarting != null }
+    val hasPendingBusyRetry: Boolean get() = synchronized(lock) { retryReason != null }
+
+    fun onConfigWritten(mode: MeshMode) = synchronized(lock) {
+        configWrittenMode = mode
+    }
+
+    /** True right after prepare() if [currentMode] now differs in MESH_ONLY-ness from the written config. */
+    fun needsReprepareBeforeStart(currentMode: MeshMode): Boolean = synchronized(lock) {
+        val written = configWrittenMode ?: return false
+        MeshMode.requiresNodeRestart(written, currentMode)
+    }
+
+    fun onProcessStarted(mode: MeshMode) = synchronized(lock) {
+        runningMode = mode
+    }
+
+    fun onProcessStopped() = synchronized(lock) {
+        runningMode = null
+        retryReason = null
+        statusMessage = null
+    }
+
+    fun onSupervisorStopped() = synchronized(lock) {
+        runningMode = null
+        configWrittenMode = null
+        pendingWhileStarting = null
+        retryReason = null
+        statusMessage = null
+    }
+
+    /**
+     * Called once the node process has started. Consumes any restart flag recorded while starting
+     * and checks whether [currentMode] differs in MESH_ONLY-ness from the config this process started with.
+     * Returns the restart reason to pass to [requestRestart], or null if no restart is needed.
+     */
+    fun consumePostStartReason(currentMode: MeshMode): String? = synchronized(lock) {
+        val pending = pendingWhileStarting
+        pendingWhileStarting = null
+        if (retryReason != null) return null
+        val runMode = runningMode ?: configWrittenMode ?: return null
+        if (!MeshMode.requiresNodeRestart(runMode, currentMode)) return null
+        pending ?: "mode changed during startup (${runMode.key} -> ${currentMode.key})"
+    }
+
+    /**
+     * Decides whether to restart the running node now, defer until started, defer while the wallet
+     * is busy, or skip. [walletBusyReason] is invoked only when a restart would actually happen.
+     */
+    fun requestRestart(
+        reason: String,
+        processRunning: Boolean,
+        nodeStarting: Boolean,
+        blockedByLifecycle: Boolean,
+        currentMode: MeshMode,
+        walletBusyReason: () -> String?,
+    ): Action {
+        val runningSnapshot: MeshMode?
+        synchronized(lock) {
+            if (blockedByLifecycle) {
+                pendingWhileStarting = null
+                retryReason = null
+                statusMessage = null
+                return Action.Skip("node is stopping, held, or importing")
+            }
+            if (!processRunning) {
+                retryReason = null
+                statusMessage = null
+                if (nodeStarting) {
+                    pendingWhileStarting = reason
+                    return Action.DeferredUntilStarted(reason)
+                }
+                pendingWhileStarting = null
+                return Action.Skip("node is not running")
+            }
+            runningSnapshot = runningMode
+            if (runningSnapshot != null && !MeshMode.requiresNodeRestart(runningSnapshot, currentMode)) {
+                pendingWhileStarting = null
+                retryReason = null
+                statusMessage = null
+                return Action.Skip("mode already matches running config (${runningSnapshot.key})")
+            }
+        }
+
+        val busy = walletBusyReason()
+        synchronized(lock) {
+            if (runningSnapshot != null && runningMode == null) {
+                retryReason = null
+                statusMessage = null
+                return Action.Skip("node stopped")
+            }
+            pendingWhileStarting = null
+            if (busy != null) {
+                val msg = busyMessage(busy)
+                retryReason = reason
+                statusMessage = msg
+                return Action.DeferredWalletBusy(reason, busy, msg)
+            }
+            retryReason = null
+            statusMessage = null
+            return Action.RestartNow(reason)
+        }
+    }
+
+    companion object {
+        const val RETRY_INTERVAL_MS = 30_000L
+
+        fun busyMessage(reason: String): String =
+            "Not restarting now: $reason. It restarts when the wallet is done."
+    }
+}

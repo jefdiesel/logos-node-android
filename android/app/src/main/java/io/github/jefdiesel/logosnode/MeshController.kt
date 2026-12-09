@@ -154,6 +154,7 @@ class MeshController(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val log: (String) -> Unit = {},
     private val dialRunner: (() -> Unit) -> Unit = DEFAULT_DIAL_RUNNER,
+    private val onNodeRestartRequired: (String) -> Unit = {},
 ) {
     private data class PendingPair(val nodeId: String, val wakuId: String?)
 
@@ -311,6 +312,9 @@ class MeshController(
             if (wakuRunning && wakuSupported) {
                 wakuApplied = applyWakuGateLocked(MeshMode.ONLINE) is GateResult.Applied
             }
+            if (MeshMode.requiresNodeRestart(savedMode, MeshMode.ONLINE)) {
+                onNodeRestartRequired("peer gate unsupported ($reason)")
+            }
         }
 
         val devices = pairedStore.list()
@@ -414,11 +418,15 @@ class MeshController(
             val nodeGate = applyNodeGateLocked(mode)
             if (nodeGate is GateResult.Unsupported) {
                 removePending()
+                val switchedFromMeshOnly = MeshMode.requiresNodeRestart(mode, MeshMode.ONLINE)
                 if (mode != MeshMode.ONLINE) {
                     modeStore.writeMode(MeshMode.ONLINE)
                     if (wakuRunning) applyWakuGateLocked(MeshMode.ONLINE)
                 }
                 state = state.copy(mode = modeStore.readMode(), nodeGateSupported = false, nodeMessage = nodeGate.message)
+                if (switchedFromMeshOnly) {
+                    onNodeRestartRequired("node peer gate unsupported")
+                }
                 return PairConnectResult.Failed(nodeGate.message)
             }
             if (nodeGate is GateResult.Offline) {
@@ -438,6 +446,7 @@ class MeshController(
                     is GateResult.Unsupported -> {
                         wakuGateDetected = false
                         removePending()
+                        val switchedFromMeshOnly = MeshMode.requiresNodeRestart(mode, MeshMode.ONLINE)
                         if (mode != MeshMode.ONLINE) {
                             modeStore.writeMode(MeshMode.ONLINE)
                             applyNodeGateLocked(MeshMode.ONLINE)
@@ -445,6 +454,9 @@ class MeshController(
                             restoreSavedGate(mode, wakuRunning)
                         }
                         state = state.copy(mode = modeStore.readMode(), wakuGateSupported = false, wakuMessage = wg.message)
+                        if (switchedFromMeshOnly) {
+                            onNodeRestartRequired("messaging peer gate unsupported")
+                        }
                         return PairConnectResult.Failed(wg.message)
                     }
                     is GateResult.Offline -> requireWaku = false
@@ -502,18 +514,13 @@ class MeshController(
                     } else {
                         NameCheck.Status.NONE
                     }
-                    val device = PairedDevice(
-                        nodeId = payload.nodeId,
-                        wakuId = validWakuId,
-                        label = payload.name ?: "",
-                        claimedName = payload.name,
-                        nodeAddrs = payload.nodeAddrs,
-                        wakuAddrs = payload.wakuAddrs,
+                    val wakuSeenConnected = validWakuId != null && validWakuId in connectedWaku
+                    val device = PairedDevice.fromQr(
+                        payload = payload,
                         pairedAtMs = now,
                         lastSeenMs = now,
                         nameStatus = status,
-                        wakuVerified = validWakuId != null,
-                    )
+                    ).copy(wakuVerified = wakuSeenConnected)
                     // Save before removing from pending so a concurrent sync never sees a gap.
                     pairedStore.addOrUpdate(device)
                     removePending()

@@ -536,7 +536,7 @@ class MeshTest {
         val files = MeshFiles(tmp.newFolder("mesh-pair-race"))
         files.writeMode(MeshMode.MESH_ONLY)
         val store = PairedDeviceStore(files.pairedFile)
-        store.addOrUpdate(PairedDevice(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A)))
+        store.addOrUpdate(PairedDevice(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A), wakuVerified = true))
 
         val nodeDialStarted = CountDownLatch(1)
         val wakuDialStarted = CountDownLatch(1)
@@ -652,6 +652,7 @@ class MeshTest {
                 wakuId = WAKU_A,
                 nodeAddrs = listOf(NODE_ADDR_A),
                 wakuAddrs = listOf(WAKU_ADDR_A, "/ip4/172.16.0.5/tcp/60000"),
+                wakuVerified = true,
             )
         )
 
@@ -930,7 +931,7 @@ class MeshTest {
         val files = MeshFiles(tmp.newFolder("mesh-interrupt"))
         files.writeMode(MeshMode.MESH_ONLY)
         val store = PairedDeviceStore(files.pairedFile)
-        store.addOrUpdate(PairedDevice(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A)))
+        store.addOrUpdate(PairedDevice(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A), wakuVerified = true))
 
         val nodeGatePosts = Collections.synchronizedList(mutableListOf<List<String>>())
         val wakuGatePosts = Collections.synchronizedList(mutableListOf<List<String>>())
@@ -1317,5 +1318,314 @@ class MeshTest {
         assertTrue("at least two gate POSTs must have occurred", nodeGatePosts.size >= 2)
         assertEquals(listOf(NODE_A), nodeGatePosts.first())
         assertTrue("final gate POST must include scanned NODE_B, got: ${nodeGatePosts.last()}", NODE_B in nodeGatePosts.last())
+    }
+
+    // ---- Round 3 fixes: 1 (prepare/startup mode change), 2 (auto-switch Online restart), 3 (walletBusy + 30s retry), 4 (wakuVerified default false) ----
+
+    @Test fun meshRestartTrackerDefersWhileStartingAndDetectsPrepareModeChange() {
+        val tracker = MeshNodeRestartTracker()
+        var busyChecks = 0
+
+        // prepare() writes ONLINE; changing mode to MESH_ONLY during prepare() flags reprepare,
+        // while ONLINE/BRIDGE share the same MESH_ONLY-ness and do not.
+        tracker.onConfigWritten(MeshMode.ONLINE)
+        assertFalse(tracker.needsReprepareBeforeStart(MeshMode.ONLINE))
+        assertFalse(tracker.needsReprepareBeforeStart(MeshMode.BRIDGE))
+        assertTrue(tracker.needsReprepareBeforeStart(MeshMode.MESH_ONLY))
+
+        // restartNodeForMesh called while node is starting (process == null, supervisor alive)
+        // sets the pending flag without consulting walletBusy.
+        val deferred = tracker.requestRestart(
+            reason = "mode changed to mesh",
+            processRunning = false,
+            nodeStarting = true,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { busyChecks++; null },
+        )
+        assertEquals(MeshNodeRestartTracker.Action.DeferredUntilStarted("mode changed to mesh"), deferred)
+        assertTrue(tracker.hasPendingStartRestart)
+        assertEquals(0, busyChecks)
+
+        // Once the process starts on the stale ONLINE config, post-start check returns the deferred reason.
+        tracker.onProcessStarted(MeshMode.ONLINE)
+        val postStart = tracker.consumePostStartReason(MeshMode.MESH_ONLY)
+        assertEquals("mode changed to mesh", postStart)
+        assertFalse(tracker.hasPendingStartRestart)
+        val restartNow = tracker.requestRestart(
+            reason = postStart!!,
+            processRunning = true,
+            nodeStarting = false,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { busyChecks++; null },
+        )
+        assertEquals(MeshNodeRestartTracker.Action.RestartNow("mode changed to mesh"), restartNow)
+        assertEquals(1, busyChecks)
+
+        // Pure mode change between prepare() and process start (no prior restartNodeForMesh call):
+        // post-start check still detects MESH_ONLY-ness mismatch.
+        val tracker2 = MeshNodeRestartTracker()
+        tracker2.onConfigWritten(MeshMode.MESH_ONLY)
+        tracker2.onProcessStarted(MeshMode.MESH_ONLY)
+        assertNull(tracker2.consumePostStartReason(MeshMode.MESH_ONLY))
+        assertNotNull(tracker2.consumePostStartReason(MeshMode.ONLINE))
+
+        // If prepare() already picked up the new mode after DeferredUntilStarted, no extra restart runs.
+        val tracker3 = MeshNodeRestartTracker()
+        tracker3.requestRestart(
+            reason = "mode changed to mesh",
+            processRunning = false,
+            nodeStarting = true,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { null },
+        )
+        assertTrue(tracker3.hasPendingStartRestart)
+        tracker3.onConfigWritten(MeshMode.MESH_ONLY)
+        tracker3.onProcessStarted(MeshMode.MESH_ONLY)
+        assertNull(tracker3.consumePostStartReason(MeshMode.MESH_ONLY))
+        assertFalse(tracker3.hasPendingStartRestart)
+    }
+
+    @Test fun autoSwitchToOnlineRestartsNodeOnlyWhenLeavingMeshOnly() {
+        val okNode = MeshNode(
+            get = { 200 to """{"connected_peers":[]}""" },
+            post = { _, _ -> 200 to """{"mode":"off","peers":[],"disconnected":[]}""" },
+        )
+        val unsupportedNode = MeshNode(
+            get = { 200 to """{"connected_peers":[]}""" },
+            post = { _, _ -> 404 to "Not Found" },
+        )
+        val okWaku = MeshWaku(get = { 200 to "[]" }, post = { _, _ -> 200 to "{}" })
+        val unsupportedWaku = MeshWaku(get = { 404 to "Not Found" }, post = { _, _ -> 404 to "Not Found" })
+        val qr = MeshQr.Payload(nodeId = NODE_A, wakuId = WAKU_A, nodeAddrs = listOf(NODE_ADDR_A), wakuAddrs = listOf(WAKU_ADDR_A))
+
+        // 1) sync(): unsupported node gate from MESH_ONLY -> switches to ONLINE and asks for node restart
+        val f1 = MeshFiles(tmp.newFolder("mesh-auto-sync-node"))
+        f1.writeMode(MeshMode.MESH_ONLY)
+        val r1 = mutableListOf<String>()
+        MeshController(f1, PairedDeviceStore(f1.pairedFile), unsupportedNode, okWaku, dialRunner = { it() }, onNodeRestartRequired = { r1 += it })
+            .sync("startup", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertEquals(MeshMode.ONLINE, f1.readMode())
+        assertEquals(1, r1.size)
+
+        // 2) sync(): unsupported Waku gate from MESH_ONLY -> switches to ONLINE and asks for node restart
+        val f2 = MeshFiles(tmp.newFolder("mesh-auto-sync-waku"))
+        f2.writeMode(MeshMode.MESH_ONLY)
+        val r2 = mutableListOf<String>()
+        MeshController(f2, PairedDeviceStore(f2.pairedFile), okNode, unsupportedWaku, dialRunner = { it() }, onNodeRestartRequired = { r2 += it })
+            .sync("waku-404", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
+        assertEquals(MeshMode.ONLINE, f2.readMode())
+        assertEquals(1, r2.size)
+
+        // 3) sync(): unsupported gate from BRIDGE -> switches to ONLINE, NO node restart
+        val f3 = MeshFiles(tmp.newFolder("mesh-auto-sync-bridge"))
+        f3.writeMode(MeshMode.BRIDGE)
+        val r3 = mutableListOf<String>()
+        MeshController(f3, PairedDeviceStore(f3.pairedFile), unsupportedNode, okWaku, dialRunner = { it() }, onNodeRestartRequired = { r3 += it })
+            .sync("bridge-404", privateWifiAllowed = false, wakuRunning = false, backoffMs = listOf(0L))
+        assertEquals(MeshMode.ONLINE, f3.readMode())
+        assertTrue("leaving BRIDGE must not restart node: $r3", r3.isEmpty())
+
+        // 4) pairAndVerify(): unsupported node gate from MESH_ONLY -> asks for node restart
+        val f4 = MeshFiles(tmp.newFolder("mesh-auto-pair-node"))
+        f4.writeMode(MeshMode.MESH_ONLY)
+        val r4 = mutableListOf<String>()
+        val res4 = MeshController(f4, PairedDeviceStore(f4.pairedFile), unsupportedNode, okWaku, dialRunner = { it() }, onNodeRestartRequired = { r4 += it })
+            .pairAndVerify(qr, wakuRunning = true, timeoutMs = 100L, pollIntervalMs = 50L)
+        assertTrue(res4 is PairConnectResult.Failed)
+        assertEquals(MeshMode.ONLINE, f4.readMode())
+        assertEquals(1, r4.size)
+
+        // 5) pairAndVerify(): unsupported Waku gate from MESH_ONLY -> asks for node restart
+        val f5 = MeshFiles(tmp.newFolder("mesh-auto-pair-waku"))
+        f5.writeMode(MeshMode.MESH_ONLY)
+        val r5 = mutableListOf<String>()
+        val res5 = MeshController(f5, PairedDeviceStore(f5.pairedFile), okNode, unsupportedWaku, dialRunner = { it() }, onNodeRestartRequired = { r5 += it })
+            .pairAndVerify(qr, wakuRunning = true, timeoutMs = 100L, pollIntervalMs = 50L)
+        assertTrue(res5 is PairConnectResult.Failed)
+        assertEquals(MeshMode.ONLINE, f5.readMode())
+        assertEquals(1, r5.size)
+
+        // 6) pairAndVerify(): unsupported gate from BRIDGE -> switches to ONLINE, NO node restart
+        val f6 = MeshFiles(tmp.newFolder("mesh-auto-pair-bridge"))
+        f6.writeMode(MeshMode.BRIDGE)
+        val r6 = mutableListOf<String>()
+        val res6 = MeshController(f6, PairedDeviceStore(f6.pairedFile), okNode, unsupportedWaku, dialRunner = { it() }, onNodeRestartRequired = { r6 += it })
+            .pairAndVerify(qr, wakuRunning = true, timeoutMs = 100L, pollIntervalMs = 50L)
+        assertTrue(res6 is PairConnectResult.Failed)
+        assertEquals(MeshMode.ONLINE, f6.readMode())
+        assertTrue("leaving BRIDGE during pairing must not restart node: $r6", r6.isEmpty())
+    }
+
+    @Test fun meshRestartTrackerDefersWhenWalletBusyAndRetriesUntilFreeStoppedOrReverted() {
+        assertEquals(30_000L, MeshNodeRestartTracker.RETRY_INTERVAL_MS)
+
+        val tracker = MeshNodeRestartTracker()
+        tracker.onConfigWritten(MeshMode.ONLINE)
+        tracker.onProcessStarted(MeshMode.ONLINE)
+
+        // Wallet busy -> do not kill; expose Connections message and keep pending retry reason.
+        val busyAction = tracker.requestRestart(
+            reason = "mode changed to mesh",
+            processRunning = true,
+            nodeStarting = false,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { "a send is waiting for its block" },
+        )
+        val expectedMsg = "Not restarting now: a send is waiting for its block. It restarts when the wallet is done."
+        assertEquals(
+            MeshNodeRestartTracker.Action.DeferredWalletBusy("mode changed to mesh", "a send is waiting for its block", expectedMsg),
+            busyAction,
+        )
+        assertEquals(expectedMsg, tracker.message)
+        assertTrue(tracker.hasPendingBusyRetry)
+        assertEquals("mode changed to mesh", tracker.pendingBusyReason)
+
+        // Retry once wallet is free -> RestartNow and message cleared.
+        val freeAction = tracker.requestRestart(
+            reason = tracker.pendingBusyReason!!,
+            processRunning = true,
+            nodeStarting = false,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { null },
+        )
+        assertEquals(MeshNodeRestartTracker.Action.RestartNow("mode changed to mesh"), freeAction)
+        assertNull(tracker.message)
+        assertFalse(tracker.hasPendingBusyRetry)
+
+        // If saved mode goes back to what the node runs with (ONLINE or BRIDGE), retry stops and clears message.
+        tracker.requestRestart(
+            reason = "mode changed to mesh",
+            processRunning = true,
+            nodeStarting = false,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { "a name change is running" },
+        )
+        assertEquals(
+            "Not restarting now: a name change is running. It restarts when the wallet is done.",
+            tracker.message,
+        )
+        var busyCheckedAfterRevert = false
+        val reverted = tracker.requestRestart(
+            reason = tracker.pendingBusyReason!!,
+            processRunning = true,
+            nodeStarting = false,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.ONLINE,
+            walletBusyReason = { busyCheckedAfterRevert = true; "a name change is running" },
+        )
+        assertTrue(reverted is MeshNodeRestartTracker.Action.Skip)
+        assertFalse(busyCheckedAfterRevert)
+        assertNull(tracker.message)
+        assertFalse(tracker.hasPendingBusyRetry)
+
+        // If the node stops while waiting on walletBusy, pending retry and message clear.
+        tracker.requestRestart(
+            reason = "mode changed to mesh",
+            processRunning = true,
+            nodeStarting = false,
+            blockedByLifecycle = false,
+            currentMode = MeshMode.MESH_ONLY,
+            walletBusyReason = { "a name change is running" },
+        )
+        assertTrue(tracker.hasPendingBusyRetry)
+        tracker.onProcessStopped()
+        assertNull(tracker.message)
+        assertFalse(tracker.hasPendingBusyRetry)
+    }
+
+    @Test fun qrDeviceDefaultsWakuUnverifiedInPendingGateAndVerifiedOnlyWhenSeenConnected() {
+        val qr = MeshQr.Payload(
+            nodeId = NODE_B,
+            wakuId = WAKU_B,
+            nodeAddrs = listOf(NODE_ADDR_B),
+            wakuAddrs = listOf(WAKU_ADDR_B),
+            name = "bob",
+        )
+
+        // Default PairedDevice and QR-built PairedDevice both have wakuVerified = false and show "(not checked)"
+        val direct = PairedDevice(nodeId = NODE_B, wakuId = WAKU_B)
+        assertFalse(direct.wakuVerified)
+        assertNull(direct.allowedWakuId)
+        assertTrue(direct.peerSummary().contains("(not checked)"))
+
+        val fromQr = PairedDevice.fromQr(qr)
+        assertFalse(fromQr.wakuVerified)
+        assertNull(fromQr.allowedWakuId)
+        assertTrue(fromQr.peerSummary().contains("(not checked)"))
+
+        // JSON entry missing waku_verified loads as unverified (false)
+        val jsonDir = tmp.newFolder("mesh-waku-legacy-json")
+        val jsonFile = File(jsonDir, "paired-devices.json")
+        jsonFile.writeText("""{"v":1,"devices":[{"node":"$NODE_A","waku":"$WAKU_A"}]}""")
+        val loaded = PairedDeviceStore(jsonFile).list().single()
+        assertEquals(WAKU_A, loaded.wakuId)
+        assertFalse(loaded.wakuVerified)
+        assertNull(loaded.allowedWakuId)
+
+        // Pairing while Waku is off saves the scanned Waku id as unverified (not seen connected yet)
+        val filesOff = MeshFiles(tmp.newFolder("mesh-waku-pair-off"))
+        filesOff.writeMode(MeshMode.MESH_ONLY)
+        val storeOff = PairedDeviceStore(filesOff.pairedFile)
+        val nodeConnectedB = MeshNode(
+            get = { 200 to """{"connected_peers":["$NODE_B"]}""" },
+            post = { _, _ -> 200 to """{"mode":"all","peers":[],"disconnected":[]}""" },
+        )
+        val unusedWaku = MeshWaku(get = { 200 to "[]" }, post = { _, _ -> 200 to "{}" })
+        var now = 5_000L
+        val resOff = MeshController(filesOff, storeOff, nodeConnectedB, unusedWaku, nowMs = { now }, dialRunner = { it() })
+            .pairAndVerify(qr, wakuRunning = false, timeoutMs = 100L, pollIntervalMs = 50L)
+        assertTrue(resOff is PairConnectResult.Connected)
+        val savedOff = storeOff.list().single()
+        assertEquals(WAKU_B, savedOff.wakuId)
+        assertFalse("Waku was not seen connected, must stay unverified", savedOff.wakuVerified)
+        assertNull(savedOff.allowedWakuId)
+        assertTrue(savedOff.peerSummary().contains("(not checked)"))
+
+        // Once seen connected, markSeen sets wakuVerified = true and enables allowedWakuId
+        now += 1_000L
+        storeOff.markSeen(emptySet(), setOf(WAKU_B), now)
+        val afterSeen = storeOff.list().single()
+        assertTrue(afterSeen.wakuVerified)
+        assertEquals(WAKU_B, afterSeen.allowedWakuId)
+        assertFalse(afterSeen.peerSummary().contains("(not checked)"))
+
+        // Pairing while Waku IS running: scanned WAKU_B goes into Waku allowed-peers as a pending id
+        // BEFORE it connects so the gate lets it in, and once seen connected it is saved with wakuVerified = true.
+        val filesOn = MeshFiles(tmp.newFolder("mesh-waku-pair-on"))
+        filesOn.writeMode(MeshMode.MESH_ONLY)
+        val storeOn = PairedDeviceStore(filesOn.pairedFile)
+        val wakuGatePosts = mutableListOf<List<String>>()
+        val wakuConnected = mutableSetOf<String>()
+        var wakuPollCount = 0
+        val wakuOn = MeshWaku(
+            get = {
+                wakuPollCount++
+                // Connect on the second poll so the gate POST is verified BEFORE Waku is connected
+                if (wakuPollCount >= 2) wakuConnected += WAKU_B
+                val items = wakuConnected.joinToString(",") { """{"peerId":"$it","connected":"Connected"}""" }
+                200 to "[$items]"
+            },
+            post = { path, body ->
+                if (path == MeshWaku.PATH_PEER_GATE) {
+                    val arr = JSONObject(body).getJSONArray("peers")
+                    wakuGatePosts += (0 until arr.length()).map { arr.getString(it) }
+                }
+                200 to "{}"
+            },
+        )
+        var t = 10_000L
+        val resOn = MeshController(filesOn, storeOn, nodeConnectedB, wakuOn, nowMs = { t }, dialRunner = { it() })
+            .pairAndVerify(qr, wakuRunning = true, timeoutMs = 5_000L, pollIntervalMs = 50L, sleep = { t += it })
+        assertTrue(resOn is PairConnectResult.Connected)
+        assertTrue("scanned WAKU_B must be in pending Waku allowed-peers during pairing", wakuGatePosts.isNotEmpty() && WAKU_B in wakuGatePosts.first())
+        val savedOn = storeOn.list().single()
+        assertTrue("Waku peer was seen connected during pairing", savedOn.wakuVerified)
+        assertEquals(WAKU_B, savedOn.allowedWakuId)
     }
 }
