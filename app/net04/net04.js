@@ -180,8 +180,8 @@
     const ver = (nw.versions || []).find(v => v.tag === nw.lez_version);
     const vname = ver ? ver.label : (nw.lez_version || "");
     $("n4-net-now").textContent = (nw.problem ? nw.problem + " " : "") + (nw.custom
-      ? "In use: " + host + ", chain id " + nw.chain_id.slice(0, 8) + "…" + nw.chain_id.slice(-4) + (vname ? ", " + vname : "") + "."
-      : "In use: our LEZ network (" + host + (vname ? ", " + vname : "") + ").")
+      ? "In use: " + host + ", chain id " + nw.chain_id.slice(0, 8) + "…" + nw.chain_id.slice(-4) + "."
+      : "In use: our LEZ network (" + host + ").")
       + (ver && !ver.signer ? " This app can read there but has no signer for " + vname + " yet." : "");
     const sel = $("n4-net-ver"); sel.replaceChildren();
     for (const v of nw.versions || []) {

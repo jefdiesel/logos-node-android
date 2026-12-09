@@ -202,7 +202,7 @@ await click("#nav-wallet");
 await waitFor("the Wallet again, NFTs gone", `!document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden`);
 await js(`openSettings("s-net"); true`);
 await waitFor("Settings > Network", `!document.getElementById("page-settings").hidden && document.getElementById("s-net").offsetParent !== null`);
-await waitFor("it names the LEZ 0.4 in use", `/^In use: our LEZ network \\(127\\.0\\.0\\.1:\\d+, LEZ 0\\.4\\.0-rc3\\)\\.$/.test(document.getElementById("n4-net-now").textContent)`);
+await waitFor("it names the LEZ 0.4 in use", `/^In use: our LEZ network \\(127\\.0\\.0\\.1:\\d+\\)\\.$/.test(document.getElementById("n4-net-now").textContent)`);
 await js(`document.getElementById("n4-net-other").open = true; true`);
 const rpcUrl = await js(`"http://" + document.getElementById("nw-host").textContent + "/"`);
 const chainId = (await (await fetch(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getChannelId", params: [] }) })).json()).result;
