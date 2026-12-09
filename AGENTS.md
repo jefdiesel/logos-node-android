@@ -140,6 +140,31 @@ CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headles
 - A change to any file in `app/` needs `python3 tools/release.py write` (or `bump <version>` for a release),
   and `python3 tools/release.py check` must pass.
 
+### Android journeys (the real app on the emulator)
+
+`tests/android-journeys/` drives the debug app on the Mac mini's emulator (`emulator-5554`, AVD logos35; see
+`/Volumes/exos162/logos/dev/emu/README.md` there) from the MacBook, and writes a report to fix bugs from. The page
+goes over WebView DevTools (an adb forward on the Mini plus an ssh tunnel); the native screens (Connections, the pair
+screen, Node, Browser) go over `uiautomator dump`, `input` and `screencap`. One round, from the MacBook:
+
+```sh
+tests/android-journeys/loop.sh round-1                  # build debug APK, install, run all journeys, report
+SKIP_BUILD=1 tests/android-journeys/loop.sh round-1b    # the same on the APK already installed
+node tests/android-journeys/run.mjs --journey receive --out /Volumes/Bitcoin/logos-build/journeys/try-1   # one journey
+```
+
+- Journeys: `first-run`, `receive`, `faucet-and-send`, `menus`, `messages`, `connections`, `node` (`--journey all`).
+  The report is `<out>/REPORT.md` (summary, each failure with expected/got, screenshot and a grep'd code location,
+  the plain-words audit, ids used twice, page script errors) and `report.json`; screenshots in `shots/`, app logs in
+  `logs/`. Outputs go on `/Volumes/Bitcoin/logos-build/journeys/`, never the internal disk.
+- `fail` = the app; `error` = the runner (tunnel, adb). `first-run` wipes the app (`pm clear`); the others use the
+  wallet that is there, or make one.
+- `faucet-and-send` makes real testnet sends: one faucet grant and 1 LEZ to `--send-to` (default: an account the
+  network has seen; a never-used account can only be paid by its key). Chat is never sent: the runner fails every
+  request to `/api/messages/outbox` and never taps a chat's Send.
+- Only ever `-s emulator-5554`: two real phones share that adb server. Never `adb kill-server`; the runner removes
+  only its own forward.
+
 ## Rules
 
 - **No real secrets in the repository**: no real keys, tokens, PINs, seeds or passwords, in files or commit
