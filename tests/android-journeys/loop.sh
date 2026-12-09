@@ -28,10 +28,10 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   ssh "$HOST" "source $EMU/env.sh >/dev/null 2>&1; adb -s emulator-5554 install -r $EMU/apk/logos-node-debug.apk"
 fi
 
-# 3. run every journey and write the report (exit 1 = some step failed, which is what the report is for)
+# 3. run every journey and write the report; exit with run.mjs's code (0 all pass or blocked, 1 a step failed, 3 the runner stopped)
 set +e
 node tests/android-journeys/run.mjs --journey all --round "$ROUND" --apk-info "$APKDIR/logos-node-debug.txt" --out "$OUT"
 code=$?
 set -e
 echo "loop.sh: $OUT/REPORT.md (run.mjs exit $code)"
-[ "$code" -le 1 ] || exit "$code"
+exit "$code"

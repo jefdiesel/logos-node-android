@@ -157,7 +157,7 @@ node tests/android-journeys/run.mjs --journey receive --out /Volumes/Bitcoin/log
   The report is `<out>/REPORT.md` (summary, each failure with expected/got, screenshot and a grep'd code location,
   the plain-words audit, ids used twice, page script errors) and `report.json`; screenshots in `shots/`, app logs in
   `logs/`. Outputs go on `/Volumes/Bitcoin/logos-build/journeys/`, never the internal disk.
-- `fail` = the app; `error` = the runner (tunnel, adb). `first-run` wipes the app (`pm clear`); the others use the
+- `fail` = the app; `error` = the runner (tunnel, adb); `blocked` = an outside limit (the faucet's daily one), not a bug. Exit 0 = pass or blocked, 1 = a step failed, 3 = the runner stopped. `first-run` wipes the app (`pm clear`); the others use the
   wallet that is there, or make one.
 - `faucet-and-send` makes real testnet sends: one faucet grant and 1 LEZ to `--send-to` (default: an account the
   network has seen; a never-used account can only be paid by its key). Chat is never sent: the runner fails every

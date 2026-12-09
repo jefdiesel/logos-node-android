@@ -14,7 +14,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import * as D from "./lib/device.mjs";
-import { Web, Fail } from "./lib/web.mjs";
+import { Web, Fail, Blocked } from "./lib/web.mjs";
 import { audit, rawWidgets } from "./lib/audit.mjs";
 import { accentIn } from "./lib/png.mjs";
 import { writeReport } from "./lib/report.mjs";
@@ -47,7 +47,7 @@ class Run {
     this.sendTo = opt("send-to", "Public/8suGMVuN3Nxxfzgx6xTSXXwwpgvqB8XsdTxg7dfPukgL");
     this.noClear = flag("no-clear");
     this.journeys = []; this.notes = []; this.cur = null; this.shotN = 0; this.errSeen = 0;
-    this.D = D; this.Fail = Fail;
+    this.D = D; this.Fail = Fail; this.Blocked = Blocked;
   }
   log(...a) { console.log(...a); }
 
@@ -67,7 +67,7 @@ class Run {
       }
     }
     const st = j.steps.map((s) => s.status);
-    j.status = st.includes("fail") ? "fail" : st.includes("error") ? "error" : "pass";
+    j.status = st.includes("fail") ? "fail" : st.includes("error") ? "error" : st.includes("blocked") ? "blocked" : "pass";
     await this.saveLogs(name).catch((e) => this.notes.push(`${name}: the app logs couldn't be saved (${e.message})`));
   }
   /** One step. fn(s) sets s.got (and s.expected, s.hints, s.note, s.forced) and throws Fail when the app is wrong.
@@ -78,7 +78,8 @@ class Run {
     const t0 = Date.now();
     try { const r = await fn(s); if (r !== undefined && s.got === "") s.got = String(r); }
     catch (e) {
-      if (e instanceof Fail) { s.status = "fail"; s.expected = e.expected || s.expected; s.got = e.got; s.hints.push(...(e.hints || [])); }
+      if (e instanceof Blocked) { s.status = "blocked"; s.got = (s.got ? s.got + "; " : "") + "not tested: " + e.why; }
+      else if (e instanceof Fail) { s.status = "fail"; s.expected = e.expected || s.expected; s.got = e.got; s.hints.push(...(e.hints || [])); }
       else if (e instanceof D.RunnerError) { s.status = "error"; s.error = e.message; }
       else if (e && e.timeout) { s.status = "fail"; s.got = (s.got ? s.got + "; " : "") + e.message; }
       else { s.status = "error"; s.error = String(e && e.stack || e).slice(0, 800); }

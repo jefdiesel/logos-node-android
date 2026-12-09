@@ -1,7 +1,7 @@
 // The journeys. Each is a list of steps on the Run (run.mjs): a step records pass/fail, a screenshot and the visible
 // text, and the plain-words audit runs on every screen. A journey that needs a wallet makes one if the app has none,
 // so each runs alone too (--journey receive). Real testnet sends happen only in faucet-and-send; chat is never sent.
-import { Fail } from "./web.mjs";
+import { Fail, Blocked } from "./web.mjs";
 import * as D from "./device.mjs";
 import { generateKeyPairSync } from "node:crypto";
 
@@ -162,7 +162,13 @@ export const JOURNEYS = {
         s.expected = "the LEZ row shows a balance (a number) and this phone's account card";
         await openLez(R);
         try { await D.until(async () => (await R.lezBalance()) !== null, 60000, "x"); }
-        catch { throw new Fail(s.expected, "after 60 s the LEZ row still says: " + short(await R.web.text("#tok-lez04")), ["Updating…"]); }
+        catch {
+          const stuck = "after 60 s the LEZ row still says: " + short(await R.web.text("#tok-lez04"));
+          // slow or stuck: watch 2 minutes more and say which
+          const t0 = Date.now();
+          const later = await D.until(async () => (await R.lezBalance()) !== null, 120000, "x").then(() => true, () => false);
+          throw new Fail(s.expected, stuck + (later ? `; it showed a balance ${Math.round(60 + (Date.now() - t0) / 1000)} s after opening` : "; still no balance after 3 minutes"), ["Updating…"]);
+        }
         s.got = "LEZ row: " + short(await R.web.text("#tok-lez04")) + "; " + short(await R.web.js(`(document.querySelector("#net04 .n4-who") || {}).parentElement ? document.querySelector("#net04 .n4-who").parentElement.innerText : ""`), 160);
       });
     });
@@ -227,7 +233,7 @@ export const JOURNEYS = {
   async "faucet-and-send"(R) {
     await R.journey("faucet-and-send", async () => {
       await ensureWallet(R);
-      let before = null;
+      let before = null, refused = null;
       await R.step("Get free test LEZ", async (s) => {
         s.expected = "\"Asking the faucet…\" at once, then a plain line that test LEZ were sent";
         await openLez(R);
@@ -236,15 +242,24 @@ export const JOURNEYS = {
         const now = await R.web.text("#s4-faucet"), t0 = Date.now();
         const { final, seen } = await watchJob(R, "#s4-faucet-m", 170000, "the faucet press never ended");
         s.got = `pressed: "${now}"; ${seen.length ? "on the way: " + seen.join(" | ") + "; " : ""}after ${Math.round((Date.now() - t0) / 1000)} s: ` + short(final.t);
-        if (/today|tomorrow|already got/i.test(final.t)) s.note = "The faucet refused for one of its own limits (its words are quoted). Several runs in one day can reach a daily limit; the send below then has no test LEZ to send.";
         if (!/Asking/.test(now)) throw new Fail(s.expected, s.got);
+        if (/today|tomorrow|too many|already got/i.test(final.t)) {
+          // the faucet's own limit (every run's fresh wallet asks from the same emulator): not an app bug
+          refused = short(final.t);
+          s.note = "The faucet refused for one of its own limits (its words are quoted). Several runs in one day reach it; the app showed the refusal in plain words, which is right.";
+          throw new Blocked("the faucet's daily limit");
+        }
         if (!final.ok || !/sent to this phone/i.test(final.t)) throw new Fail(s.expected, s.got);
       }, { soft: true });
       await R.step("The test LEZ arrive", async (s) => {
         s.expected = "the LEZ balance above 0 within 3 minutes";
         let b = null;
-        try { await D.until(async () => { b = await R.lezBalance(); return b > 0; }, 180000, "x", 3000); }
-        catch { throw new Fail(s.expected, "the LEZ row says: " + short(await R.web.text("#tok-lez04"))); }
+        try { await D.until(async () => { b = await R.lezBalance(); return b > 0; }, refused ? 20000 : 180000, "x", 3000); }
+        catch {
+          s.got = "the LEZ row says: " + short(await R.web.text("#tok-lez04"));
+          if (refused) throw new Blocked(`no test LEZ to send: the faucet said "${refused}"; Send and the balance check are not run`);
+          throw new Fail(s.expected, s.got);
+        }
         before = b; s.got = "balance " + b.toLocaleString("en-US");
       });
       await R.step("Send 1 LEZ", async (s) => {

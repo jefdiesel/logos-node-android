@@ -26,17 +26,19 @@ function fragments(text) {
   return [...new Set([...whole.slice(0, 3), ...pieces.sort((a, b) => b.length - a.length)])];
 }
 /** Where a text is in the code: [{ frag, hits: ["file:line"] }] for the first fragment that matches 1 to 6 places. */
-export function locate(repo, hints = [], text = "", near = "") {
+/** Web screens are written in app/, native ones in android/: grep only where the screen comes from. */
+export const pathsFor = (screen = "") => /^web:|WalletActivity/.test(screen) ? ["app"] : screen ? ["android/app/src/main"] : SEARCH;
+export function locate(repo, hints = [], text = "", near = "", paths = SEARCH) {
   const tried = [];
   for (const frag of [...hints.filter(Boolean), ...fragments(text).slice(0, 10)]) {
     for (const v of [...new Set([frag, frag.replace(/'/g, "\\'"), frag.replace(/'/g, "’"), frag.replace(/'/g, "&#39;")])]) {
-      const hits = gitGrep(repo, v);
+      const hits = gitGrep(repo, v, paths);
       if (hits.length >= 1 && hits.length <= 6) return { frag: v, hits };
       if (hits.length) tried.push(`"${v.slice(0, 60)}" in ${hits.length} places`);
     }
   }
   if (near) for (const v of [`id="${near}"`, `"${near}"`]) {           // the element's id: where it is made, at least
-    const hits = gitGrep(repo, v);
+    const hits = gitGrep(repo, v, paths);
     if (hits.length >= 1 && hits.length <= 6) return { frag: v, hits, byId: true };
   }
   return { frag: null, hits: [], tried };
@@ -53,7 +55,10 @@ export function writeReport(run) {
   const failures = [];
   for (const j of run.journeys) for (const s of j.steps) if (s.status === "fail" || s.status === "error") {
     failures.push({ journey: j.name, step: s.n + ". " + s.name, status: s.status, expected: s.expected, got: s.got, error: s.error,
-      shot: rel(s.shot), screen: s.screen, location: s.status === "fail" ? locate(repo, s.hints, s.got) : null, note: s.note, forced: s.forced });
+      shot: rel(s.shot), screen: s.screen, location: s.status === "fail" ? locate(repo, s.hints, s.got, "", pathsFor(s.screen)) : null, note: s.note, forced: s.forced });
+  const blocked = [];
+  for (const j of run.journeys) for (const s of j.steps) if (s.status === "blocked")
+    blocked.push({ journey: j.name, step: s.n + ". " + s.name, got: s.got, note: s.note, shot: rel(s.shot), stoppedAt: j.stoppedAt });
   }
   // audit findings, deduplicated by rule and text
   const byKey = new Map();
@@ -68,12 +73,12 @@ export function writeReport(run) {
       const kt = (f.screens[0] || "").replace(/^.*\./, "");
       const hits = gitGrep(repo, "AlertDialog", [`android/app/src/main/java/io/github/jefdiesel/logosnode/${kt}.kt`]);
       f.location = hits.length ? { frag: `AlertDialog in ${kt}.kt`, hits: hits.slice(0, 6) } : locate(repo, [], f.text, "");
-    } else f.location = locate(repo, [], f.text, f.near);
+    } else f.location = locate(repo, [], f.text, f.near, pathsFor(f.screens[0]));
   }
   findings.sort((a, b) => Object.keys(RULES).indexOf(a.rule) - Object.keys(RULES).indexOf(b.rule));
 
   const json = { ...run.meta, journeys: run.journeys.map((j) => ({ name: j.name, status: j.status, stoppedAt: j.stoppedAt || null,
-    steps: j.steps.map((s) => ({ ...s, shot: rel(s.shot) })) })), failures, findings, blocked: run.blocked, notes: run.notes };
+    steps: j.steps.map((s) => ({ ...s, shot: rel(s.shot) })) })), failures, findings, notTested: blocked, guardBlocked: run.blocked, notes: run.notes };
   writeFileSync(join(out, "report.json"), JSON.stringify(json, null, 2));
 
   const L = [];
@@ -82,15 +87,20 @@ export function writeReport(run) {
   L.push(`- Run: ${m.started} to ${m.finished} (MacBook time), device \`${m.serial}\` on \`${m.host}\``);
   L.push(`- App: ${m.app.versionName} (versionCode ${m.app.versionCode}, installed ${m.app.lastUpdate}); web app ${m.webVersion || "?"}; APK commit ${m.apkCommit || "not given (--apk-info)"}`);
   L.push(`- Journeys asked: ${m.asked.join(", ")}; screenshots in \`shots/\`; app logs in \`logs/\`; all data in \`report.json\``);
-  L.push("- Statuses: **pass**; **fail** = the app didn't do what the step expects; **error** = the runner itself broke (tunnel, adb), not an app bug. A journey stops at a failed step unless the step is soft (marked in its row); the steps after a stop are not run.", "");
-  L.push("## Summary", "", "| Journey | Passed | Failed | Runner errors | Result |", "|---|---|---|---|---|");
+  L.push("- Statuses: **pass**; **fail** = the app didn't do what the step expects; **error** = the runner itself broke (tunnel, adb), not an app bug; **blocked** = not tested for an outside reason (the faucet's daily limit), neither. A journey stops at a failed step unless the step is soft (marked in its row); the steps after a stop are not run.", "");
+  L.push("## Summary", "", "| Journey | Passed | Failed | Runner errors | Blocked | Result |", "|---|---|---|---|---|---|");
   for (const j of run.journeys) {
     const c = (st) => j.steps.filter((s) => s.status === st).length;
-    L.push(`| ${j.name} | ${c("pass")} | ${c("fail")} | ${c("error")} | ${j.status}${j.stoppedAt ? " (stopped at step " + j.stoppedAt + ")" : ""} |`);
+    L.push(`| ${j.name} | ${c("pass")} | ${c("fail")} | ${c("error")} | ${c("blocked")} | ${j.status}${j.stoppedAt ? " (stopped at step " + j.stoppedAt + ")" : ""} |`);
   }
   L.push("", `Plain-words audit: ${findings.length} distinct findings (${Object.keys(RULES).map((r) => r + " " + findings.filter((f) => f.rule === r).length).filter((x) => !/ 0$/.test(x)).join(", ") || "none"}).`);
   if (run.blocked.length) L.push("", `**Guards:** ${run.blocked.length} request(s) were blocked before leaving the page: ` + run.blocked.map((b) => `${b.url} (${b.why})`).join("; "));
   L.push("");
+  if (blocked.length) {
+    L.push("## Not tested (blocked)", "", "Not app bugs: steps an outside limit kept from running. Nothing to fix in the app for these.", "");
+    for (const b of blocked) L.push(`- **${b.journey}: ${b.step}**: ${md(b.got)}${b.note ? " (note: " + md(b.note) + ")" : ""}; screenshot \`${b.shot}\`${b.stoppedAt ? "; the journey stopped here" : ""}`);
+    L.push("");
+  }
   L.push("## Failures", "");
   if (!failures.length) L.push("None.", "");
   for (const f of failures) {

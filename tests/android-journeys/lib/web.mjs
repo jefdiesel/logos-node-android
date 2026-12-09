@@ -10,6 +10,11 @@ export class Fail extends Error {
   constructor(expected, got, hints = []) { super("expected " + expected + "; got " + got); this.expected = expected; this.got = got; this.hints = hints; }
 }
 
+/** A step that couldn't be tested for an outside reason (a faucet's daily limit): neither an app bug nor a runner bug. */
+export class Blocked extends Error {
+  constructor(why) { super(why); this.why = why; }
+}
+
 export class Web {
   constructor(tunnel) {
     this.tunnel = tunnel; this.ws = null; this.seq = 0; this.waiting = new Map();
