@@ -235,7 +235,11 @@ class AppLook(private val activity: Activity, val p: BrowserPalette = BrowserPal
     }
 
     inner class Choice(val view: LinearLayout, private val dot: View, private val title: String, private val line: String) {
+        private var lastSet: Pair<Boolean, Boolean>? = null
+
         fun set(selected: Boolean, enabled: Boolean) {
+            if (lastSet == (selected to enabled)) return   // a screen refreshing every few seconds must not repaint an unchanged card
+            lastSet = selected to enabled
             view.isEnabled = enabled
             view.alpha = if (enabled) 1f else 0.5f
             view.background = pressable(shape(p.card, if (selected) p.accent else p.line, 14f, if (selected) 2f else 1f))

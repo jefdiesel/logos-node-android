@@ -77,6 +77,13 @@ class ConnectionsActivity : Activity() {
     /** The mode card shown as chosen. */
     private var shownMode = MeshMode.DEFAULT
     private var busy = false
+    /** What the refresh drew last, so a tick that changes nothing redraws nothing (it rebuilt the list every 3 s). */
+    private var lastShownScreen: NodeGate.Screen? = null
+    private var lastDevicesKey: String? = null
+
+    /** Sets a text only when it differs: setText on an unchanged view still relayouts the screen. */
+    private fun TextView.put(t: CharSequence) { if (text.toString() != t.toString()) text = t }
+    private fun View.shown(on: Boolean) { val v = if (on) View.VISIBLE else View.GONE; if (visibility != v) visibility = v }
     private var visible = false
     private var launchingChild = false
 
@@ -236,15 +243,19 @@ class ConnectionsActivity : Activity() {
                 finish()
             }
             NodeGate.Screen.READ_ONLY -> {
+                lastShownScreen = screen
                 dialog?.dismiss(); dialog = null
                 controls.forEach { it.visibility = View.GONE }
                 lockedNote.visibility = View.VISIBLE
                 content.visibility = View.VISIBLE
             }
             NodeGate.Screen.FULL -> {
-                controls.forEach { it.visibility = View.VISIBLE }
-                lockedNote.visibility = View.GONE
-                content.visibility = View.VISIBLE
+                if (lastShownScreen != NodeGate.Screen.FULL) {      // only on the switch from locked: each tick re-showed every card
+                    controls.forEach { it.visibility = View.VISIBLE }
+                    lockedNote.visibility = View.GONE
+                    content.visibility = View.VISIBLE
+                }
+                lastShownScreen = screen
                 renderCards()                              // the mode-specific cards show only for their mode
             }
         }
@@ -826,10 +837,10 @@ class ConnectionsActivity : Activity() {
             if (st.wakuRunning && !st.wakuGateSupported) st.wakuMessage ?: MeshWaku.UNSUPPORTED_MESSAGE else null,
         )
         if (unsupported.isNotEmpty()) {
-            modeNoteView.text = unsupported.joinToString("\n") + "\nMesh only and Bridge are off."
-            modeNoteView.visibility = View.VISIBLE
+            modeNoteView.put(unsupported.joinToString("\n") + "\nMesh only and Bridge are off.")
+            modeNoteView.shown(true)
         } else {
-            modeNoteView.visibility = View.GONE
+            modeNoteView.shown(false)
         }
     }
 
@@ -846,21 +857,23 @@ class ConnectionsActivity : Activity() {
         val ownName = meshFiles.phoneName(android.os.Build.MODEL)
 
         val chosen = meshFiles.readPhoneName()
-        nameText.text = (ownName ?: "Not set") + if (chosen == null && model != null) " (the phone's model)" else ""
+        nameText.put((ownName ?: "Not set") + if (chosen == null && model != null) " (the phone's model)" else "")
 
         // this phone's own network: the one switch (on while up, or while Android is starting it)
-        hostCard.visibility = if (v.hostCard) View.VISIBLE else View.GONE
+        hostCard.shown(v.hostCard)
         val starting = mesh.hostToggleStarting && hosting == null
         // the answer to the switch may have come while this screen was away (its listener is off then): settle it
         if (hostSwitchPending && !starting) {
             hostSwitchPending = false
             setBusy(false, if (hosting != null) "Nearby phones can connect to this one now." else mesh.hostToggleError)
         }
-        syncingUi = true
-        hostSwitch.isChecked = hosting != null || starting
-        syncingUi = false
+        if (hostSwitch.isChecked != (hosting != null || starting)) {
+            syncingUi = true
+            hostSwitch.isChecked = hosting != null || starting
+            syncingUi = false
+        }
         val hostResume = resumeLine?.takeIf { resume?.role == MeshResumeRecord.Role.HOST }
-        hostText.text = listOfNotNull(
+        hostText.put(listOfNotNull(
             hostResume,
             when {
                 hosting != null -> "On. Phones that scan this phone's code ($CONNECT_LABEL) join its network, which " +
@@ -869,35 +882,41 @@ class ConnectionsActivity : Activity() {
                 else -> "Off. Turn it on so a phone with no Wi-Fi can connect to this one."
             },
             mesh.hostToggleError?.takeIf { hosting == null && !starting },
-        ).joinToString("\n")
-        hostDetails.text = hosting?.let { "Wi-Fi name: ${it.ssid}\nAndroid picks the name and password; a new pair each time it starts." }
-            ?: "Not on."
+        ).joinToString("\n"))
+        hostDetails.put(hosting?.let { "Wi-Fi name: ${it.ssid}\nAndroid picks the name and password; a new pair each time it starts." }
+            ?: "Not on.")
 
         // another phone's network: named by that phone, never by its Wi-Fi name (that is under Details)
-        joinCard.visibility = if (v.joinCard) View.VISIBLE else View.GONE
+        joinCard.shown(v.joinCard)
         if (joined != null) {
             val name = joinedName()
-            joinText.text = "Connected to ${PhoneName.network(name)}." +
-                (resumeLine?.takeIf { resume?.role == MeshResumeRecord.Role.JOINER }?.let { "\n$it" } ?: "")
+            joinText.put("Connected to ${PhoneName.network(name)}." +
+                (resumeLine?.takeIf { resume?.role == MeshResumeRecord.Role.JOINER }?.let { "\n$it" } ?: ""))
             restyle(joinButton, primary = false, label = "Leave ${PhoneName.network(name)}")
-            joinDetails.text = "Wi-Fi name: ${joined.ssid}"
+            joinDetails.put("Wi-Fi name: ${joined.ssid}")
         }
 
-        wifiCard.visibility = if (v.privateWifi) View.VISIBLE else View.GONE
+        wifiCard.shown(v.privateWifi)
         if (v.privateWifi) {
             val ssid = MeshWifi.currentWifiSsid(this)
-            wifiText.text = (if (ssid != null) "On Wi-Fi \"$ssid\". " else "On Wi-Fi. ") +
-                "Mesh works here only if this Wi-Fi is private (your own, not a café's). $CONNECT_LABEL asks too."
-            syncingUi = true
-            privateWifiSwitch.isChecked = MeshWifi.isCurrentWifiMarkedPrivate(this)
-            syncingUi = false
+            wifiText.put((if (ssid != null) "On Wi-Fi \"$ssid\". " else "On Wi-Fi. ") +
+                "Mesh works here only if this Wi-Fi is private (your own, not a café's). $CONNECT_LABEL asks too.")
+            val marked = MeshWifi.isCurrentWifiMarkedPrivate(this)
+            if (privateWifiSwitch.isChecked != marked) {
+                syncingUi = true
+                privateWifiSwitch.isChecked = marked
+                syncingUi = false
+            }
         }
         // a phone to scan again after a restart: the one button says so
-        if (!busy) connectButton.text = if (resume?.role == MeshResumeRecord.Role.JOINER && resume.needsScan) "$CONNECT_LABEL (scan its new code)" else CONNECT_LABEL
+        if (!busy) connectButton.put(if (resume?.role == MeshResumeRecord.Role.JOINER && resume.needsScan) "$CONNECT_LABEL (scan its new code)" else CONNECT_LABEL)
     }
 
     private fun restyle(b: Button, primary: Boolean, label: String) {
         if (b.text.toString().endsWith("…") && busy) return   // a press in progress keeps its own words
+        val key = "$primary|$label"
+        if (b.tag == key) return                                 // same look already: a new background each tick flickered
+        b.tag = key
         val model = if (primary) look.primary(label) else look.secondary(label)
         b.background = model.background
         b.setTextColor(model.textColors)
@@ -917,15 +936,20 @@ class ConnectionsActivity : Activity() {
         ) {
             feedbackView.text = "Mode set to ${meshFiles.readMode().label}."
         }
-        statusView.text = MeshStatusText.statusLines(
+        statusView.put(MeshStatusText.statusLines(
             st, devices, restartMessage = restartMsg, storeError = pairedStore.lastError, resumeLine = resumeLine,
-        ).joinToString("\n")
+        ).joinToString("\n"))
 
         renderDevices(devices, st)
     }
 
     private fun renderDevices(devices: List<PairedDevice>, st: MeshSyncState) {
         val p = look.p
+        val key = if (devices.isEmpty()) "" else devices.joinToString("\u0001") { d ->
+            MeshStatusText.deviceRow(d, st).let { r -> "${d.nodeId}|${r.name}|${r.connection}|${r.connectedNow}|${r.node}|${r.messaging}|${if (r.connectedNow) "" else d.lastSeenMs}" }
+        }
+        if (key == lastDevicesKey && devicesCard.childCount > 0) return   // nothing new: keep the rows (and any press on them)
+        lastDevicesKey = key
         devicesCard.removeAllViews()
         if (devices.isEmpty()) {
             devicesCard.addView(look.body("No paired devices yet. Connect one below ($CONNECT_LABEL).", dim = true).apply {
