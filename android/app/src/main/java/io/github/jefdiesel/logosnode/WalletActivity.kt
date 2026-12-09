@@ -627,6 +627,7 @@ class WalletActivity : Activity() {
         fun scanQr() {
             main.post {
                 Log.i(TAG, "scanQr called; the wallet's own page: ${FingerprintUnlock.isOwnPage(web.url)}")
+                if (!qr.busy) scanPurpose = ScanPurpose.ANY
                 qr.request()
             }
         }

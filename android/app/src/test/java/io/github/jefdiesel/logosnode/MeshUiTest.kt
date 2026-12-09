@@ -281,6 +281,12 @@ class MeshUiTest {
         assertEquals(MeshResumeRecord.Role.HOST, MeshResumePlan.afterPairing(true, null, "Pixel4a", 1L)!!.role)
         assertEquals(wifi, MeshResumePlan.afterPairing(false, wifi, "Pixel8", 1L)!!.wifi)
         assertNull(MeshResumePlan.afterPairing(false, null, "x", 1L))
+        // the name shown is the other phone's nickname now, not the one it had when they paired
+        val rec = MeshResumePlan.afterPairing(false, wifi, "Pixel 8", 1L, peerNode = NODE_A)!!.copy(needsScan = true)
+        assertEquals(rec, MeshResumeRecord.fromJson(rec.toJson()))
+        val named = MeshResumePlan.named(rec, listOf(pixel8.copy(label = "Kitchen phone")))
+        assertEquals("Scan Kitchen phone's new code to reconnect.", l(named, MeshMode.MESH_ONLY))
+        assertEquals(rec, MeshResumePlan.named(rec, emptyList()))           // unpaired since: the saved name
     }
 
     // ---- the scanner's line of help ----

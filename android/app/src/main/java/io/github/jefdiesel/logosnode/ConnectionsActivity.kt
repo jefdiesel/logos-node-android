@@ -143,6 +143,8 @@ class ConnectionsActivity : Activity() {
         if (::pairButton.isInitialized) {
             pairButton.isEnabled = !busy
             pairButton.text = PAIR_LABEL
+            hostButton.isEnabled = !busy                   // back from Pair a device: renderCards sets their words
+            joinButton.isEnabled = !busy
         }
         MeshWifi.addStateListener(wifiStateListener)
         // in front now: a hotspot or join Android refused in the background after a restart is tried again
@@ -686,15 +688,14 @@ class ConnectionsActivity : Activity() {
     }
 
     /** Shows only the cards the chosen mode needs (MeshCards), and fills them. */
-    private fun renderCards() {
+    private fun renderCards(resumeLine: String? = mesh.resumeLine(currentState())) {
         if (gate.screen != NodeGate.Screen.FULL) return
         val mode = meshFiles.readMode()
         val hosting = MeshWifi.hotspotWifi
         val joined = MeshWifi.joinedWifi
         val onWifi = MeshWifi.isOnWifi(this)
         val v = MeshCards.visible(mode, hosting != null, joined != null, onWifi)
-        val resume = mesh.resumeStore.read()
-        val resumeLine = mesh.resumeLine(currentState())
+        val resume = mesh.resumeRecordNamed()
 
         hostCard.visibility = if (v.hostCard) View.VISIBLE else View.GONE
         if (hosting != null) {
@@ -728,6 +729,8 @@ class ConnectionsActivity : Activity() {
             privateWifiSwitch.isChecked = MeshWifi.isCurrentWifiMarkedPrivate(this)
             syncingUi = false
         }
+        // Reconnect dials paired devices: only in a mesh mode
+        reconnectButton.visibility = if (mode.dialsMesh) View.VISIBLE else View.GONE
     }
 
     private fun restyle(b: Button, primary: Boolean, label: String) {
@@ -741,7 +744,8 @@ class ConnectionsActivity : Activity() {
     private fun renderAll(st: MeshSyncState, devices: List<PairedDevice>) {
         if (isFinishing || isDestroyed) return
         renderModeSelection(meshFiles.readMode(), st)
-        renderCards()
+        val resumeLine = mesh.resumeLine(st)
+        renderCards(resumeLine)
 
         // Status: the plain counts, then anything waiting or wrong
         val restartMsg = NodeService.meshRestartMessage
@@ -751,7 +755,7 @@ class ConnectionsActivity : Activity() {
             feedbackView.text = "Mode set to ${meshFiles.readMode().label}."
         }
         statusView.text = MeshStatusText.statusLines(
-            st, devices, restartMessage = restartMsg, storeError = pairedStore.lastError, resumeLine = mesh.resumeLine(st),
+            st, devices, restartMessage = restartMsg, storeError = pairedStore.lastError, resumeLine = resumeLine,
         ).joinToString("\n")
 
         renderDevices(devices, st)

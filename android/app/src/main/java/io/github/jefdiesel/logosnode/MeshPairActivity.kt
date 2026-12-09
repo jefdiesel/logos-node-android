@@ -445,7 +445,10 @@ class MeshPairActivity : Activity() {
         hotspotCard = look.card().also { control(it, look.cardParams()) }
         hotspotCard.addView(look.heading("Hotspot"))
         hotspotStatusView = look.body().also { hotspotCard.addView(it) }
-        hotspotButton = look.secondary(START_HOTSPOT).apply { setOnClickListener { onHotspotButton() } }
+        hotspotButton = look.secondary(START_HOTSPOT).apply {
+            visibility = View.GONE                         // shown once refreshOwnQr knows the mode (Start: Bridge only)
+            setOnClickListener { onHotspotButton() }
+        }
             .also { hotspotCard.addView(it, look.buttonParams()) }
 
         control(look.body(
@@ -738,7 +741,7 @@ class MeshPairActivity : Activity() {
                         joinedHotspotHere = false
                     }
                     if (handHosted || handJoined) {
-                        mesh.adoptPairingNetwork(hosted = handHosted, joined = handJoined, peer = res.device.shortName())
+                        mesh.adoptPairingNetwork(hosted = handHosted, joined = handJoined, peer = res.device.shortName(), peerNode = res.device.nodeId)
                     }
                 }
                 NodeService.meshStatus = controller.state

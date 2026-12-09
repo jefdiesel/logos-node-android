@@ -126,8 +126,8 @@ class NodeService : Service() {
          * After a pair that kept its hotspot: remember it, so a restart of the app picks it up again. [peer]: the other
          * phone's name for the one line on screen. Never logs the hotspot's details.
          */
-        fun rememberForResume(hosted: Boolean, peer: String) {
-            val rec = MeshResumePlan.afterPairing(hosted, if (hosted) null else MeshWifi.joinedWifi, peer, System.currentTimeMillis()) ?: return
+        fun rememberForResume(hosted: Boolean, peer: String, peerNode: String? = null) {
+            val rec = MeshResumePlan.afterPairing(hosted, if (hosted) null else MeshWifi.joinedWifi, peer, System.currentTimeMillis(), peerNode) ?: return
             resumeStartFailed = false
             saveResume(rec)
         }
@@ -179,9 +179,12 @@ class NodeService : Service() {
             d.nodeId in st.connectedNodePeers || (d.allowedWakuId?.let { it in st.connectedWakuPeers } == true)
         }
 
+        /** The resume record with the other phone's current name (a rename after pairing shows at once). */
+        fun resumeRecordNamed(): MeshResumeRecord? = resumeStore.read()?.let { MeshResumePlan.named(it, pairedStore.list()) }
+
         /** The one line about what is left after a restart, or null (Connections). */
         fun resumeLine(st: MeshSyncState): String? = MeshResumePlan.line(
-            record = resumeStore.read(),
+            record = resumeRecordNamed(),
             mode = meshFiles.readMode(),
             hosting = MeshWifi.isHostingHotspot,
             joined = MeshWifi.isJoinedHotspot,
@@ -226,11 +229,11 @@ class NodeService : Service() {
             }
         }
 
-        fun adoptPairingNetwork(hosted: Boolean, joined: Boolean, peer: String = "") {
+        fun adoptPairingNetwork(hosted: Boolean, joined: Boolean, peer: String = "", peerNode: String? = null) {
             keptHotspot.adopt(hosted = hosted, joined = joined)
             if (hosted || joined) {
                 nodeLog.app("mesh: keeping pairing network (hosted=$hosted, joined=$joined; idle limit 30 min)")
-                rememberForResume(hosted = hosted, peer = peer)
+                rememberForResume(hosted = hosted, peer = peer, peerNode = peerNode)
             }
         }
 

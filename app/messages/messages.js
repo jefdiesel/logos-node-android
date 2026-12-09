@@ -1206,7 +1206,7 @@ function renderProfile() {
     parts.push(el("section", { className: "card" }, el("p", { className: "msg warn", style: "margin:0", textContent: pid + "'s messaging address changed. That happens with a new phone, or when someone else took over the name. Check with them another way if you can." }), acc));
   }
   // the safety code: a small quiet button, always in view (not in the closed Details); it opens the code at once
-  if (st.pinned || st.chain) {
+  if (st.pinned) {
     const safetyB = el("button", { type: "button", className: "small", id: "pv-safety", textContent: "Compare safety code" });
     safetyB.addEventListener("click", () => openSafety(pid));
     parts.push(el("div", { className: "pv-safety" }, safetyB));
@@ -1469,18 +1469,10 @@ function openSafety(pid) {
     el("div", { className: "ov-top bar" }, back, el("h2", { className: "bar-t", textContent: "Safety code" })), el("div", { className: "pv-scroll" }, inner));
   document.body.append(box);
   pushOv("sf", () => box.remove());
-  let qrOn = false, looked = false;
+  let qrOn = false;
   const draw = (sayText = "", sayCls = "") => {
     const sf = chat && chat.safetyFor(pid);
-    if (!sf) {
-      if (!looked && chat && !isAddressId(pid)) {        // nothing known yet: read their address, then show the code
-        looked = true;
-        inner.replaceChildren(el("p", { className: "note", role: "status", textContent: "Reading " + chat.label(pid) + "'s messaging address…" }));
-        chat.lookup(pid).catch(() => {}).then(() => { if (box.isConnected) draw(); });
-        return;
-      }
-      return inner.replaceChildren(el("p", { className: "note", textContent: "There's no messaging address to compare yet." }));
-    }
+    if (!sf) return inner.replaceChildren(el("p", { className: "note", textContent: "There's no messaging address to compare yet." }));
     const who = chat.label(pid), checked = chat.isChecked(pid) && !sf.changed;
     const parts = [el("p", { className: "note", style: "margin-top:0", textContent: "Compare it with the code on " + who + "'s phone." })];
     if (sf.changed) parts.push(el("p", { className: "msg warn", textContent: who + "'s messaging address changed. This code is for the new one." }));

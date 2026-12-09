@@ -35,6 +35,8 @@ data class MeshResumeRecord(
     val needsScan: Boolean = false,
     /** Host: the hotspot was started again after a restart with new details; the other phone has to scan them. */
     val restarted: Boolean = false,
+    /** The other phone's blockchain peer id, to show its current nickname ([MeshResumePlan.named]). */
+    val peerNode: String? = null,
 ) {
     enum class Role(val key: String) {
         HOST("host"), JOINER("joiner");
@@ -52,6 +54,7 @@ data class MeshResumeRecord(
         put("at", atMs)
         if (needsScan) put("needs_scan", true)
         if (restarted) put("restarted", true)
+        peerNode?.let { put("node", it) }
     }.toString()
 
     companion object {
@@ -72,6 +75,7 @@ data class MeshResumeRecord(
                     atMs = o.optLong("at", 0L),
                     needsScan = o.optBoolean("needs_scan", false),
                     restarted = o.optBoolean("restarted", false),
+                    peerNode = (o.opt("node") as? String)?.trim()?.takeIf { MeshQr.isValidPeerId(it) },
                 )
             }
         } catch (_: Exception) {
@@ -178,10 +182,16 @@ object MeshResumePlan {
         if (record.role == MeshResumeRecord.Role.HOST) record.copy(restarted = true, atMs = nowMs) else record
 
     /** A pairing that kept its hotspot (MeshPairActivity → adoptPairingNetwork): what to remember for a restart. */
-    fun afterPairing(hosted: Boolean, joinedWifi: MeshQr.WifiInfo?, peer: String, nowMs: Long): MeshResumeRecord? = when {
-        hosted -> MeshResumeRecord(MeshResumeRecord.Role.HOST, peer, null, nowMs)
-        joinedWifi != null -> MeshResumeRecord(MeshResumeRecord.Role.JOINER, peer, joinedWifi, nowMs)
+    fun afterPairing(hosted: Boolean, joinedWifi: MeshQr.WifiInfo?, peer: String, nowMs: Long, peerNode: String? = null): MeshResumeRecord? = when {
+        hosted -> MeshResumeRecord(MeshResumeRecord.Role.HOST, peer, null, nowMs, peerNode = peerNode)
+        joinedWifi != null -> MeshResumeRecord(MeshResumeRecord.Role.JOINER, peer, joinedWifi, nowMs, peerNode = peerNode)
         else -> null
+    }
+
+    /** The record with the other phone's name as it is now (its nickname may have changed since pairing). */
+    fun named(record: MeshResumeRecord, devices: List<PairedDevice>): MeshResumeRecord {
+        val d = record.peerNode?.let { n -> devices.firstOrNull { it.nodeId == n } } ?: return record
+        return record.copy(peer = d.shortName())
     }
 }
 
