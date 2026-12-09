@@ -250,8 +250,7 @@
     $("s4-acct").textContent = full; $("s4-pk").textContent = v.public_key || ""; $("s4-pk-w").hidden = !v.public_key;
     $("s4-short").dataset.name = v.name || "";
     $("s4-short").replaceChildren(short(v.account), ...(v.name ? [el("span", "dim", " · or they can send to " + v.name)] : []));
-    $("s4-copy").replaceChildren(copyBtn(receiveItem(v), "Copy"),
-      ...(v.public_key ? [] : [el("span", "note", "Your key can't be read right now: only someone who has paid you before can send to the address alone.")]));
+    $("s4-copy").replaceChildren(copyBtn(receiveItem(v), "Copy"));
   }
 
   function render(v) {

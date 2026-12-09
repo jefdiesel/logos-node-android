@@ -396,6 +396,11 @@ check("the QR code is of the account and its key, as one item", /^[0-9a-f]{64}$/
 check("'Show this to the sender, or copy it.', the address short, one Copy (address and key as one)",
   (await text("#s4-recv-n")) === "Show this to the sender, or copy it." && (await text("#s4-short")) === SHORT(MAIN)
   && (await js(`[...document.querySelectorAll("#s4-recv button")].map(b => b.textContent).join("|")`)) === "Copy");
+check("Receive with no public key: no missing-key note after Copy", await js(`(() => { const orig = window.SIGN04.view();
+  window.SIGN04.render(Object.assign({}, orig, { public_key: null }));
+  const ok = document.getElementById("s4-copy").innerText.trim() === "Copy";
+  window.SIGN04.render(orig);
+  return ok; })()`));
 check("the full address, the key and why both: under a closed Details", (await js(`(() => { const d = document.getElementById("s4-recv-d");
   return !d.open && document.getElementById("s4-acct").textContent === "Public/" + ${JSON.stringify(MAIN)} && !document.getElementById("s4-acct").checkVisibility()
     && /a first payment to a new address needs its public key/i.test(d.textContent); })()`)));
