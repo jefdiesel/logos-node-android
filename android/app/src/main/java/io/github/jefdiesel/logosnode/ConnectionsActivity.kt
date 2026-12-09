@@ -176,7 +176,7 @@ class ConnectionsActivity : Activity() {
         launchingChild = false
         if (::connectButton.isInitialized) {
             connectButton.isEnabled = !busy
-            connectButton.text = CONNECT_LABEL
+            connectButton.put(if (MeshWifi.hotspotWifi != null) MeshPairActivity.HOST_TITLE else CONNECT_LABEL)
             joinButton.isEnabled = !busy                   // back from Connect to a phone: renderCards sets the words
         }
         MeshWifi.addStateListener(wifiStateListener)
@@ -409,7 +409,7 @@ class ConnectionsActivity : Activity() {
         guarded(
             onDenied = {
                 connectButton.isEnabled = !busy
-                connectButton.text = CONNECT_LABEL
+                connectButton.put(if (MeshWifi.hotspotWifi != null) MeshPairActivity.HOST_TITLE else CONNECT_LABEL)
             },
         ) {
             launchingChild = true
@@ -876,7 +876,7 @@ class ConnectionsActivity : Activity() {
         hostText.put(listOfNotNull(
             hostResume,
             when {
-                hosting != null -> "On. Phones that scan this phone's code ($CONNECT_LABEL) join its network, which " +
+                hosting != null -> "On. Tap ${MeshPairActivity.HOST_TITLE} and let the other phone scan the code; it joins this network, which " +
                     "they see as \"${PhoneName.network(ownName ?: "this phone")}\"."
                 starting -> "Starting this phone's network…"
                 else -> "Off. Turn it on so a phone with no Wi-Fi can connect to this one."
@@ -909,7 +909,11 @@ class ConnectionsActivity : Activity() {
             }
         }
         // a phone to scan again after a restart: the one button says so
-        if (!busy) connectButton.put(if (resume?.role == MeshResumeRecord.Role.JOINER && resume.needsScan) "$CONNECT_LABEL (scan its new code)" else CONNECT_LABEL)
+        if (!busy) connectButton.put(when {
+            hosting != null -> MeshPairActivity.HOST_TITLE           // phones connect TO this one: "Connect to a phone" read backwards
+            resume?.role == MeshResumeRecord.Role.JOINER && resume.needsScan -> "$CONNECT_LABEL (scan its new code)"
+            else -> CONNECT_LABEL
+        })
     }
 
     private fun restyle(b: Button, primary: Boolean, label: String) {

@@ -341,7 +341,7 @@ class MeshPairActivity : Activity() {
         val p = look.p
         val dp = resources.displayMetrics.density
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(look.bar(TITLE) { finish() }, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        root.addView(look.bar(title()) { finish() }, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(look.dp(16), look.dp(12), look.dp(16), look.dp(32))
@@ -839,6 +839,9 @@ class MeshPairActivity : Activity() {
 
     companion object {
         const val TITLE = "Connect to a phone"
+        /** The same screen while this phone's own network is on: other phones connect to it, so it is "Add a phone". */
+        const val HOST_TITLE = "Add a phone"
+        fun title(): String = if (MeshWifi.hotspotWifi != null) HOST_TITLE else TITLE
         private const val SCAN_LABEL = "Scan their code"
         private const val REQ_SCAN_QR = 41
         private const val REQ_CAMERA_PERM = 42
