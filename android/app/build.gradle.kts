@@ -11,8 +11,8 @@ val nodeSha256 = (findProperty("nodeSha256") as String?) ?: "unknown"
 // whether the app runs the node's API on its private socket ("api") or on TCP, so a build that doesn't know it
 // must not produce an APK that could ship a socket-patched node on TCP (android/LOCAL-APIS.md, review S2).
 val nodeVariant = (findProperty("nodeVariant") as String?)?.trim().orEmpty()
-if (nodeVariant !in setOf("api", "patched", "unpatched")) {
-    throw GradleException("-PnodeVariant must be api, patched or unpatched (android/node.properties), not '$nodeVariant'")
+if (nodeVariant !in setOf("api", "gate", "patched", "unpatched")) {
+    throw GradleException("-PnodeVariant must be api, gate, patched or unpatched (android/node.properties), not '$nodeVariant'")
 }
 // ...and it must say what the bundled binary is: each patched node names its patches in its own bytes
 // (native/check-binary.sh does the same check in the native build). Skipped when no binary is in place yet.
@@ -31,12 +31,14 @@ run {
         val has0001 = has("0001-fast-replay-from-own-storage")
         val has0002 = has("0002-api-unix-socket")
         val has0003 = has("0003-android-dns-config")
+        val has0004 = has("0004-peer-gate")
         val ok = when (nodeVariant) {
-            "api" -> has0002 && has0003 && !has0001
+            "api" -> has0002 && has0003 && !has0001 && !has0004
+            "gate" -> has0002 && has0003 && has0004 && !has0001
             "patched" -> has0001
             else -> !has0001 && !has0002
         }
-        if (!ok) throw GradleException("-PnodeVariant=$nodeVariant doesn't match the bundled node (patch 0001: $has0001, patch 0002: $has0002, patch 0003: $has0003)")
+        if (!ok) throw GradleException("-PnodeVariant=$nodeVariant doesn't match the bundled node (patch 0001: $has0001, patch 0002: $has0002, patch 0003: $has0003, patch 0004: $has0004)")
     }
 }
 

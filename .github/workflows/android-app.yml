@@ -27,8 +27,9 @@ jobs:
           VARIANT=$(prop variant); VERSION=$(prop version); RUN=$(prop run); SHA=$(prop "$VARIANT.sha256")
           case "$VARIANT" in patched) NAME="logos-blockchain-node-android-arm64-$VERSION-patched" ;;
                              api) NAME="logos-blockchain-node-android-arm64-$VERSION-api" ;;
+                             gate) NAME="logos-blockchain-node-android-arm64-$VERSION-gate" ;;
                              unpatched) NAME="logos-blockchain-node-android-arm64-$VERSION" ;;
-                             *) echo "::error::variant must be api, patched or unpatched, not '$VARIANT'"; exit 1 ;; esac
+                             *) echo "::error::variant must be api, gate, patched or unpatched, not '$VARIANT'"; exit 1 ;; esac
           [ -n "$SHA" ] && [ -n "$RUN" ] || { echo "::error::android/node.properties is incomplete"; exit 1; }
           gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "$NAME" -D dl
           [ "$(sha256sum dl/logos-blockchain-node | cut -d' ' -f1)" = "$SHA" ] \
@@ -42,6 +43,16 @@ jobs:
             [ "$(grep -cE '^[0-9a-f]{64}  [0-9]{4}-' dl/PATCHES.txt)" = 2 ] && grep -qE '^[0-9a-f]{64}  0002-api-unix-socket\.patch$' dl/PATCHES.txt \
               && grep -qE '^[0-9a-f]{64}  0003-android-dns-config\.patch$' dl/PATCHES.txt \
               || { echo "::error::the api node must carry patches 0002 and 0003 and nothing else"; exit 1; }
+          fi
+          if [ "$VARIANT" = gate ]; then
+            # api + patch 0004 (optional peer gate, native/patches/README.md), on the pinned source commit
+            COMMIT=$(prop commit); echo "== SOURCE.txt"; cat dl/SOURCE.txt
+            grep -q " commit $COMMIT, variant gate," dl/SOURCE.txt && grep -q "^logos-blockchain $VERSION (commit $COMMIT) " dl/PATCHES.txt \
+              || { echo "::error::the gate node isn't from the pinned commit $COMMIT"; exit 1; }
+            [ "$(grep -cE '^[0-9a-f]{64}  [0-9]{4}-' dl/PATCHES.txt)" = 3 ] && grep -qE '^[0-9a-f]{64}  0002-api-unix-socket\.patch$' dl/PATCHES.txt \
+              && grep -qE '^[0-9a-f]{64}  0003-android-dns-config\.patch$' dl/PATCHES.txt \
+              && grep -qE '^[0-9a-f]{64}  0004-peer-gate\.patch$' dl/PATCHES.txt \
+              || { echo "::error::the gate node must carry patches 0002, 0003 and 0004 and nothing else"; exit 1; }
           fi
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp dl/logos-blockchain-node android/app/src/main/jniLibs/arm64-v8a/liblogosnode.so
@@ -106,16 +117,19 @@ jobs:
             if gradle --no-daemon -q help ${v:+-PnodeVariant=$v} > "$RUNNER_TEMP/variant.log" 2>&1; then
               echo "::error::the build accepted nodeVariant='$v'"; exit 1
             fi
-            grep -q "nodeVariant must be api, patched or unpatched" "$RUNNER_TEMP/variant.log" || { cat "$RUNNER_TEMP/variant.log"; exit 1; }
+            grep -q "nodeVariant must be api, gate, patched or unpatched" "$RUNNER_TEMP/variant.log" || { cat "$RUNNER_TEMP/variant.log"; exit 1; }
             echo "nodeVariant='$v': refused, as it should be"
           done
           # a known variant that isn't what the bundled binary is (review D6)
-          for v in unpatched patched; do
+          # (every variant except the one bundled: with the gate node, api is refused too, and the other way round)
+          B=${{ steps.node.outputs.variant }}
+          for v in unpatched patched api gate; do
+            [ "$v" = "$B" ] && continue
             if gradle --no-daemon -q help -PnodeVariant=$v > "$RUNNER_TEMP/variant.log" 2>&1; then
-              echo "::error::the build accepted nodeVariant=$v with the api node bundled"; exit 1
+              echo "::error::the build accepted nodeVariant=$v with the $B node bundled"; exit 1
             fi
             grep -q "doesn't match the bundled node" "$RUNNER_TEMP/variant.log" || { cat "$RUNNER_TEMP/variant.log"; exit 1; }
-            echo "nodeVariant=$v with the api node: refused, as it should be"
+            echo "nodeVariant=$v with the $B node: refused, as it should be"
           done
       - name: Check the APK
         run: |
@@ -168,7 +182,7 @@ jobs:
           done
           # exactly these permissions and no others (DUMP is the service's guard, not a permission the app asks for)
           got=$(grep -oE '"android\.permission\.[A-Z_]+"' manifest.txt | tr -d '"' | sed 's/android.permission.//' | sort -u | tr '\n' ' ')
-          want="ACCESS_NETWORK_STATE CAMERA DUMP FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE INTERNET POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED USE_BIOMETRIC WAKE_LOCK "
+          want="ACCESS_FINE_LOCATION ACCESS_NETWORK_STATE ACCESS_WIFI_STATE CAMERA CHANGE_NETWORK_STATE CHANGE_WIFI_STATE DUMP FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE INTERNET NEARBY_WIFI_DEVICES POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED USE_BIOMETRIC WAKE_LOCK "
           [ "$got" = "$want" ] || fail "permissions are '$got', expected '$want'"
           # the node again after an update or a restart (AutoStart.kt): a receiver only Android's own broadcasts reach
           grep -q '"io.github.jefdiesel.logosnode.AutoStartReceiver"' manifest.txt || fail "AutoStartReceiver not declared"
