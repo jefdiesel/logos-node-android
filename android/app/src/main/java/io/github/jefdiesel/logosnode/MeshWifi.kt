@@ -20,18 +20,20 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-wide Wi-Fi helper for local mesh pairing (main process):
  * - Starts/stops Android's LocalOnlyHotspot (host phone).
  * - Joins a peer's LocalOnlyHotspot via WifiNetworkSpecifier + ConnectivityManager.requestNetwork (guest phone).
- * - Tracks whether the current network is a private hotspot or user-marked private Wi-Fi.
- * - Discovers local IPv4 addresses and renders QR bitmaps with ZXing.
+ * - Tracks whether the current network is a private hotspot or user-marked private Wi-Fi (keyed on [Network]).
+ * - Discovers local private IPv4 addresses and renders QR bitmaps with ZXing.
  */
 object MeshWifi {
     private val lock = Object()
     private val main = Handler(Looper.getMainLooper())
+    private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
 
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     @Volatile var hotspotWifi: MeshQr.WifiInfo? = null
@@ -41,11 +43,31 @@ object MeshWifi {
     @Volatile var joinedWifi: MeshQr.WifiInfo? = null
         private set
 
-    /** Session-only fallback when on Wi-Fi whose SSID Android hides without location permission. */
-    @Volatile var sessionPrivateWifi: Boolean = false
+    /** Private Wi-Fi mark keyed strictly on Android's Network object; cleared on any change of default network. */
+    private val privateWifiMark = PrivateWifiMark<Network>()
 
     val isHostingHotspot: Boolean get() = hotspotWifi != null
     val isJoinedHotspot: Boolean get() = joinedWifi != null
+
+    /** Registers a main-thread listener called whenever hotspot / joined-network state changes (e.g. system stop). */
+    fun addStateListener(listener: () -> Unit) {
+        stateListeners.add(listener)
+    }
+
+    fun removeStateListener(listener: () -> Unit) {
+        stateListeners.remove(listener)
+    }
+
+    private fun notifyStateChanged() {
+        main.post {
+            for (listener in stateListeners) {
+                try {
+                    listener()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 
     /** Runtime permission needed to call WifiManager.startLocalOnlyHotspot on this Android version. */
     @SuppressLint("InlinedApi")
@@ -77,6 +99,7 @@ object MeshWifi {
         onReady: (MeshQr.WifiInfo) -> Unit,
         onError: (String) -> Unit,
     ) {
+        val app = context.applicationContext
         if (!hasHotspotPermission(context)) {
             onError("Permission is needed to start a private hotspot.")
             return
@@ -88,7 +111,7 @@ object MeshWifi {
                 return
             }
         }
-        val wm = context.applicationContext.getSystemService(WifiManager::class.java)
+        val wm = app.getSystemService(WifiManager::class.java)
         if (wm == null) {
             onError("Wi-Fi is not available on this device.")
             return
@@ -108,13 +131,20 @@ object MeshWifi {
                             hotspotReservation = reservation
                             hotspotWifi = info
                         }
+                        notifyStateChanged()
                         onReady(info)
                     }
 
                     override fun onStopped() {
+                        val wasActive: Boolean
                         synchronized(lock) {
+                            wasActive = hotspotReservation != null || hotspotWifi != null
                             hotspotReservation = null
                             hotspotWifi = null
+                        }
+                        if (wasActive) {
+                            NodeService.requestMeshSync(app, "hotspot stopped by system")
+                            notifyStateChanged()
                         }
                     }
 
@@ -133,7 +163,7 @@ object MeshWifi {
                 },
                 main,
             )
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             onError("Permission refused for starting a private hotspot.")
         } catch (e: Exception) {
             onError("Couldn't start private hotspot: ${e.message ?: e.javaClass.simpleName}.")
@@ -141,11 +171,14 @@ object MeshWifi {
     }
 
     fun stopHotspot() {
+        val wasActive: Boolean
         synchronized(lock) {
+            wasActive = hotspotReservation != null || hotspotWifi != null
             try { hotspotReservation?.close() } catch (_: Exception) {}
             hotspotReservation = null
             hotspotWifi = null
         }
+        if (wasActive) notifyStateChanged()
     }
 
     /** Joins a peer's LocalOnlyHotspot using WifiNetworkSpecifier + ConnectivityManager.requestNetwork. */
@@ -155,37 +188,46 @@ object MeshWifi {
         onJoined: () -> Unit,
         onError: (String) -> Unit,
     ) {
+        val app = context.applicationContext
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             onError(
-                "Android 9 can't join a hotspot automatically. Connect to Wi-Fi \"${wifi.ssid}\" " +
-                    "(password: ${wifi.pass}) in Android settings, then scan again."
+                "Android 9 can't join a hotspot automatically. Connect both devices to the same private Wi-Fi " +
+                    "in Android settings, mark it private on Connections, then scan again."
             )
             return
         }
-        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        val cm = app.getSystemService(ConnectivityManager::class.java)
         if (cm == null) {
             onError("Network service is not available.")
             return
         }
-        leaveHotspot(context)
+        leaveHotspot(app)
 
+        val request = try {
+            val specifier = WifiNetworkSpecifier.Builder()
+                .setSsid(wifi.ssid)
+                .setWpa2Passphrase(wifi.pass)
+                .build()
+            NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .setNetworkSpecifier(specifier)
+                .build()
+        } catch (_: Exception) {
+            main.post { onError("Couldn't use the Wi-Fi details from the QR code.") }
+            return
+        }
+
+        // TODO: The joining phone's children (blockchain node and Waku runner) use the default network
+        // rather than this requested hotspot Network until the node/runner support binding/routing to it.
         val done = AtomicBoolean(false)
-        val specifier = WifiNetworkSpecifier.Builder()
-            .setSsid(wifi.ssid)
-            .setWpa2Passphrase(wifi.pass)
-            .build()
-        val request = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .setNetworkSpecifier(specifier)
-            .build()
-
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 synchronized(lock) {
                     if (joinedCallback !== this) return
                     joinedWifi = wifi
                 }
+                notifyStateChanged()
                 if (done.compareAndSet(false, true)) {
                     main.post { onJoined() }
                 }
@@ -198,6 +240,7 @@ object MeshWifi {
                         joinedWifi = null
                     }
                 }
+                notifyStateChanged()
                 if (done.compareAndSet(false, true)) {
                     main.post {
                         onError("Couldn't join hotspot \"${wifi.ssid}\". Check that the other device's hotspot is on.")
@@ -206,10 +249,16 @@ object MeshWifi {
             }
 
             override fun onLost(network: Network) {
+                val wasJoined: Boolean
                 synchronized(lock) {
+                    wasJoined = joinedCallback === this && joinedWifi != null
                     if (joinedCallback === this) {
                         joinedWifi = null
                     }
+                }
+                if (wasJoined) {
+                    NodeService.requestMeshSync(app, "peer hotspot lost")
+                    notifyStateChanged()
                 }
             }
         }
@@ -231,8 +280,10 @@ object MeshWifi {
 
     fun leaveHotspot(context: Context) {
         val cb: ConnectivityManager.NetworkCallback?
+        val wasActive: Boolean
         synchronized(lock) {
             cb = joinedCallback
+            wasActive = joinedCallback != null || joinedWifi != null
             joinedCallback = null
             joinedWifi = null
         }
@@ -243,19 +294,24 @@ object MeshWifi {
             } catch (_: Exception) {
             }
         }
+        if (wasActive) notifyStateChanged()
+    }
+
+    /** Returns the active default [Network] when it carries Wi-Fi transport, else null. */
+    fun currentWifiNetwork(context: Context): Network? = try {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        val active = cm?.activeNetwork
+        if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            active
+        } else {
+            null
+        }
+    } catch (_: Exception) {
+        null
     }
 
     /** Whether the phone currently has an active Wi-Fi transport (or joined peer hotspot). */
-    fun isOnWifi(context: Context): Boolean {
-        if (joinedWifi != null) return true
-        return try {
-            val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return false
-            val active = cm.activeNetwork ?: return false
-            cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isOnWifi(context: Context): Boolean = joinedWifi != null || currentWifiNetwork(context) != null
 
     /** Current Wi-Fi SSID when Android makes it available, else null. */
     @Suppress("DEPRECATION")
@@ -271,26 +327,44 @@ object MeshWifi {
         }
     }
 
-    /** Clears session-only private Wi-Fi mark when Wi-Fi disconnects. */
-    fun onWifiLost() {
-        sessionPrivateWifi = false
+    /** Marks or unmarks the current active Wi-Fi [Network] object as private. */
+    fun setPrivateWifi(context: Context, isPrivate: Boolean) {
+        privateWifiMark.mark(currentWifiNetwork(context), isPrivate)
     }
 
-    /** True only when hosting our hotspot, joined a peer hotspot, or on a Wi-Fi marked private by the user. */
-    fun isPrivateMeshAllowed(context: Context, store: PrivateWifiStore): Boolean {
+    /** True only when the current active Wi-Fi [Network] is the exact one the user marked private. */
+    fun isCurrentWifiMarkedPrivate(context: Context): Boolean =
+        privateWifiMark.isMarked(currentWifiNetwork(context))
+
+    /** Called by NodeService's default-network callback whenever a new default network becomes available. */
+    fun onDefaultNetworkAvailable(network: Network) {
+        privateWifiMark.onDefaultAvailable(network)
+        notifyStateChanged()
+    }
+
+    /** Called by NodeService's default-network callback whenever default network capabilities change. */
+    fun onDefaultCapabilitiesChanged(network: Network, isWifi: Boolean) {
+        privateWifiMark.onDefaultCapabilitiesChanged(network, isWifi)
+        if (!isWifi) notifyStateChanged()
+    }
+
+    /** Called by NodeService's default-network callback whenever the default network is lost. */
+    fun onDefaultNetworkLost(network: Network?) {
+        privateWifiMark.onDefaultLost(network)
+        notifyStateChanged()
+    }
+
+    /** True only when hosting our hotspot, joined a peer hotspot, or on the Wi-Fi Network marked private. */
+    fun isPrivateMeshAllowed(context: Context): Boolean {
         val hosting = isHostingHotspot
         val joined = isJoinedHotspot
-        val onWifi = isOnWifi(context)
-        val ssid = if (onWifi) currentWifiSsid(context) else null
-        val marked = when {
-            !onWifi -> false
-            ssid != null -> store.isPrivate(ssid)
-            else -> sessionPrivateWifi
-        }
+        val wifiNet = currentWifiNetwork(context)
+        val onWifi = joined || wifiNet != null
+        val marked = wifiNet != null && privateWifiMark.isMarked(wifiNet)
         return MeshNetworkPolicy.isPrivateMeshAllowed(hosting, joined, onWifi, marked)
     }
 
-    /** Private LAN / hotspot IPv4 addresses on this device, preferring hotspot interfaces when hosting. */
+    /** Private / link-local IPv4 addresses on this device, preferring hotspot interfaces when hosting. */
     fun localIpv4Addresses(preferHotspot: Boolean): List<String> {
         val ranked = ArrayList<Pair<Int, String>>()
         try {
@@ -302,8 +376,9 @@ object MeshWifi {
                 val addrs = nif.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val a = addrs.nextElement()
-                    if (a !is Inet4Address || a.isLoopbackAddress || a.isLinkLocalAddress) continue
+                    if (a !is Inet4Address || a.isLoopbackAddress) continue
                     val ip = a.hostAddress ?: continue
+                    if (!MeshQr.isPrivateOrLinkLocalIpv4(ip)) continue
                     val rank = interfaceRank(name, a.isSiteLocalAddress, preferHotspot)
                     ranked += rank to ip
                 }
@@ -326,7 +401,7 @@ object MeshWifi {
         return base * 2 + if (siteLocal) 0 else 1
     }
 
-    /** Builds compact multiaddrs from local IPv4s and the port found in a node's listen_addresses. */
+    /** Builds compact multiaddrs from local private IPv4s and the port found in a node's listen_addresses. */
     fun buildLocalMultiaddrs(
         ips: List<String>,
         reportedListenAddrs: List<String>,

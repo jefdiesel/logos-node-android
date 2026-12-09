@@ -106,10 +106,14 @@ class MessagingFiles(val dir: File) {
      * never gets a file it can't parse: when it can't, it logs the whole file, key included.
      * Returns null when the file is good, or the problem (never the contents).
      */
-    fun writeConfig(key: String): String? {
-        val text = MessagingConfig.build(key, data.absolutePath)
+    fun writeConfig(
+        key: String,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        allowedPeers: List<String> = emptyList(),
+    ): String? {
+        val text = MessagingConfig.build(key, data.absolutePath, meshMode, allowedPeers)
         writePrivate(config, text)
-        return MessagingConfig.problem(config.readText(), key)
+        return MessagingConfig.problem(config.readText(), key, meshMode)
     }
 
     companion object {
@@ -133,7 +137,12 @@ class MessagingFiles(val dir: File) {
 }
 
 object MessagingConfig {
-    fun build(key: String, dataPath: String): String {
+    fun build(
+        key: String,
+        dataPath: String,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        allowedPeers: List<String> = emptyList(),
+    ): String {
         val o = JSONObject()
         o.put("mode", MessagingSettings.MODE)
         o.put("preset", MessagingSettings.PRESET)
@@ -143,12 +152,20 @@ object MessagingConfig {
         for (k in MessagingSettings.NETWORK_APIS_OFF) o.put(k, false)
         o.put("local-storage-path", dataPath)
         o.put("nodekey", key)
-        for ((k, v) in MessagingSettings.EXTRA) o.put(k, if (v is List<*>) JSONArray(v) else v)
+        for ((k, v) in MessagingSettings.EXTRA) {
+            val value = if (k == "entryNodes" && meshMode == MeshMode.MESH_ONLY) emptyList<String>() else v
+            o.put(k, if (value is List<*>) JSONArray(value) else value)
+        }
+        if (meshMode != MeshMode.ONLINE) {
+            val clean = allowedPeers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            o.put("peer-gate-mode", meshMode.gateMode)
+            o.put("allowed-peers", JSONArray(clean))
+        }
         return o.toString(2) + "\n"
     }
 
     /** Null if `text` parses and holds what the node needs (flat shape, our key), else what is wrong. */
-    fun problem(text: String, key: String): String? {
+    fun problem(text: String, key: String, meshMode: MeshMode = MeshMode.ONLINE): String? {
         val o = try { JSONObject(text) } catch (_: Exception) { return "the messaging config doesn't parse" }
         if (o.has("messagingOverrides")) return "the messaging config isn't in the flat shape"
         if (o.optString("mode") != MessagingSettings.MODE || o.optString("preset") != MessagingSettings.PRESET) return "the messaging config has the wrong mode or preset"
@@ -156,8 +173,13 @@ object MessagingConfig {
         if (MessagingSettings.NETWORK_APIS_OFF.any { !o.has(it) || o.opt(it) != false } || o.has("rest-address") || o.has("rest-port")) return "the messaging config must keep the library's network APIs off"
         if (o.optString("local-storage-path").isEmpty()) return "the messaging config has no storage path"
         for ((k, v) in MessagingSettings.EXTRA) {
-            val want = if (v is List<*>) JSONArray(v).toString() else v.toString()
+            val expected = if (k == "entryNodes" && meshMode == MeshMode.MESH_ONLY) emptyList<String>() else v
+            val want = if (expected is List<*>) JSONArray(expected).toString() else expected.toString()
             if (!o.has(k) || o.get(k).toString() != want) return "the messaging config's $k isn't as set"
+        }
+        if (meshMode != MeshMode.ONLINE) {
+            if (o.optString("peer-gate-mode") != meshMode.gateMode) return "the messaging config's peer-gate-mode isn't as set"
+            if (o.opt("allowed-peers") !is JSONArray) return "the messaging config's allowed-peers isn't a list"
         }
         return null
     }
@@ -360,7 +382,8 @@ class MessagingSupervisor(
     private val log: (String) -> Unit,
     private val onChange: () -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
-    private val onStarted: () -> Unit = {},
+    private val onStarted: (Process) -> Unit = {},
+    private val meshGateConfig: () -> Pair<MeshMode, List<String>> = { MeshMode.ONLINE to emptyList() },
 ) {
     @Volatile var status = MessagingStatus(); private set
     /** "starting", "connected, N peers", "stopped: <reason>" ... for the screen. */
@@ -456,7 +479,8 @@ class MessagingSupervisor(
         while (!stopRequested) {
             files.mkdirs()
             val k = files.nodeKey(random).also { key = it }
-            files.writeConfig(k)?.let { problem ->
+            val (meshMode, allowedPeers) = meshGateConfig()
+            files.writeConfig(k, meshMode, allowedPeers)?.let { problem ->
                 log("messaging: not started, $problem")
                 setState("stopped: $problem")
                 return
@@ -480,7 +504,7 @@ class MessagingSupervisor(
             watching = true
             launching = false
             log("messaging: started")
-            try { onStarted() } catch (_: Exception) {}
+            try { onStarted(p) } catch (_: Exception) {}
             try {
                 p.inputStream.bufferedReader().forEachLine { raw -> onLine(raw) }
             } catch (_: java.io.IOException) {

@@ -15,7 +15,8 @@ import java.net.Socket
  */
 object NodeApi {
     /** Whether this build's node serves its API on the Unix socket (patch 0002). */
-    val onSocket: Boolean get() = BuildConfig.NODE_VARIANT == "api"
+    // "gate" = "api" plus patch 0004 (peer gate): the same private socket
+    val onSocket: Boolean get() = BuildConfig.NODE_VARIANT == "api" || BuildConfig.NODE_VARIANT == "gate"
 
     private const val MAX_BYTES = 4 * 1024 * 1024
 

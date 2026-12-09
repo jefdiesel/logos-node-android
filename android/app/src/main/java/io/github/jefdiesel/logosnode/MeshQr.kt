@@ -21,8 +21,9 @@ object MeshQr {
     const val MAX_ADDRS_PER_NODE = 8
     const val MAX_MULTIADDR_LEN = 256
     const val MAX_NAME_LEN = 32
-    const val MAX_SSID_LEN = 64
-    const val MAX_PASS_LEN = 64
+    const val MAX_SSID_BYTES = 32
+    const val MIN_PASS_LEN = 8
+    const val MAX_PASS_LEN = 63
 
     private val TOP_KEYS = setOf("v", "node", "waku", "addrs", "wifi", "name")
     private val ADDRS_KEYS = setOf("node", "waku")
@@ -32,7 +33,6 @@ object MeshQr {
     private val BASE58_PEER_ID = Regex("^(12D3KooW|16Uiu2H|Qm)[1-9A-HJ-NP-Za-km-z]{30,120}$")
     private val CIDV1_PEER_ID = Regex("^(bafz|k51)[a-z0-9]{32,120}$")
     private val LNS_NAME = Regex("^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$")
-    private val DNS_HOST = Regex("^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
     private val IPV6_CHARS = Regex("^[0-9a-fA-F:]{2,45}$")
     private val FLAG_PROTOCOLS = setOf("quic", "quic-v1", "ws", "wss", "tls", "noise", "yamux")
 
@@ -65,8 +65,8 @@ object MeshQr {
         require(payload.wakuAddrs.size <= MAX_ADDRS_PER_NODE) { "Too many messaging addresses" }
         require(payload.wakuAddrs.all { isValidMultiaddr(it) }) { "Invalid messaging address" }
         payload.wifi?.let { w ->
-            require(isValidWifiText(w.ssid, MAX_SSID_LEN)) { "Invalid Wi-Fi name" }
-            require(isValidWifiText(w.pass, MAX_PASS_LEN)) { "Invalid Wi-Fi password" }
+            require(isValidSsid(w.ssid)) { "Invalid Wi-Fi name" }
+            require(isValidWifiPass(w.pass)) { "Invalid Wi-Fi password" }
         }
         payload.name?.let { n ->
             require(isValidName(n)) { "Invalid LNS name" }
@@ -158,8 +158,8 @@ object MeshQr {
                 ?: return ParseResult.Error("Wi-Fi name is missing.")
             val pass = wObj.opt("pass") as? String
                 ?: return ParseResult.Error("Wi-Fi password is missing.")
-            if (!isValidWifiText(ssid, MAX_SSID_LEN)) return ParseResult.Error("Wi-Fi name is invalid.")
-            if (!isValidWifiText(pass, MAX_PASS_LEN)) return ParseResult.Error("Wi-Fi password is invalid.")
+            if (!isValidSsid(ssid)) return ParseResult.Error("Wi-Fi name is invalid.")
+            if (!isValidWifiPass(pass)) return ParseResult.Error("Wi-Fi password is invalid.")
             WifiInfo(ssid, pass)
         } else null
 
@@ -204,29 +204,40 @@ object MeshQr {
     fun isValidName(name: String): Boolean =
         name.length in 1..MAX_NAME_LEN && LNS_NAME.matches(name)
 
-    private fun isValidWifiText(text: String, maxLen: Int): Boolean =
-        text.isNotEmpty() && text.length <= maxLen && !LnsUrl.hasControlOrBidi(text)
+    /** Wi-Fi SSID: 1..32 UTF-8 bytes, no control or BiDi characters. */
+    fun isValidSsid(ssid: String): Boolean {
+        if (ssid.isEmpty() || LnsUrl.hasControlOrBidi(ssid)) return false
+        val bytes = ssid.toByteArray(Charsets.UTF_8).size
+        return bytes in 1..MAX_SSID_BYTES
+    }
+
+    /** WPA2 Wi-Fi passphrase: 8..63 printable ASCII characters (0x20..0x7E). */
+    fun isValidWifiPass(pass: String): Boolean =
+        pass.length in MIN_PASS_LEN..MAX_PASS_LEN && pass.all { it.code in 0x20..0x7E }
 
     /**
-     * Format-only validation for libp2p multiaddrs, e.g.
-     * /ip4/192.168.43.1/udp/3000/quic-v1 or /ip4/192.168.43.1/tcp/60000/p2p/16Uiu2HAm...
+     * Strict validation for local mesh libp2p multiaddrs, e.g.
+     * /ip4/192.168.43.1/udp/3000/quic-v1 or /ip6/fe80::1/tcp/60000/p2p/16Uiu2HAm...
+     * Accepts ONLY private or link-local ip4/ip6 (10/8, 172.16/12, 192.168/16, 169.254/16, fc00::/7, fe80::/10);
+     * refuses DNS protocols, loopback, and public IPs.
      */
     fun isValidMultiaddr(addr: String): Boolean {
         if (addr.length !in 4..MAX_MULTIADDR_LEN) return false
         if (!addr.startsWith("/") || addr.endsWith("/")) return false
-        if (addr.any { it.isWhitespace() || LnsUrl.isBidiOrControl(it) }) return false
+        if (addr.any { it.isWhitespace() || LnsUrl.isBidiOrControl(it) || it == '"' || it == '\\' || it == ',' }) {
+            return false
+        }
         val parts = addr.substring(1).split('/')
         if (parts.any { it.isEmpty() || it == ".." }) return false
 
         var i = 0
-        // Must start with an address protocol (ip4, ip6, dns, dns4, dns6, dnsaddr)
+        // Must start with a local ip4 or ip6 address (never dns or public IPs)
         val firstProto = parts[i++]
         if (i >= parts.size) return false
         val firstVal = parts[i++]
         val hostOk = when (firstProto) {
-            "ip4" -> isValidIpv4(firstVal)
-            "ip6" -> isValidIpv6(firstVal)
-            "dns", "dns4", "dns6", "dnsaddr" -> DNS_HOST.matches(firstVal)
+            "ip4" -> isPrivateOrLinkLocalIpv4(firstVal)
+            "ip6" -> isPrivateOrLinkLocalIpv6(firstVal)
             else -> false
         }
         if (!hostOk) return false
@@ -254,16 +265,75 @@ object MeshQr {
         return hasTransport
     }
 
-    private fun isValidIpv4(ip: String): Boolean {
+    /** True only for valid IPv4 in 10/8, 172.16/12, 192.168/16, or 169.254/16. */
+    fun isPrivateOrLinkLocalIpv4(ip: String): Boolean {
         val octets = ip.split('.')
         if (octets.size != 4) return false
-        return octets.all { part ->
+        val nums = IntArray(4)
+        for (idx in 0..3) {
+            val part = octets[idx]
             if (part.isEmpty() || part.length > 3 || !part.all(Char::isDigit)) return false
             if (part.length > 1 && part.startsWith("0")) return false
-            part.toInt() in 0..255
+            val v = part.toInt()
+            if (v !in 0..255) return false
+            nums[idx] = v
         }
+        val a = nums[0]
+        val b = nums[1]
+        return a == 10 ||
+            (a == 172 && b in 16..31) ||
+            (a == 192 && b == 168) ||
+            (a == 169 && b == 254)
     }
 
-    private fun isValidIpv6(ip: String): Boolean =
-        IPV6_CHARS.matches(ip) && ip.contains(':') && !ip.contains(":::")
+    /** True only for valid IPv6 in fc00::/7 (unique local) or fe80::/10 (link-local). */
+    fun isPrivateOrLinkLocalIpv6(ip: String): Boolean {
+        val bytes = parseIpv6Bytes(ip) ?: return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val isUniqueLocal = (b0 and 0xFE) == 0xFC
+        val isLinkLocal = b0 == 0xFE && (b1 and 0xC0) == 0x80
+        return isUniqueLocal || isLinkLocal
+    }
+
+    private fun parseIpv6Bytes(ip: String): ByteArray? {
+        if (!IPV6_CHARS.matches(ip) || !ip.contains(':') || ip.contains(":::")) return null
+        val halves = ip.split("::")
+        if (halves.size > 2) return null
+
+        fun parseGroups(segment: String): List<Int>? {
+            if (segment.isEmpty()) return emptyList()
+            val tokens = segment.split(':')
+            val out = ArrayList<Int>(tokens.size)
+            for (t in tokens) {
+                if (t.isEmpty() || t.length > 4) return null
+                val v = t.toIntOrNull(16) ?: return null
+                out += v
+            }
+            return out
+        }
+
+        val groups: List<Int> = if (halves.size == 1) {
+            val g = parseGroups(halves[0]) ?: return null
+            if (g.size != 8) return null
+            g
+        } else {
+            val left = parseGroups(halves[0]) ?: return null
+            val right = parseGroups(halves[1]) ?: return null
+            val missing = 8 - left.size - right.size
+            if (missing < 1) return null
+            ArrayList<Int>(8).apply {
+                addAll(left)
+                repeat(missing) { add(0) }
+                addAll(right)
+            }
+        }
+
+        val out = ByteArray(16)
+        for (i in 0 until 8) {
+            out[i * 2] = ((groups[i] ushr 8) and 0xFF).toByte()
+            out[i * 2 + 1] = (groups[i] and 0xFF).toByte()
+        }
+        return out
+    }
 }

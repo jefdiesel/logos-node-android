@@ -23,6 +23,61 @@ import kotlin.concurrent.thread
  */
 class NodeService : Service() {
 
+    /** Process-wide local mesh singleton (one MeshController, one PairedDeviceStore, one coalesced sync queue). */
+    class MeshRuntime(app: android.content.Context) {
+        val appContext: android.content.Context = app.applicationContext
+        val nodeFiles = NodeFiles(appContext)
+        val meshFiles = MeshFiles(File(appContext.filesDir, "mesh")).apply { mkdirs() }
+        val pairedStore = PairedDeviceStore(meshFiles.pairedFile)
+        val meshNode = MeshNode(nodeFiles)
+        val meshWaku = MeshWaku(MessagingFiles(File(appContext.filesDir, "waku"))) { wakuIdentity(appContext) }
+        private val nodeLog = NodeLog(nodeFiles.output)
+        val controller = MeshController(
+            modeStore = meshFiles,
+            pairedStore = pairedStore,
+            node = meshNode,
+            waku = meshWaku,
+            log = { nodeLog.app(it) },
+        )
+        private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "mesh-sync").apply { isDaemon = true }
+        }
+        val syncCoalescer = MeshSyncCoalescer(
+            executor = syncExecutor,
+            runSync = { reason ->
+                val privateAllowed = MeshWifi.isPrivateMeshAllowed(appContext)
+                val st = controller.sync(
+                    reason = reason,
+                    privateWifiAllowed = privateAllowed,
+                    wakuRunning = messaging?.running == true,
+                )
+                meshStatus = st
+                st
+            },
+            onNewRequestWhileRunning = { controller.interruptBackoff() },
+        )
+
+        fun requestSync(reason: String, onDone: ((MeshSyncState) -> Unit)? = null) {
+            syncCoalescer.request(reason, onDone)
+        }
+
+        /** Runs a coalesced sync and waits for its result (call off the main thread). */
+        fun requestSyncBlocking(reason: String): MeshSyncState {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val out = java.util.concurrent.atomic.AtomicReference(controller.state)
+            requestSync(reason) { st ->
+                out.set(st)
+                latch.countDown()
+            }
+            try {
+                latch.await()
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            return out.get()
+        }
+    }
+
     companion object {
         /** The signers' file names in the app's native library folder (lez-versions.json `signer.lib`). */
         private val SIGNER_LIB = Regex("/libnames0[0-9]*\\.so$")
@@ -74,9 +129,27 @@ class NodeService : Service() {
         const val ACTION_MESH_SYNC = "io.github.jefdiesel.logosnode.MESH_SYNC"
         @Volatile var meshStatus: MeshSyncState = MeshSyncState()
 
-        fun meshFiles(context: android.content.Context) = MeshFiles(File(context.filesDir, "mesh"))
-        fun pairedStore(context: android.content.Context) = PairedDeviceStore(meshFiles(context).pairedFile)
-        fun privateWifiStore(context: android.content.Context) = PrivateWifiStore(meshFiles(context).privateWifiFile)
+        private val meshLock = Object()
+        @Volatile private var meshRuntimeInstance: MeshRuntime? = null
+
+        fun mesh(context: android.content.Context): MeshRuntime =
+            meshRuntimeInstance ?: synchronized(meshLock) {
+                meshRuntimeInstance ?: MeshRuntime(context.applicationContext).also {
+                    meshRuntimeInstance = it
+                    meshStatus = it.controller.state
+                }
+            }
+
+        fun requestMeshSync(
+            context: android.content.Context,
+            reason: String,
+            onDone: ((MeshSyncState) -> Unit)? = null,
+        ) {
+            mesh(context).requestSync(reason, onDone)
+        }
+
+        fun meshFiles(context: android.content.Context): MeshFiles = mesh(context).meshFiles
+        fun pairedStore(context: android.content.Context): PairedDeviceStore = mesh(context).pairedStore
 
         /** Waku's own peer id and multiaddrs from the live supervisor or its startup log. */
         fun wakuIdentity(context: android.content.Context): WakuIdentity? {
@@ -98,76 +171,59 @@ class NodeService : Service() {
 
     // ---- local mesh: peer gate and dialing for both nodes (MeshController.kt) ----
 
-    private val meshWork = java.util.concurrent.Executors.newSingleThreadExecutor()
-    private lateinit var meshFiles: MeshFiles
-    private lateinit var pairedStore: PairedDeviceStore
-    private lateinit var privateWifiStore: PrivateWifiStore
-    private lateinit var meshNode: MeshNode
-    private lateinit var meshWaku: MeshWaku
-    private lateinit var meshController: MeshController
+    private lateinit var meshRuntime: MeshRuntime
     private var meshNetworkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     @Volatile private var lastMeshOnWifi: Boolean? = null
+    @Volatile private var nodeGateRetryThread: Thread? = null
+    @Volatile private var wakuGateRetryThread: Thread? = null
 
     private fun setUpMesh() {
-        meshFiles = Companion.meshFiles(this)
-        meshFiles.mkdirs()
-        pairedStore = PairedDeviceStore(meshFiles.pairedFile)
-        privateWifiStore = PrivateWifiStore(meshFiles.privateWifiFile)
-        meshNode = MeshNode(files)
-        meshWaku = MeshWaku(MessagingFiles(File(filesDir, "waku"))) { wakuIdentity(this) }
-        meshController = MeshController(meshFiles, pairedStore, meshNode, meshWaku, log = { log.app(it) })
-        meshStatus = meshController.state
+        meshRuntime = Companion.mesh(this)
+        meshStatus = meshRuntime.controller.state
         watchMeshNetwork()
     }
 
     private fun syncMeshAsync(reason: String, onDone: (() -> Unit)? = null) {
-        try {
-            meshWork.execute {
-                try {
-                    val privateAllowed = MeshWifi.isPrivateMeshAllowed(this, privateWifiStore)
-                    meshStatus = meshController.sync(
-                        reason = reason,
-                        privateWifiAllowed = privateAllowed,
-                        wakuRunning = messagingRunning(),
-                    )
-                } catch (e: Exception) {
-                    log.app("mesh ($reason): $e")
-                } finally {
-                    onDone?.invoke()
+        meshRuntime.requestSync(reason) { onDone?.invoke() }
+    }
+
+    /** Retries the runtime peer-gate POST after node start until applied/unsupported or the node exits. */
+    private fun applyMeshAfterNodeStart(p: Process) {
+        nodeGateRetryThread?.interrupt()
+        nodeGateRetryThread = thread(name = "mesh-node-start", isDaemon = true) {
+            try {
+                val started = System.currentTimeMillis()
+                while (p.isAlive && !stopRequested) {
+                    if (NodeApi.get(files, MeshNode.PATH_NETWORK_INFO, 2000) != null) {
+                        val st = meshRuntime.requestSyncBlocking("node started")
+                        if (st.nodeGateApplied || !st.nodeGateSupported) return@thread
+                    }
+                    val delayMs = if (System.currentTimeMillis() - started > 60_000L) 5_000L else 2_000L
+                    Thread.sleep(delayMs)
                 }
+            } catch (_: InterruptedException) {
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
-            onDone?.invoke()
         }
     }
 
-    /** Re-applies the peer gate as soon as the newly started blockchain node answers on its API socket. */
-    private fun applyMeshAfterNodeStart(p: Process) = thread(name = "mesh-node-start", isDaemon = true) {
-        try {
-            val deadline = System.currentTimeMillis() + 90_000L
-            while (p.isAlive && !stopRequested && System.currentTimeMillis() < deadline) {
-                if (NodeApi.get(files, MeshNode.PATH_NETWORK_INFO, 2000) != null) {
-                    syncMeshAsync("node started")
-                    return@thread
+    /** Retries the runtime peer-gate POST after Waku start until applied/unsupported or the runner exits. */
+    private fun applyMeshAfterWakuStart(mf: MessagingFiles, p: Process) {
+        wakuGateRetryThread?.interrupt()
+        wakuGateRetryThread = thread(name = "mesh-waku-start", isDaemon = true) {
+            try {
+                val started = System.currentTimeMillis()
+                while (p.isAlive && messagingRunning() && !stopRequested) {
+                    if (NodeApi.getUnix(mf.apiSocket, "/health", 2000) != null) {
+                        val st = meshRuntime.requestSyncBlocking("messaging started")
+                        if (st.wakuGateApplied || !st.wakuGateSupported) return@thread
+                    }
+                    val delayMs = if (System.currentTimeMillis() - started > 60_000L) 5_000L else 2_000L
+                    Thread.sleep(delayMs)
                 }
-                Thread.sleep(2000)
+            } catch (_: InterruptedException) {
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
-        }
-    }
-
-    /** Re-applies the peer gate as soon as the newly started Waku runner answers on its API socket. */
-    private fun applyMeshAfterWakuStart(mf: MessagingFiles) = thread(name = "mesh-waku-start", isDaemon = true) {
-        try {
-            val deadline = System.currentTimeMillis() + 30_000L
-            while (messagingRunning() && System.currentTimeMillis() < deadline) {
-                if (NodeApi.getUnix(mf.apiSocket, "/health", 2000) != null) {
-                    syncMeshAsync("messaging started")
-                    return@thread
-                }
-                Thread.sleep(2000)
-            }
-        } catch (_: Exception) {
         }
     }
 
@@ -176,12 +232,13 @@ class NodeService : Service() {
         val cm = getSystemService(android.net.ConnectivityManager::class.java) ?: return
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: android.net.Network) {
+                MeshWifi.onDefaultNetworkAvailable(network)
                 syncMeshAsync("network available")
             }
 
             override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
                 val onWifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
-                if (!onWifi) MeshWifi.onWifiLost()
+                MeshWifi.onDefaultCapabilitiesChanged(network, onWifi)
                 if (onWifi != lastMeshOnWifi) {
                     lastMeshOnWifi = onWifi
                     syncMeshAsync("network changed")
@@ -190,7 +247,7 @@ class NodeService : Service() {
 
             override fun onLost(network: android.net.Network) {
                 lastMeshOnWifi = false
-                MeshWifi.onWifiLost()
+                MeshWifi.onDefaultNetworkLost(network)
                 syncMeshAsync("network lost")
             }
         }
@@ -423,11 +480,11 @@ class NodeService : Service() {
      * Runs the node binary's own config check (--check-config) on the light config, next to keystore.yaml.
      * The node refuses unknown keys, so a light config it can't read must never become the running one.
      */
-    private fun lightConfigOk(swarm: List<String>, meshMode: MeshMode): Boolean {
-        val key = "${meshMode.key}\n" + swarm.joinToString("\n")
+    private fun lightConfigOk(swarm: List<String>, meshMode: MeshMode, allowedPeers: List<String>): Boolean {
+        val key = "${meshMode.key}\n" + allowedPeers.joinToString(",") + "\n" + swarm.joinToString("\n")
         if (key == lastCheckedLight) return true
         return try {
-            files.writeConfig(swarm, files.checkConfig, meshMode)
+            files.writeConfig(swarm, files.checkConfig, meshMode, allowedPeers)
             val p = processBuilder(listOf(files.binary.path, files.checkConfig.name, "--check-config")).start()
             val out = p.inputStream.bufferedReader().readText()
             val done = p.waitFor(60, TimeUnit.SECONDS)
@@ -485,7 +542,13 @@ class NodeService : Service() {
             },
             log = { log.app(it) },
             onChange = { updateNotification() },
-            onStarted = { applyMeshAfterWakuStart(mf) })
+            onStarted = { p -> applyMeshAfterWakuStart(mf, p) },
+            meshGateConfig = {
+                val rt = Companion.mesh(this)
+                val mode = rt.meshFiles.readMode()
+                val peers = rt.pairedStore.list().mapNotNull { it.wakuId }.filter { it.isNotBlank() }.distinct()
+                mode to peers
+            })
         messaging = sup
         messagingUsage = usage
         messagingController = MessagingController(usage, { sup.running }, { sup.start() }, { sup.stop(it) })
@@ -853,10 +916,13 @@ class NodeService : Service() {
     override fun onDestroy() {
         log.app("service destroyed")
         stopRequested = true
+        nodeGateRetryThread?.interrupt()
+        wakuGateRetryThread?.interrupt()
+        MeshWifi.stopHotspot()
+        MeshWifi.leaveHotspot(this)
         thread(name = "node-stop-on-destroy") { killNode() }
         unwatchNetwork()
         unwatchMeshNetwork()
-        meshWork.shutdownNow()
         messaging?.let { m -> if (m.running) thread(name = "messaging-stop-on-destroy") { m.stop("the app's service stopped") } }
         messaging = null
         active = false
@@ -1038,15 +1104,16 @@ class NodeService : Service() {
             }
             return NodeProfileConfig.swarmLines(v)
         }
-        val meshMode = meshFiles.readMode()
+        val meshMode = meshRuntime.meshFiles.readMode()
+        val allowedNodePeers = meshRuntime.pairedStore.list().map { it.nodeId }.filter { it.isNotBlank() }.distinct()
         var swarm = swarmFor(profile)
-        if (profile == NodeProfile.LIGHT && !lightConfigOk(swarm, meshMode)) {
+        if (profile == NodeProfile.LIGHT && !lightConfigOk(swarm, meshMode, allowedNodePeers)) {
             lightFailed = true
             stats.set("light_failed", true); stats.save()
             profile = NodeProfile.FULL
             swarm = swarmFor(profile)
         }
-        files.writeConfig(swarm, meshMode = meshMode)
+        files.writeConfig(swarm, meshMode = meshMode, allowedPeers = allowedNodePeers)
         startingProfile = profile
         files.linkBinary()
         // a node left over from an earlier run of the app would hold the database lock and the ports

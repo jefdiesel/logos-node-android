@@ -22,29 +22,53 @@ class MeshWaku(
     companion object {
         const val PATH_PEER_GATE = "/admin/v1/peer-gate"
         const val PATH_PEERS = "/admin/v1/peers"
-        // TODO: The Waku runner's Unix socket (messaging/runner/api_socket.h) does not expose an HTTP
-        // identity route yet. Once one is added, point PATH_INFO at it; until then selfIdentity() falls
-        // back to the runner's "[runner] info MyPeerId:" and "MyMultiaddresses:" lines parsed in Messaging.kt.
-        const val PATH_INFO = "/admin/v1/info"
+        /** Waku admin calls can take up to 30 s worst case; allow 35 s on the socket. */
+        const val DEFAULT_TIMEOUT_MS = 35_000
+        /** Maximum multiaddrs per POST /admin/v1/peers accepted by the runner. */
+        const val MAX_DIAL_ADDRS = 16
 
         const val UNSUPPORTED_MESSAGE = "This messaging build can't limit peers"
 
-        /** Parses connected peer ids from GET /admin/v1/peers (array of strings/multiaddrs, array of objects, or object). */
+        /**
+         * Builds the JSON array body for POST /admin/v1/peers by hand from validated multiaddrs,
+         * capping at [MAX_DIAL_ADDRS] (16). Never uses org.json.JSONArray.toString(), because
+         * Android's org.json escapes "/" as "\/" and the Waku runner refuses backslash escapes.
+         * Returns null when no valid multiaddrs remain.
+         */
+        fun buildDialBody(multiaddrs: List<String>): String? {
+            val clean = multiaddrs
+                .map { it.trim() }
+                .filter { isSafeDialMultiaddr(it) }
+                .distinct()
+                .take(MAX_DIAL_ADDRS)
+            if (clean.isEmpty()) return null
+            return clean.joinToString(separator = ",", prefix = "[", postfix = "]") { "\"$it\"" }
+        }
+
+        private fun isSafeDialMultiaddr(addr: String): Boolean {
+            if (!MeshQr.isValidMultiaddr(addr)) return false
+            return addr.all { c -> c.code in 0x21..0x7E && c != '"' && c != '\\' && c != ',' }
+        }
+
+        /**
+         * Parses connected peer ids from GET /admin/v1/peers.
+         * Only objects carrying "connected":"Connected" are treated as connected.
+         */
         internal fun parsePeers(body: String): Set<String>? {
             val trimmed = body.trim()
             if (trimmed.isEmpty()) return emptySet()
             return try {
-                when {
-                    trimmed.startsWith("[") -> parsePeerArray(JSONArray(trimmed))
+                val arr = when {
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
                     trimmed.startsWith("{") -> {
                         val o = JSONObject(trimmed)
-                        val arr = (o.opt("peers") as? JSONArray)
+                        (o.opt("peers") as? JSONArray)
                             ?: (o.opt("connected_peers") as? JSONArray)
                             ?: return emptySet()
-                        parsePeerArray(arr)
                     }
-                    else -> null
+                    else -> return null
                 }
+                parsePeerArray(arr)
             } catch (_: Exception) {
                 null
             }
@@ -53,16 +77,14 @@ class MeshWaku(
         private fun parsePeerArray(arr: JSONArray): Set<String> {
             val out = LinkedHashSet<String>()
             for (i in 0 until arr.length()) {
-                when (val item = arr.opt(i)) {
-                    is String -> MeshConnectionCheck.extractPeerId(item)?.let { out += it }
-                    is JSONObject -> {
-                        val raw = (item.opt("peerId") as? String)
-                            ?: (item.opt("peer_id") as? String)
-                            ?: (item.opt("id") as? String)
-                            ?: (item.opt("multiaddr") as? String)
-                        if (raw != null) MeshConnectionCheck.extractPeerId(raw)?.let { out += it }
-                    }
-                }
+                val item = arr.opt(i) as? JSONObject ?: continue
+                val conn = item.opt("connected") as? String
+                if (conn != "Connected") continue
+                val raw = (item.opt("peerId") as? String)
+                    ?: (item.opt("peer_id") as? String)
+                    ?: (item.opt("id") as? String)
+                    ?: (item.opt("multiaddr") as? String)
+                if (raw != null) MeshConnectionCheck.extractPeerId(raw)?.let { out += it }
             }
             return out
         }
@@ -89,7 +111,7 @@ class MeshWaku(
 
     constructor(
         files: MessagingFiles,
-        timeoutMs: Int = 5000,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS,
         fallbackIdentity: () -> WakuIdentity? = { null },
     ) : this(
         get = { path -> NodeApi.getUnix(files.apiSocket, path, timeoutMs) },
@@ -110,9 +132,13 @@ class MeshWaku(
         return MeshNode.parseGateReply(body, mode.gateMode, clean)
     }
 
-    /** POST /admin/v1/peers with ["<multiaddr>"]. */
-    fun connect(multiaddr: String): DialResult {
-        val body = JSONArray(listOf(multiaddr)).toString()
+    /**
+     * POST /admin/v1/peers with all validated addresses of a peer in ONE request (<= 16 multiaddrs).
+     * 200 empty means dials were ATTEMPTED only — never treated as proof of connection.
+     */
+    fun connect(multiaddrs: List<String>): DialResult {
+        val body = buildDialBody(multiaddrs)
+            ?: return DialResult.Failed(0, "No valid local messaging addresses to dial.")
         val resp = post(PATH_PEERS, body) ?: return DialResult.Offline
         val (code, _) = resp
         if (code == 404) return DialResult.Unsupported(UNSUPPORTED_MESSAGE)
@@ -122,7 +148,10 @@ class MeshWaku(
         return DialResult.Sent
     }
 
-    /** GET /admin/v1/peers -> connected peer ids. */
+    /** Convenience overload for dialing a single multiaddr. */
+    fun connect(multiaddr: String): DialResult = connect(listOf(multiaddr))
+
+    /** GET /admin/v1/peers -> connected peer ids (only entries with "connected":"Connected"). */
     fun connectedPeers(): PeerListResult {
         val resp = get(PATH_PEERS) ?: return PeerListResult.Offline
         val (code, body) = resp
@@ -135,14 +164,8 @@ class MeshWaku(
     }
 
     /**
-     * Reads this Waku node's own peer id and multiaddrs.
-     * Tries [PATH_INFO] first; on 404 or offline, falls back to [fallbackIdentity] (runner startup logs).
+     * Reads this Waku node's own peer id and multiaddrs from the runner's startup log lines
+     * ("MyPeerId:" / "MyMultiaddresses:"); the runner has no /admin/v1/info HTTP route.
      */
-    fun selfIdentity(): WakuIdentity? {
-        val resp = get(PATH_INFO)
-        if (resp != null && resp.first in 200..299) {
-            parseIdentity(resp.second)?.let { return it }
-        }
-        return fallbackIdentity()
-    }
+    fun selfIdentity(): WakuIdentity? = fallbackIdentity()
 }

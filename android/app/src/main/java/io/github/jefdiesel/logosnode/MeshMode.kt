@@ -1,11 +1,8 @@
 package io.github.jefdiesel.logosnode
 
-import org.json.JSONArray
-import org.json.JSONObject
-
 /**
  * Local mesh connection modes, peer-gate request bodies, name-check stub, and pure connection rules.
- * Plain Kotlin + org.json only, so everything here runs in JVM unit tests.
+ * Plain Kotlin only, so everything here runs in JVM unit tests.
  */
 enum class MeshMode(
     val key: String,
@@ -49,15 +46,22 @@ enum class MeshMode(
 /** Builds the JSON body sent to both the blockchain node and the Waku runner peer-gate endpoints. */
 object MeshGate {
     /**
-     * Produces {"mode":"off|all|local","peers":[...]}.
+     * Produces {"mode":"off|all|local","peers":[...]} built directly without org.json escaping,
+     * so no backslash escapes are ever emitted (the Waku runner refuses backslashes).
      * In Mesh only ("all"), an empty list refuses every peer.
      */
     fun body(mode: MeshMode, peers: List<String>): String {
-        val clean = peers.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        return JSONObject()
-            .put("mode", mode.gateMode)
-            .put("peers", JSONArray(clean))
-            .toString()
+        val clean = peers
+            .map { it.trim() }
+            .filter { isSafePeerId(it) }
+            .distinct()
+        val peersJson = clean.joinToString(separator = ",", prefix = "[", postfix = "]") { "\"$it\"" }
+        return "{\"mode\":\"${mode.gateMode}\",\"peers\":$peersJson}"
+    }
+
+    private fun isSafePeerId(id: String): Boolean {
+        if (id.isEmpty()) return false
+        return id.all { c -> c.code in 0x21..0x7E && c != '"' && c != '\\' && c != '/' && c != ',' }
     }
 }
 
@@ -145,4 +149,48 @@ object MeshNetworkPolicy {
         wakuGateSupported: Boolean,
         wakuRunning: Boolean,
     ): Boolean = nodeGateSupported && (!wakuRunning || wakuGateSupported)
+}
+
+/**
+ * Tracks which specific active Wi-Fi network token (Android [android.net.Network]) the user marked as private.
+ * Cleared on any change or loss of the default network so switching Wi-Fi networks never carries the mark over.
+ */
+class PrivateWifiMark<T : Any> {
+    private val lock = Object()
+    private var marked: T? = null
+    private var lastDefault: T? = null
+
+    fun mark(activeWifiNetwork: T?, isPrivate: Boolean) = synchronized(lock) {
+        marked = if (isPrivate) activeWifiNetwork else null
+        if (activeWifiNetwork != null) lastDefault = activeWifiNetwork
+    }
+
+    fun isMarked(activeWifiNetwork: T?): Boolean = synchronized(lock) {
+        activeWifiNetwork != null && marked != null && marked == activeWifiNetwork
+    }
+
+    fun onDefaultAvailable(network: T) = synchronized(lock) {
+        if ((lastDefault != null && lastDefault != network) || (marked != null && marked != network)) {
+            marked = null
+        }
+        lastDefault = network
+    }
+
+    fun onDefaultLost(network: T?) = synchronized(lock) {
+        if (network == null || lastDefault == network) {
+            lastDefault = null
+        }
+        marked = null
+    }
+
+    fun onDefaultCapabilitiesChanged(network: T, isWifi: Boolean) = synchronized(lock) {
+        if (!isWifi || (lastDefault != null && lastDefault != network) || (marked != null && marked != network)) {
+            marked = null
+        }
+        lastDefault = network
+    }
+
+    fun clear() = synchronized(lock) {
+        marked = null
+    }
 }

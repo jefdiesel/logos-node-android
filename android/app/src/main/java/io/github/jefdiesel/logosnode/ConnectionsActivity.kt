@@ -17,27 +17,31 @@ import android.widget.RadioButton
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Connections screen: mode selector (Online / Mesh only / Bridge), private Wi-Fi status,
  * live paired devices (rename / remove), and "Pair a device".
- * Follows NodeActivity's left-aligned style, orange-only accent theme, and WalletLock gate.
+ * Uses the process-wide [NodeService.mesh] singleton and coalesced sync queue.
  */
 class ConnectionsActivity : Activity() {
 
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
+    /** Separate executor for user taps and gate checks — never queued behind 3 s refresh or mesh sync. */
+    private val actionIo = Executors.newSingleThreadExecutor { r -> Thread(r, "conn-action").apply { isDaemon = true } }
+    /** Dedicated executor for the periodic 3 s refresh, skipped whenever the previous refresh is still running. */
+    private val refreshIo = Executors.newSingleThreadExecutor { r -> Thread(r, "conn-refresh").apply { isDaemon = true } }
+    private val refreshInFlight = AtomicBoolean(false)
     private val gate = NodeGate { WalletLock.ask(this) }
 
-    private lateinit var nodeFiles: NodeFiles
+    private lateinit var mesh: NodeService.MeshRuntime
     private lateinit var meshFiles: MeshFiles
     private lateinit var pairedStore: PairedDeviceStore
-    private lateinit var wifiStore: PrivateWifiStore
     private lateinit var controller: MeshController
 
     private lateinit var content: ScrollView
@@ -61,14 +65,34 @@ class ConnectionsActivity : Activity() {
     private var visible = false
     private var launchingChild = false
 
+    private val wifiStateListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) {
+            runAction {
+                val list = pairedStore.list()
+                main.post { renderAll(currentState(), list) }
+            }
+        }
+    }
+
     private val refresh = object : Runnable {
         override fun run() {
-            if (!visible) return
-            io.execute {
-                val screen = gate.refresh()
-                if (screen == NodeGate.Screen.FULL) WalletLock.report(this@ConnectionsActivity, "visible")
-                main.post { show(screen) }
-                if (screen == NodeGate.Screen.FULL) refreshState()
+            if (!visible || isFinishing || isDestroyed) return
+            if (refreshInFlight.compareAndSet(false, true)) {
+                try {
+                    refreshIo.execute {
+                        try {
+                            if (!visible || isFinishing || isDestroyed) return@execute
+                            val screen = gate.refresh()
+                            if (screen == NodeGate.Screen.FULL) WalletLock.report(this@ConnectionsActivity, "visible")
+                            main.post { show(screen) }
+                            if (screen == NodeGate.Screen.FULL) refreshState()
+                        } finally {
+                            refreshInFlight.set(false)
+                        }
+                    }
+                } catch (_: RejectedExecutionException) {
+                    refreshInFlight.set(false)
+                }
             }
             main.postDelayed(this, 3000)
         }
@@ -76,26 +100,26 @@ class ConnectionsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        nodeFiles = NodeFiles(this)
-        meshFiles = NodeService.meshFiles(this)
-        meshFiles.mkdirs()
-        pairedStore = PairedDeviceStore(meshFiles.pairedFile)
-        wifiStore = PrivateWifiStore(meshFiles.privateWifiFile)
-        controller = MeshController(
-            modeStore = meshFiles,
-            pairedStore = pairedStore,
-            node = MeshNode(nodeFiles),
-            waku = MeshWaku(MessagingFiles(File(filesDir, "waku"))) { NodeService.wakuIdentity(this) },
-        )
+        mesh = NodeService.mesh(this)
+        meshFiles = mesh.meshFiles
+        pairedStore = mesh.pairedStore
+        controller = mesh.controller
 
         content = layout().also { Insets.pad(it) }
         content.visibility = View.INVISIBLE
         setContentView(content)
-        io.execute {
+        runAction {
             val screen = gate.enter()
-            main.post { show(screen) }
+            val list = pairedStore.list()
+            main.post {
+                show(screen)
+                if (screen == NodeGate.Screen.FULL) renderAll(currentState(), list)
+            }
             if (screen == NodeGate.Screen.FULL) {
-                applySync("screen opened")
+                requestServiceSync("screen opened") { st ->
+                    val updated = pairedStore.list()
+                    main.post { renderAll(st, updated) }
+                }
             }
         }
     }
@@ -104,11 +128,18 @@ class ConnectionsActivity : Activity() {
         super.onResume()
         visible = true
         launchingChild = false
-        io.execute {
+        if (::pairButton.isInitialized) {
+            pairButton.isEnabled = !busy
+            pairButton.text = "Pair a device"
+        }
+        MeshWifi.addStateListener(wifiStateListener)
+        runAction {
             val screen = gate.enter()
+            val list = pairedStore.list()
             main.post {
                 show(screen)
                 if (screen == NodeGate.Screen.FULL && visible) {
+                    renderAll(currentState(), list)
                     main.removeCallbacks(refresh)
                     main.post(refresh)
                 }
@@ -119,12 +150,13 @@ class ConnectionsActivity : Activity() {
     override fun onPause() {
         visible = false
         main.removeCallbacks(refresh)
+        MeshWifi.removeStateListener(wifiStateListener)
         super.onPause()
     }
 
     override fun onStop() {
         if (!isFinishing && !launchingChild && gate.screen == NodeGate.Screen.FULL) {
-            io.execute { WalletLock.report(this, "hidden") }
+            runAction { WalletLock.report(this, "hidden") }
         }
         super.onStop()
     }
@@ -132,8 +164,22 @@ class ConnectionsActivity : Activity() {
     override fun onDestroy() {
         dialog?.dismiss()
         dialog = null
-        io.shutdownNow()
+        MeshWifi.removeStateListener(wifiStateListener)
+        main.removeCallbacks(refresh)
+        actionIo.shutdownNow()
+        refreshIo.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun runAction(block: () -> Unit) {
+        if (isFinishing || isDestroyed || actionIo.isShutdown) return
+        try {
+            actionIo.execute {
+                if (isFinishing || isDestroyed) return@execute
+                block()
+            }
+        } catch (_: RejectedExecutionException) {
+        }
     }
 
     private fun show(screen: NodeGate.Screen) {
@@ -158,10 +204,26 @@ class ConnectionsActivity : Activity() {
         }
     }
 
-    private fun guarded(action: () -> Unit) {
-        io.execute {
-            val ok = gate.allowed()
-            main.post { if (ok && !isFinishing) action() else show(gate.screen) }
+    private fun guarded(onDenied: () -> Unit = {}, action: () -> Unit) {
+        if (isFinishing || isDestroyed || actionIo.isShutdown) {
+            onDenied()
+            return
+        }
+        try {
+            actionIo.execute {
+                val ok = gate.allowed()
+                main.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (ok) {
+                        action()
+                    } else {
+                        onDenied()
+                        show(gate.screen)
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            onDenied()
         }
     }
 
@@ -228,12 +290,27 @@ class ConnectionsActivity : Activity() {
             text = "Reconnect paired devices"
             setOnClickListener { reconnectNow() }
         }.also { control(it) }
+        control(
+            text(
+                13f,
+                "Reconnect works on a lasting private Wi-Fi. A pair made over a phone hotspot needs a new scan " +
+                    "next time because Android gives each hotspot a new name and password.",
+            )
+        )
 
         control(text(18f, "Paired devices"))
         pairButton = Button(this).apply {
             text = "Pair a device"
             setOnClickListener {
-                guarded {
+                if (busy) return@setOnClickListener
+                isEnabled = false
+                text = "Opening…"
+                guarded(
+                    onDenied = {
+                        isEnabled = !busy
+                        text = "Pair a device"
+                    },
+                ) {
                     launchingChild = true
                     startActivity(Intent(this@ConnectionsActivity, MeshPairActivity::class.java))
                 }
@@ -252,27 +329,42 @@ class ConnectionsActivity : Activity() {
             renderModeSelection(meshFiles.readMode(), currentState())
             return
         }
-        guarded {
-            val prev = meshFiles.readMode()
-            if (prev == mode) return@guarded
-            setBusy(true, "Applying ${mode.label}…")
-            io.execute {
+        val prev = meshFiles.readMode()
+        if (prev == mode) return
+        setBusy(true, "Applying ${mode.label}…")
+        guarded(
+            onDenied = {
+                setBusy(false, null)
+                renderModeSelection(meshFiles.readMode(), currentState())
+            },
+        ) {
+            runAction {
                 try {
                     meshFiles.writeMode(mode)
-                    val st = runSync("mode changed to ${mode.key}")
-                    notifyServiceSync("mode changed")
-                    val extra = if (prev.dialsMesh != mode.dialsMesh) {
-                        " Longer offline grace (24h) applies on the next node start."
-                    } else ""
-                    val msg = buildSyncResultMessage("Mode set to ${mode.label}.$extra", st)
-                    main.post {
-                        setBusy(false, msg)
-                        renderAll(st, pairedStore.list())
+                    requestServiceSync("mode changed to ${mode.key}") { st ->
+                        val effective = meshFiles.readMode()
+                        val list = pairedStore.list()
+                        val extra = if (effective.dialsMesh != prev.dialsMesh && effective == mode) {
+                            " Longer offline grace (24h) applies on the next node start."
+                        } else ""
+                        val base = if (effective == mode) {
+                            "Mode set to ${mode.label}.$extra"
+                        } else {
+                            "Peer gate is not supported; reverted to ${effective.label}."
+                        }
+                        val msg = buildSyncResultMessage(base, st)
+                        main.post {
+                            if (isFinishing || isDestroyed) return@post
+                            setBusy(false, msg)
+                            renderAll(st, list)
+                        }
                     }
                 } catch (e: Exception) {
+                    val list = pairedStore.list()
                     main.post {
+                        if (isFinishing || isDestroyed) return@post
                         setBusy(false, "Couldn't change mode: ${e.message ?: e.javaClass.simpleName}.")
-                        renderAll(currentState(), pairedStore.list())
+                        renderAll(currentState(), list)
                     }
                 }
             }
@@ -280,37 +372,61 @@ class ConnectionsActivity : Activity() {
     }
 
     private fun togglePrivateWifi(on: Boolean) {
-        guarded {
-            setBusy(true, if (on) "Enabling mesh on this Wi-Fi…" else "Turning off mesh on this Wi-Fi…")
-            io.execute {
-                val ssid = MeshWifi.currentWifiSsid(this)
-                if (ssid != null) {
-                    wifiStore.setPrivate(ssid, on)
-                } else {
-                    MeshWifi.sessionPrivateWifi = on
-                }
-                val st = runSync("private wifi changed")
-                notifyServiceSync("private wifi changed")
-                val msg = if (on) "This Wi-Fi is marked private for local mesh." else "This Wi-Fi is no longer marked private."
-                main.post {
-                    setBusy(false, buildSyncResultMessage(msg, st))
-                    renderAll(st, pairedStore.list())
+        if (busy) {
+            syncingUi = true
+            privateWifiSwitch.isChecked = MeshWifi.isCurrentWifiMarkedPrivate(this)
+            syncingUi = false
+            return
+        }
+        setBusy(true, if (on) "Enabling mesh on this Wi-Fi…" else "Turning off mesh on this Wi-Fi…")
+        guarded(
+            onDenied = {
+                setBusy(false, null)
+                syncingUi = true
+                privateWifiSwitch.isChecked = MeshWifi.isCurrentWifiMarkedPrivate(this)
+                syncingUi = false
+            },
+        ) {
+            runAction {
+                MeshWifi.setPrivateWifi(this, on)
+                requestServiceSync("private wifi changed") { st ->
+                    val list = pairedStore.list()
+                    val msg = if (on) {
+                        "This Wi-Fi is marked private for local mesh until the network changes."
+                    } else {
+                        "This Wi-Fi is no longer marked private."
+                    }
+                    main.post {
+                        if (isFinishing || isDestroyed) return@post
+                        setBusy(false, buildSyncResultMessage(msg, st))
+                        renderAll(st, list)
+                    }
                 }
             }
         }
     }
 
     private fun stopOrLeaveHotspot() {
-        guarded {
-            val wasHost = MeshWifi.isHostingHotspot
-            setBusy(true, if (wasHost) "Stopping hotspot…" else "Leaving hotspot…")
-            io.execute {
+        if (busy) return
+        val wasHost = MeshWifi.isHostingHotspot
+        hotspotStopButton.isEnabled = false
+        hotspotStopButton.text = if (wasHost) "Stopping…" else "Leaving…"
+        setBusy(true, if (wasHost) "Stopping hotspot…" else "Leaving hotspot…")
+        guarded(
+            onDenied = {
+                hotspotStopButton.text = if (wasHost) "Stop hotspot" else "Leave hotspot"
+                setBusy(false, null)
+            },
+        ) {
+            runAction {
                 if (wasHost) MeshWifi.stopHotspot() else MeshWifi.leaveHotspot(this)
-                val st = runSync("hotspot closed")
-                notifyServiceSync("hotspot closed")
-                main.post {
-                    setBusy(false, if (wasHost) "Private hotspot stopped." else "Disconnected from peer hotspot.")
-                    renderAll(st, pairedStore.list())
+                requestServiceSync("hotspot closed") { st ->
+                    val list = pairedStore.list()
+                    main.post {
+                        if (isFinishing || isDestroyed) return@post
+                        setBusy(false, if (wasHost) "Private hotspot stopped." else "Disconnected from peer hotspot.")
+                        renderAll(st, list)
+                    }
                 }
             }
         }
@@ -318,27 +434,43 @@ class ConnectionsActivity : Activity() {
 
     private fun reconnectNow() {
         if (busy) return
-        guarded {
-            setBusy(true, "Connecting…")
-            reconnectButton.text = "Connecting…"
-            io.execute {
-                val st = runSync("manual reconnect")
-                notifyServiceSync("manual reconnect")
+        reconnectButton.isEnabled = false
+        reconnectButton.text = "Connecting…"
+        setBusy(true, "Connecting…")
+        guarded(
+            onDenied = {
+                reconnectButton.text = "Reconnect paired devices"
+                setBusy(false, null)
+            },
+        ) {
+            requestServiceSync("manual reconnect") { st ->
+                val list = pairedStore.list()
                 val msg = buildSyncResultMessage(
                     if (st.connectedNodePeers.isEmpty()) "Checked peers. No paired devices connected yet." else "Updated peer connections.",
                     st,
                 )
                 main.post {
+                    if (isFinishing || isDestroyed) return@post
                     reconnectButton.text = "Reconnect paired devices"
                     setBusy(false, msg)
-                    renderAll(st, pairedStore.list())
+                    renderAll(st, list)
                 }
             }
         }
     }
 
-    private fun confirmRename(device: PairedDevice) {
-        guarded {
+    private fun confirmRename(device: PairedDevice, renameBtn: Button) {
+        if (busy) return
+        renameBtn.isEnabled = false
+        renameBtn.text = "Opening…"
+        guarded(
+            onDenied = {
+                renameBtn.text = "Rename"
+                renameBtn.isEnabled = !busy
+            },
+        ) {
+            renameBtn.text = "Rename"
+            renameBtn.isEnabled = !busy
             val input = EditText(this).apply {
                 setText(device.label.ifEmpty { device.claimedName.orEmpty() })
                 hint = "Device name"
@@ -351,12 +483,13 @@ class ConnectionsActivity : Activity() {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save") { _, _ ->
                     val newName = input.text.toString().trim()
-                    guarded {
-                        setBusy(true, "Saving name…")
-                        io.execute {
+                    setBusy(true, "Saving name…")
+                    guarded(onDenied = { setBusy(false, null) }) {
+                        runAction {
                             val ok = pairedStore.rename(device.nodeId, device.wakuId, newName)
                             val list = pairedStore.list()
                             main.post {
+                                if (isFinishing || isDestroyed) return@post
                                 setBusy(false, if (ok) "Device renamed." else "Device not found.")
                                 renderAll(currentState(), list)
                             }
@@ -368,38 +501,48 @@ class ConnectionsActivity : Activity() {
     }
 
     private fun confirmRemove(device: PairedDevice, removeBtn: Button) {
-        guarded {
+        if (busy) return
+        removeBtn.isEnabled = false
+        removeBtn.text = "Opening…"
+        guarded(
+            onDenied = {
+                removeBtn.text = "Remove"
+                removeBtn.isEnabled = !busy
+            },
+        ) {
+            removeBtn.text = "Remove"
+            removeBtn.isEnabled = !busy
             dialog?.dismiss()
             dialog = AlertDialog.Builder(this)
                 .setTitle("Remove ${device.displayLabel()}?")
                 .setMessage("This device will be removed from your paired list and blocked on both nodes in Mesh modes.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Remove") { _, _ ->
-                    guarded {
-                        removeBtn.isEnabled = false
-                        removeBtn.text = "Removing…"
-                        setBusy(true, "Removing device and updating nodes…")
-                        io.execute {
+                    removeBtn.isEnabled = false
+                    removeBtn.text = "Removing…"
+                    setBusy(true, "Removing device and updating nodes…")
+                    guarded(
+                        onDenied = {
+                            removeBtn.text = "Remove"
+                            setBusy(false, null)
+                        },
+                    ) {
+                        runAction {
                             pairedStore.remove(device.nodeId, device.wakuId)
-                            val st = runSync("pair removed")
-                            notifyServiceSync("pair removed")
-                            val list = pairedStore.list()
-                            val msg = buildSyncResultMessage("Device removed and allowed list updated.", st)
-                            main.post {
-                                setBusy(false, msg)
-                                renderAll(st, list)
+                            requestServiceSync("pair removed") { st ->
+                                val list = pairedStore.list()
+                                val msg = buildSyncResultMessage("Device removed and allowed list updated.", st)
+                                main.post {
+                                    if (isFinishing || isDestroyed) return@post
+                                    setBusy(false, msg)
+                                    renderAll(st, list)
+                                }
                             }
                         }
                     }
                 }
                 .show()
         }
-    }
-
-    private fun applySync(reason: String) {
-        val st = runSync(reason)
-        val list = pairedStore.list()
-        main.post { renderAll(st, list) }
     }
 
     private fun refreshState() {
@@ -410,26 +553,9 @@ class ConnectionsActivity : Activity() {
         main.post { renderAll(st, list) }
     }
 
-    private fun runSync(reason: String): MeshSyncState {
-        val st = controller.sync(
-            reason = reason,
-            privateWifiAllowed = MeshWifi.isPrivateMeshAllowed(this, wifiStore),
-            wakuRunning = NodeService.messaging?.running == true,
-        )
-        NodeService.meshStatus = st
-        return st
-    }
-
-    private fun notifyServiceSync(reason: String) {
-        if (!NodeService.active) return
-        try {
-            startForegroundService(
-                Intent(this, NodeService::class.java)
-                    .setAction(NodeService.ACTION_MESH_SYNC)
-                    .putExtra("reason", reason)
-            )
-        } catch (_: Exception) {
-        }
+    /** Asks the process-wide service coalescer to sync (never runs a parallel sync in this activity). */
+    private fun requestServiceSync(reason: String, onDone: (MeshSyncState) -> Unit) {
+        NodeService.requestMeshSync(this, reason, onDone)
     }
 
     private fun currentState(): MeshSyncState = controller.state
@@ -440,8 +566,9 @@ class ConnectionsActivity : Activity() {
         pairButton.isEnabled = !isBusy
         hotspotStopButton.isEnabled = !isBusy
         privateWifiSwitch.isEnabled = !isBusy
-        for (rb in modeButtons.values) {
-            if (isBusy) rb.isEnabled = false
+        val allowed = currentState().meshModesAllowed
+        for ((mode, rb) in modeButtons) {
+            rb.isEnabled = !isBusy && (mode == MeshMode.ONLINE || allowed)
         }
         if (!message.isNullOrBlank()) {
             feedbackView.text = message
@@ -457,6 +584,7 @@ class ConnectionsActivity : Activity() {
     private fun renderModeSelection(savedMode: MeshMode, st: MeshSyncState) {
         syncingUi = true
         val allowed = st.meshModesAllowed
+        // When gate is unsupported, MeshController already saved ONLINE and turned the gate off.
         val shownMode = if (allowed) savedMode else MeshMode.ONLINE
         for ((mode, rb) in modeButtons) {
             rb.isChecked = (mode == shownMode)
@@ -487,19 +615,21 @@ class ConnectionsActivity : Activity() {
         syncingUi = true
         when {
             hosting != null -> {
-                networkView.text = "Hosting private hotspot: ${hosting.ssid}. Mesh is active on this hotspot."
+                networkView.text = "Hosting private hotspot: ${hosting.ssid}. Mesh is active on this hotspot. " +
+                    "Next time, scan a new QR code because Android gives each hotspot a new name and password."
                 privateWifiSwitch.visibility = View.GONE
                 hotspotStopButton.text = "Stop hotspot"
                 hotspotStopButton.visibility = View.VISIBLE
             }
             joined != null -> {
-                networkView.text = "Connected to peer hotspot: ${joined.ssid}. Mesh is active on this hotspot."
+                networkView.text = "Connected to peer hotspot: ${joined.ssid}. Mesh is active on this hotspot. " +
+                    "Next time, scan a new QR code because Android gives each hotspot a new name and password."
                 privateWifiSwitch.visibility = View.GONE
                 hotspotStopButton.text = "Leave hotspot"
                 hotspotStopButton.visibility = View.VISIBLE
             }
             onWifi -> {
-                val marked = if (ssid != null) wifiStore.isPrivate(ssid) else MeshWifi.sessionPrivateWifi
+                val marked = MeshWifi.isCurrentWifiMarkedPrivate(this)
                 networkView.text = if (ssid != null) {
                     "On Wi-Fi \"$ssid\". Mesh is offered only on a private hotspot or a Wi-Fi you mark as private."
                 } else {
@@ -582,11 +712,12 @@ class ConnectionsActivity : Activity() {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, (4 * dp).toInt(), 0, 0)
             }
-            actions.addView(Button(this).apply {
+            val renameBtn = Button(this).apply {
                 text = "Rename"
                 isEnabled = !busy
-                setOnClickListener { confirmRename(d) }
-            })
+            }
+            renameBtn.setOnClickListener { confirmRename(d, renameBtn) }
+            actions.addView(renameBtn)
             val removeBtn = Button(this).apply {
                 text = "Remove"
                 isEnabled = !busy

@@ -411,8 +411,9 @@ The APK is built in CI (`.github/workflows/android-app.yml`). The workflow runs 
   - the node library is present for arm64-v8a with the expected hash
   - the web app files are identical to `app/`
   - Python is included
-  - the manifest has the service, its foreground type, exactly the expected permissions (camera
-    included) and no others, and the wallet's separate process
+  - the manifest has the service, its foreground type, exactly the expected permissions (camera, and
+    Wi-Fi state, hotspot and joining a network for the local mesh, included) and no others, and the
+    wallet's separate process
   - the QR scanner is the app's own screen, not exported; ZXing's own screen is not in the manifest,
     ZXing's scanner classes are in the APK, and no Google Play services, ML Kit, Firebase or AndroidX
     classes are defined in it (read from the dex files with dexdump)

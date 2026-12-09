@@ -88,47 +88,35 @@ class NodeFiles(context: Context) {
     /**
      * The user config, in the same shape as install.sh writes it, plus [swarm]: the profile's lines under
      * `network: backend:` (NodeProfileConfig.swarmLines; none for the node's defaults). Written to [target].
+     * In [MeshMode.ONLINE], output is byte-identical to the legacy config (no peer_gate, default initial_peers).
+     * In [MeshMode.MESH_ONLY], initial_peers is empty so public bootstrap peers are not dialed, and peer_gate
+     * starts in mode "all". In [MeshMode.BRIDGE], initial_peers stays and peer_gate starts in mode "local".
      */
-    fun writeConfig(swarm: List<String> = emptyList(), target: File = config, meshMode: MeshMode = MeshMode.ONLINE) {
-        val lines = listOf("network:", "  backend:", "    initial_peers:") +
-            INITIAL_PEERS.map { "    - $it" } + swarm +
-            listOf(
-                "api:",
-                "  backend:",
-                "    listen_address: 127.0.0.1:$API_PORT",
-                // with no origin listed the node answers CORS with "*", so any website open in the phone's
-                // browser could send JSON to the wallet endpoints; this lets only the wallet's page origin in, as
-                // install.sh's --http-cors-origin does. Other apps are not browsers: see android/LOCAL-APIS.md.
-                "    cors_origins:",
-                "    - http://127.0.0.1:${WalletServer.PORT}",
-                "tracing:",
-                "  logger:",
-                "    file:",
-                "      directory: ${nodeLogs.absolutePath}",
-                "      prefix: node",
-                "state:",
-                "  base_folder: ${state.absolutePath}",
-            ) + bootstrapLines(meshMode)
-        target.writeText(lines.joinToString("\n", postfix = "\n"))
-    }
-
-    /** files/node/bootstrap.txt: this phone's own values for the two settings below, for testing them. */
-    val bootstrapOverrides = File(home, "bootstrap.txt")
-
-    /**
-     * cryptarchia.service.bootstrap: how long the node waits after starting before it goes Online
-     * (prolonged_bootstrap_period), and how long it may be off and still come back Online at once
-     * (offline_grace_period.grace_period). Values like 60s, 20m, 24h. In Mesh only or Bridge mode,
-     * grace_period defaults to 24h unless bootstrap.txt overrides it; Online keeps GRACE_PERIOD.
-     */
-    private fun bootstrapLines(meshMode: MeshMode = MeshMode.ONLINE): List<String> {
-        val lines = try {
+    fun writeConfig(
+        swarm: List<String> = emptyList(),
+        target: File = config,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        allowedPeers: List<String> = emptyList(),
+    ) {
+        val overrides = try {
             bootstrapOverrides.readLines()
         } catch (_: Exception) {
             emptyList()
         }
-        return Companion.bootstrapLines(meshMode, lines)
+        target.writeText(
+            buildConfig(
+                nodeLogsPath = nodeLogs.absolutePath,
+                statePath = state.absolutePath,
+                swarm = swarm,
+                meshMode = meshMode,
+                allowedPeers = allowedPeers,
+                bootstrapOverrideLines = overrides,
+            )
+        )
     }
+
+    /** files/node/bootstrap.txt: this phone's own values for the two settings below, for testing them. */
+    val bootstrapOverrides = File(home, "bootstrap.txt")
 
     companion object {
         const val BINARY_NAME = "liblogosnode.so"
@@ -141,10 +129,66 @@ class NodeFiles(context: Context) {
         /** Longer offline grace used in Mesh only and Bridge modes, unless bootstrap.txt overrides it. */
         const val MESH_GRACE_PERIOD = "24h"
         private val DURATION = Regex("^\\d{1,6}(s|m|h)$")
+        private val YAML_PEER_ID = Regex("^[A-Za-z0-9]+$")
 
         fun gracePeriodFor(mode: MeshMode): String? = when (mode) {
             MeshMode.ONLINE -> GRACE_PERIOD
             MeshMode.MESH_ONLY, MeshMode.BRIDGE -> MESH_GRACE_PERIOD
+        }
+
+        fun initialPeersLines(mode: MeshMode): List<String> =
+            if (mode == MeshMode.MESH_ONLY) {
+                listOf("    initial_peers: []")
+            } else {
+                listOf("    initial_peers:") + INITIAL_PEERS.map { "    - $it" }
+            }
+
+        fun peerGateLines(mode: MeshMode, allowedPeers: List<String> = emptyList()): List<String> {
+            if (mode == MeshMode.ONLINE) return emptyList()
+            val clean = allowedPeers.map { it.trim() }.filter { YAML_PEER_ID.matches(it) }.distinct()
+            val out = mutableListOf(
+                "    peer_gate:",
+                "      mode: ${mode.gateMode}",
+            )
+            if (clean.isEmpty()) {
+                out += "      peers: []"
+            } else {
+                out += "      peers:"
+                for (p in clean) out += "      - $p"
+            }
+            return out
+        }
+
+        fun buildConfig(
+            nodeLogsPath: String,
+            statePath: String,
+            swarm: List<String> = emptyList(),
+            meshMode: MeshMode = MeshMode.ONLINE,
+            allowedPeers: List<String> = emptyList(),
+            bootstrapOverrideLines: List<String> = emptyList(),
+        ): String {
+            val lines = listOf("network:", "  backend:") +
+                initialPeersLines(meshMode) +
+                peerGateLines(meshMode, allowedPeers) +
+                swarm +
+                listOf(
+                    "api:",
+                    "  backend:",
+                    "    listen_address: 127.0.0.1:$API_PORT",
+                    // with no origin listed the node answers CORS with "*", so any website open in the phone's
+                    // browser could send JSON to the wallet endpoints; this lets only the wallet's page origin in, as
+                    // install.sh's --http-cors-origin does. Other apps are not browsers: see android/LOCAL-APIS.md.
+                    "    cors_origins:",
+                    "    - http://127.0.0.1:${WalletServer.PORT}",
+                    "tracing:",
+                    "  logger:",
+                    "    file:",
+                    "      directory: $nodeLogsPath",
+                    "      prefix: node",
+                    "state:",
+                    "  base_folder: $statePath",
+                ) + bootstrapLines(meshMode, bootstrapOverrideLines)
+            return lines.joinToString("\n", postfix = "\n")
         }
 
         fun bootstrapLines(mode: MeshMode = MeshMode.ONLINE, overrideLines: List<String> = emptyList()): List<String> {

@@ -7,6 +7,8 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Private files for local mesh settings and paired devices (files/mesh/).
@@ -15,7 +17,6 @@ import java.nio.file.attribute.PosixFilePermission
 class MeshFiles(val dir: File) {
     val modeFile = File(dir, "mode.txt")
     val pairedFile = File(dir, "paired-devices.json")
-    val privateWifiFile = File(dir, "private-wifi.json")
 
     fun mkdirs() {
         dir.mkdirs()
@@ -33,33 +34,39 @@ class MeshFiles(val dir: File) {
     }
 }
 
-/** Writes files atomically (temp file, 0600, fsync, atomic rename). */
+/** Writes files atomically (unique temp file per write, 0600, fsync, atomic rename). */
 object AtomicFiles {
+    private val seq = AtomicLong(0)
+
     fun writePrivate(file: File, text: String) {
         file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.delete()
-        FileOutputStream(tmp).use { fos ->
-            try {
-                Files.setPosixFilePermissions(
-                    tmp.toPath(),
-                    setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
-                )
-            } catch (_: Exception) {
-                tmp.setReadable(false, false); tmp.setReadable(true, true)
-                tmp.setWritable(false, false); tmp.setWritable(true, true)
-            }
-            fos.write(text.toByteArray(Charsets.UTF_8))
-            fos.flush()
-            try { fos.fd.sync() } catch (_: Exception) {}
-        }
+        val unique = "${System.nanoTime()}-${seq.incrementAndGet()}-${UUID.randomUUID().toString().take(8)}"
+        val tmp = File(file.parentFile, "${file.name}.$unique.tmp")
         try {
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } catch (_: Exception) {
-            if (!tmp.renameTo(file)) {
-                tmp.delete()
-                throw IllegalStateException("Couldn't save ${file.name}")
+            FileOutputStream(tmp).use { fos ->
+                try {
+                    Files.setPosixFilePermissions(
+                        tmp.toPath(),
+                        setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE),
+                    )
+                } catch (_: Exception) {
+                    tmp.setReadable(false, false); tmp.setReadable(true, true)
+                    tmp.setWritable(false, false); tmp.setWritable(true, true)
+                }
+                fos.write(text.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                try { fos.fd.sync() } catch (_: Exception) {}
             }
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: Exception) {
+                if (!tmp.renameTo(file)) {
+                    throw IllegalStateException("Couldn't save ${file.name}")
+                }
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
         }
     }
 }
@@ -251,41 +258,5 @@ class PairedDeviceStore(private val file: File) {
             if (s != null) out += s
         }
         return out
-    }
-}
-
-/**
- * Remembers Wi-Fi network names (SSIDs) the user explicitly marked as private.
- * Shared or public Wi-Fi is never trusted automatically.
- */
-class PrivateWifiStore(private val file: File) {
-    @Synchronized
-    fun all(): Set<String> {
-        if (!file.exists()) return emptySet()
-        return try {
-            val root = JSONObject(file.readText())
-            val arr = root.opt("ssids") as? JSONArray ?: return emptySet()
-            val out = LinkedHashSet<String>()
-            for (i in 0 until arr.length()) {
-                val s = (arr.opt(i) as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                if (s != null) out += s
-            }
-            out
-        } catch (_: Exception) {
-            emptySet()
-        }
-    }
-
-    @Synchronized
-    fun isPrivate(ssid: String): Boolean = ssid.trim().let { it.isNotEmpty() && it in all() }
-
-    @Synchronized
-    fun setPrivate(ssid: String, isPrivate: Boolean) {
-        val clean = ssid.trim()
-        if (clean.isEmpty()) return
-        val set = LinkedHashSet(all())
-        if (isPrivate) set.add(clean) else set.remove(clean)
-        val root = JSONObject().put("v", 1).put("ssids", JSONArray(set.toList()))
-        AtomicFiles.writePrivate(file, root.toString(2) + "\n")
     }
 }

@@ -209,6 +209,7 @@ class NodeActivity : Activity() {
                     "${BuildConfig.NODE_VERSION}, built from the node's published source" +
                     (when (BuildConfig.NODE_VARIANT) {
                         "api" -> " with one patch that keeps its API private to this app"
+                        "gate" -> " with two patches: one keeps its API private to this app, one lets it talk only to the devices you pair"
                         "patched" -> " with this app's patches (a faster restart, its API private to this app)"
                         else -> ""
                     }) +
@@ -360,10 +361,10 @@ class NodeActivity : Activity() {
 
     /** Current local mesh mode, paired device count, and any peer-gate note, for the Node screen. */
     private fun connectionsText(): String {
-        val mf = NodeService.meshFiles(this)
-        val mode = mf.readMode()
-        val count = PairedDeviceStore(mf.pairedFile).list().size
-        val st = NodeService.meshStatus
+        val rt = NodeService.mesh(this)
+        val mode = rt.meshFiles.readMode()
+        val count = rt.pairedStore.list().size
+        val st = rt.controller.state
         val note = when {
             !st.nodeGateSupported -> "\n${st.nodeMessage ?: MeshNode.UNSUPPORTED_MESSAGE}"
             st.wakuRunning && !st.wakuGateSupported -> "\n${st.wakuMessage ?: MeshWaku.UNSUPPORTED_MESSAGE}"
