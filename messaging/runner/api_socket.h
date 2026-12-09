@@ -12,10 +12,29 @@
 //   GET    /messaging/v1/events/received        [{"seq":N, <the message_received event>}, ...], then cleared
 //   GET    /messaging/v1/events/send/<id>       {"requestId":"..","events":[{"kind":"sent"},..]}, then removed
 //
+//   GET    /admin/v1/peers                      [{"multiaddr":"<addr>/p2p/<id>","protocols":[..],"connected":"Connected","peerId":".."}, ...]
+//   POST   /admin/v1/peers                      ["/ip4/../tcp/../p2p/<id>", ...]  dial each (200 = dial attempted)
+//   POST   /admin/v1/peer-gate                  {"mode":"off|all|local","peers":["<peer id>", ...]}  set the peer gate
+//
 // The same paths and answers as the library's REST API (rest/messaging_api at logos-delivery
 // 57e04dc), including evict-after-poll, so a client changes only its transport. Received
 // messages come from the library's onMessageReceived events, send status from its onMessage*
 // events, as the REST API's own buffers do.
+//
+// The /admin/v1/peers routes follow upstream's rest/kernel_api/admin, with these differences:
+// - GET lists only the connected peers (upstream lists the whole peer store there and the connected
+//   ones at /admin/v1/peers/connected), from the library's waku_get_connected_peers_info. Each entry
+//   has upstream's multiaddr (first address + "/p2p/" + id, "" if none), protocols and connected
+//   fields; shards, agent, origin and score are left out (the library call has no such data), and
+//   peerId is added. Strings that aren't plain printable ASCII are dropped, never echoed.
+// - POST hands the list to the library's waku_connect, which dials them all at once and reports no
+//   per-peer failure: 200 means the dials were attempted, not that they connected (upstream answers
+//   400 for a failed dial). Check GET afterwards. Blocks up to about 30 s.
+// /admin/v1/peer-gate has no upstream REST route: it is our patch's library call
+// waku_set_allowed_peers (messaging/patches/0001-peer-gate.patch). The body is checked here first
+// (exactly the keys mode and peers, mode off/all/local, peer ids in base58) and rebuilt, so the
+// library only ever sees JSON this file wrote. 200 with an empty body; the library then drops the
+// connected peers the gate refuses.
 //
 // Header-only (static functions), included by waku_runner.c and by api_socket_harness.c, which
 // runs it with a stand-in library for tests.
@@ -47,6 +66,12 @@ typedef struct {
     int (*send)(const char *message_json, char **request_id, char **err);
     char *(*connection_status)(void);  // malloc'd, or NULL if unknown
     void (*log)(const char *line);
+    // {"mode":..,"peers":[..]} as built by api_parse_gate (waku_set_allowed_peers)
+    int (*set_peer_gate)(const char *gate_json, char **err);
+    // checked multiaddrs joined by "," (waku_connect)
+    int (*connect)(const char *multiaddrs, char **err);
+    // the library's waku_get_connected_peers_info JSON, malloc'd; NULL (and *err) on failure
+    char *(*connected_peers)(char **err);
 } api_backend_t;
 
 #define API_MAX_RECEIVED 256      // received messages kept between polls (upstream keeps 50)
@@ -62,6 +87,12 @@ typedef struct {
 #define API_MAX_BODY (1024 * 1024)
 #define API_MAX_CONNECTIONS 16
 #define API_IO_TIMEOUT_S 15
+#define API_MAX_PEER_ID_LEN 128
+#define API_MAX_GATE_PEERS 1024
+#define API_MAX_GATE_BODY (API_MAX_GATE_PEERS * (API_MAX_PEER_ID_LEN + 8) + 1024)
+#define API_MAX_CONNECT 16
+#define API_MAX_MULTIADDR_LEN 512
+#define API_MAX_PEERS_ANSWER (1024 * 1024)
 
 static const api_backend_t *api_b = NULL;
 static pthread_mutex_t api_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -129,8 +160,8 @@ static const char *api_ws(const char *p, const char *end) {
     return p;
 }
 
-// Parses ["a","b",...] (no escapes) into out[] (malloc'd strings). Returns the count, or -1.
-static int api_parse_topics(const char *body, size_t len, char **out, int max) {
+// Parses ["a","b",...] (no escapes, each passing ok()) into out[] (malloc'd strings). Returns the count, or -1.
+static int api_parse_list(const char *body, size_t len, char **out, int max, int (*ok)(const char *, size_t)) {
     const char *p = body, *end = body + len;
     int n = 0;
     p = api_ws(p, end);
@@ -142,7 +173,7 @@ static int api_parse_topics(const char *body, size_t len, char **out, int max) {
         if (p >= end || *p++ != '"') goto bad;
         const char *s = p;
         while (p < end && *p != '"' && *p != '\\') p++;
-        if (p >= end || *p != '"' || !api_topic_ok(s, (size_t)(p - s)) || n >= max) goto bad;
+        if (p >= end || *p != '"' || !ok(s, (size_t)(p - s)) || n >= max) goto bad;
         out[n] = strndup(s, (size_t)(p - s));
         if (!out[n]) goto bad;
         n++;
@@ -154,6 +185,237 @@ static int api_parse_topics(const char *body, size_t len, char **out, int max) {
 bad:
     for (int i = 0; i < n; i++) free(out[i]);
     return -1;
+}
+
+static int api_parse_topics(const char *body, size_t len, char **out, int max) {
+    return api_parse_list(body, len, out, max, api_topic_ok);
+}
+
+// ---- peers ------------------------------------------------------------------------------------
+
+// A libp2p peer id as text: base58 (no 0, O, I or l), 1..128 bytes.
+static int api_peer_id_ok(const char *s, size_t n) {
+    if (n == 0 || n > API_MAX_PEER_ID_LEN) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = s[i];
+        int ok = (c >= '1' && c <= '9') || (c >= 'A' && c <= 'Z' && c != 'I' && c != 'O') || (c >= 'a' && c <= 'z' && c != 'l');
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
+// A multiaddr as this API takes and gives it: starts with '/', printable ASCII with no space, quote,
+// backslash or comma (the library splits its connect argument on commas), 1..512 bytes.
+static int api_multiaddr_ok(const char *s, size_t n) {
+    if (n == 0 || n > API_MAX_MULTIADDR_LEN || s[0] != '/') return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == ',') return 0;
+    }
+    return 1;
+}
+
+// Reads one JSON string at *pp: *s/*n get its raw bytes (escapes kept), *esc whether it had any.
+// Fails on a control byte or a missing end quote. Returns 0 or -1.
+static int api_jstr(const char **pp, const char *end, const char **s, size_t *n, int *esc) {
+    const char *p = api_ws(*pp, end);
+    if (p >= end || *p != '"') return -1;
+    const char *b = ++p;
+    *esc = 0;
+    while (p < end && *p != '"') {
+        if ((unsigned char)*p < 0x20) return -1;
+        if (*p == '\\') { *esc = 1; if (++p >= end) return -1; }
+        p++;
+    }
+    if (p >= end) return -1;
+    *s = b;
+    *n = (size_t)(p - b);
+    *pp = p + 1;
+    return 0;
+}
+
+// Skips one JSON value at *pp (for keys of the library's answer this file doesn't use).
+static int api_jskip(const char **pp, const char *end, int depth) {
+    const char *p = api_ws(*pp, end), *s;
+    size_t n;
+    int esc;
+    if (p >= end || depth > 16) return -1;
+    if (*p == '"') { if (api_jstr(&p, end, &s, &n, &esc) != 0) return -1; *pp = p; return 0; }
+    if (*p == '[' || *p == '{') {
+        char close = *p == '[' ? ']' : '}';
+        p = api_ws(p + 1, end);
+        if (p < end && *p == close) { *pp = p + 1; return 0; }
+        for (;;) {
+            if (close == '}') {
+                if (api_jstr(&p, end, &s, &n, &esc) != 0) return -1;
+                p = api_ws(p, end);
+                if (p >= end || *p++ != ':') return -1;
+            }
+            if (api_jskip(&p, end, depth + 1) != 0) return -1;
+            p = api_ws(p, end);
+            if (p < end && *p == ',') { p++; continue; }
+            if (p < end && *p == close) { *pp = p + 1; return 0; }
+            return -1;
+        }
+    }
+    while (p < end && (*p == '-' || *p == '+' || *p == '.' || (*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z'))) p++;
+    if (p == api_ws(*pp, end)) return -1;
+    *pp = p;
+    return 0;
+}
+
+static int api_key_is(const char *s, size_t n, const char *key) { return strlen(key) == n && memcmp(s, key, n) == 0; }
+
+// Checks a POST /admin/v1/peer-gate body and writes the library's argument into *out:
+// {"mode":"off|all|local","peers":["<peer id>",...]}, exactly those two keys once each, no escapes,
+// at most API_MAX_GATE_PEERS ids. Returns 0, or -1 if the body is not that.
+static int api_parse_gate(const char *body, size_t len, api_buf_t *out) {
+    const char *p = api_ws(body, body + len), *end = body + len, *s, *mode = NULL;
+    size_t n, mode_n = 0;
+    int esc, have_peers = 0, npeers = 0;
+    api_buf_t peers = {0};
+    api_puts(&peers, "");
+    if (p >= end || *p++ != '{') goto bad;
+    for (;;) {
+        if (api_jstr(&p, end, &s, &n, &esc) != 0 || esc) goto bad;
+        p = api_ws(p, end);
+        if (p >= end || *p++ != ':') goto bad;
+        if (api_key_is(s, n, "mode")) {
+            if (mode) goto bad;
+            if (api_jstr(&p, end, &mode, &mode_n, &esc) != 0 || esc) goto bad;
+            if (!api_key_is(mode, mode_n, "off") && !api_key_is(mode, mode_n, "all") && !api_key_is(mode, mode_n, "local")) goto bad;
+        } else if (api_key_is(s, n, "peers")) {
+            if (have_peers) goto bad;
+            have_peers = 1;
+            p = api_ws(p, end);
+            if (p >= end || *p++ != '[') goto bad;
+            p = api_ws(p, end);
+            if (p < end && *p == ']') p++;
+            else for (;;) {
+                if (api_jstr(&p, end, &s, &n, &esc) != 0 || esc || !api_peer_id_ok(s, n) || ++npeers > API_MAX_GATE_PEERS) goto bad;
+                api_puts(&peers, npeers > 1 ? ",\"" : "\"");
+                api_put(&peers, s, n);
+                api_puts(&peers, "\"");
+                p = api_ws(p, end);
+                if (p < end && *p == ',') { p++; continue; }
+                if (p < end && *p == ']') { p++; break; }
+                goto bad;
+            }
+        } else {
+            goto bad;
+        }
+        p = api_ws(p, end);
+        if (p < end && *p == ',') { p++; continue; }
+        if (p < end && *p == '}') { p++; break; }
+        goto bad;
+    }
+    if (api_ws(p, end) != end || !mode || !have_peers || peers.oom) goto bad;
+    api_puts(out, "{\"mode\":\"");
+    api_put(out, mode, mode_n);
+    api_puts(out, "\",\"peers\":[");
+    api_put(out, peers.s, peers.n);
+    api_puts(out, "]}");
+    free(peers.s);
+    return out->oom ? -1 : 0;
+bad:
+    free(peers.s);
+    return -1;
+}
+
+// Turns the library's waku_get_connected_peers_info answer, {"<peer id>":{"protocols":[..],
+// "addresses":[..]},...}, into upstream's GET /admin/v1/peers shape (see the top of this file).
+// Only checked strings are written (peer ids in base58, protocols and addresses as multiaddrs are
+// checked), so nothing needs escaping; a peer whose id fails is left out, as is a protocol or
+// address that fails. Returns 0, or -1 if the answer isn't such an object or the list gets too big.
+static int api_peers_answer(const char *json, api_buf_t *b) {
+    const char *end = json + strlen(json), *p = api_ws(json, end), *s;
+    size_t n;
+    int esc, first = 1;
+    if (p >= end || *p++ != '{') return -1;
+    api_puts(b, "[");
+    p = api_ws(p, end);
+    if (p < end && *p == '}') { p++; goto done; }
+    for (;;) {
+        const char *id;
+        size_t id_n;
+        int id_esc;
+        if (api_jstr(&p, end, &id, &id_n, &id_esc) != 0) return -1;
+        p = api_ws(p, end);
+        if (p >= end || *p++ != ':') return -1;
+        if (id_esc || !api_peer_id_ok(id, id_n)) {
+            if (api_jskip(&p, end, 0) != 0) return -1;
+        } else {
+            api_buf_t protos = {0}, addr = {0};
+            int nprotos = 0;
+            api_puts(&protos, "");
+            api_puts(&addr, "");
+            p = api_ws(p, end);
+            if (p >= end || *p++ != '{') { free(protos.s); free(addr.s); return -1; }
+            p = api_ws(p, end);
+            if (p < end && *p == '}') p++;
+            else for (;;) {
+                int which = 0;                             // 1 protocols, 2 addresses
+                if (api_jstr(&p, end, &s, &n, &esc) != 0) goto bad_peer;
+                if (!esc && api_key_is(s, n, "protocols")) which = 1;
+                if (!esc && api_key_is(s, n, "addresses")) which = 2;
+                p = api_ws(p, end);
+                if (p >= end || *p++ != ':') goto bad_peer;
+                p = api_ws(p, end);
+                if (which && p < end && *p == '[') {
+                    p = api_ws(p + 1, end);
+                    if (p < end && *p == ']') p++;
+                    else for (;;) {
+                        if (api_jstr(&p, end, &s, &n, &esc) != 0) goto bad_peer;
+                        if (!esc && api_multiaddr_ok(s, n)) {
+                            if (which == 1) {
+                                api_puts(&protos, nprotos++ ? ",\"" : "\"");
+                                api_put(&protos, s, n);
+                                api_puts(&protos, "\"");
+                            } else if (addr.n == 0) {
+                                api_put(&addr, s, n);
+                            }
+                        }
+                        p = api_ws(p, end);
+                        if (p < end && *p == ',') { p++; continue; }
+                        if (p < end && *p == ']') { p++; break; }
+                        goto bad_peer;
+                    }
+                } else if (api_jskip(&p, end, 0) != 0) {
+                    goto bad_peer;
+                }
+                p = api_ws(p, end);
+                if (p < end && *p == ',') { p++; continue; }
+                if (p < end && *p == '}') { p++; break; }
+                goto bad_peer;
+            }
+            api_puts(b, first ? "{\"multiaddr\":\"" : ",{\"multiaddr\":\"");
+            first = 0;
+            if (addr.n) { api_put(b, addr.s, addr.n); api_puts(b, "/p2p/"); api_put(b, id, id_n); }
+            api_puts(b, "\",\"protocols\":[");
+            api_put(b, protos.s, protos.n);
+            api_puts(b, "],\"connected\":\"Connected\",\"peerId\":\"");
+            api_put(b, id, id_n);
+            api_puts(b, "\"}");
+            int oom = protos.oom || addr.oom;
+            free(protos.s);
+            free(addr.s);
+            if (oom || b->oom || b->n > API_MAX_PEERS_ANSWER) return -1;
+            goto next;
+        bad_peer:
+            free(protos.s);
+            free(addr.s);
+            return -1;
+        }
+    next:
+        p = api_ws(p, end);
+        if (p < end && *p == ',') { p++; continue; }
+        if (p < end && *p == '}') { p++; break; }
+        return -1;
+    }
+done:
+    if (api_ws(p, end) != end) return -1;
+    api_puts(b, "]");
+    return b->oom ? -1 : 0;
 }
 
 // Finds "key":"value" in a JSON object written by the library and returns the raw value (between
@@ -435,6 +697,50 @@ static void api_handle(int fd, const char *method, const char *path, const char 
         free(events);
         api_reply(fd, b.oom ? 500 : 200, b.oom ? "{}" : b.s);
         free(b.s);
+        return;
+    }
+    if (strcmp(path, "/admin/v1/peers") == 0) {
+        if (strcmp(method, "GET") == 0) {
+            char *err = NULL, *info = api_b->connected_peers(&err);
+            if (!info) { api_reply_error(fd, 500, "Get peers failed", err); free(err); return; }
+            api_buf_t b = {0};
+            int rc = api_peers_answer(info, &b);
+            free(info);
+            free(err);
+            if (rc != 0) api_reply_error(fd, 500, "Get peers failed", "unexpected answer from the node");
+            else api_reply(fd, 200, b.s);
+            free(b.s);
+            return;
+        }
+        if (strcmp(method, "POST") != 0) { api_reply_error(fd, 405, "method not allowed", NULL); return; }
+        char *addrs[API_MAX_CONNECT];
+        int n = memchr(body, '\0', blen) ? -1 : api_parse_list(body, blen, addrs, API_MAX_CONNECT, api_multiaddr_ok);
+        if (n < 0) { api_reply_error(fd, 400, "expected a JSON array of at most 16 multiaddrs", NULL); return; }
+        if (n == 0) { api_reply(fd, 200, ""); return; }
+        api_buf_t joined = {0};
+        for (int i = 0; i < n; i++) { if (i) api_puts(&joined, ","); api_puts(&joined, addrs[i]); free(addrs[i]); }
+        char *err = NULL;
+        int rc = joined.oom ? -1 : api_b->connect(joined.s, &err);
+        if (rc != 0) api_reply_error(fd, 500, "Connect failed", err);
+        else api_reply(fd, 200, "");
+        free(err);
+        free(joined.s);
+        return;
+    }
+    if (strcmp(path, "/admin/v1/peer-gate") == 0) {
+        if (strcmp(method, "POST") != 0) { api_reply_error(fd, 405, "method not allowed", NULL); return; }
+        if (blen > API_MAX_GATE_BODY) { api_reply_error(fd, 413, "body too large", NULL); return; }
+        api_buf_t gate = {0};
+        if (memchr(body, '\0', blen) || api_parse_gate(body, blen, &gate) != 0) {
+            free(gate.s);
+            api_reply_error(fd, 400, "expected a JSON object with mode (off, all or local) and peers (a list of peer ids)", NULL);
+            return;
+        }
+        char *err = NULL;
+        if (api_b->set_peer_gate(gate.s, &err) != 0) api_reply_error(fd, 500, "Set peer gate failed", err);
+        else api_reply(fd, 200, "");
+        free(err);
+        free(gate.s);
         return;
     }
     api_reply_error(fd, 404, "not found", NULL);

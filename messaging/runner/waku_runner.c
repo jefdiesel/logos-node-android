@@ -10,8 +10,8 @@
 // it at an interval, to prove that messages flow. On SIGINT/SIGTERM it stops and
 // destroys the node before exiting.
 //
-// With --api-socket PATH it serves the app's few messaging calls on a Unix socket in a
-// private directory (api_socket.h), so the library's REST API (TCP, reachable by every app
+// With --api-socket PATH it serves the app's few messaging and peer calls (list, connect, peer gate)
+// on a Unix socket in a private directory (api_socket.h), so the library's REST API (TCP, reachable by every app
 // on a phone) can be turned off in the config ("rest": false).
 //
 // usage: waku-runner <config.json> [--duration SEC] [--status-every SEC]
@@ -202,7 +202,31 @@ static char *be_status(void) {
 
 static void be_log(const char *line) { logf_("%s", line); }
 
-static const api_backend_t k_backend = {be_subscribe, be_unsubscribe, be_send, be_status, be_log};
+// logosdelivery_ctx_waku_set_allowed_peers comes from messaging/patches/0001-peer-gate.patch
+static int be_set_peer_gate(const char *gate_json, char **err) {
+    reply_t *r = be_reply();
+    if (!r) return -1;
+    return be_finish(r, logosdelivery_ctx_waku_set_allowed_peers(g_ctx, gate_json, on_reply, r), 15000, NULL, err);
+}
+
+// The library dials them all at once (10 s dial timeout each; its timeoutMs is not used) and
+// answers when they are done, failed dials included.
+static int be_connect(const char *multiaddrs, char **err) {
+    reply_t *r = be_reply();
+    if (!r) return -1;
+    return be_finish(r, logosdelivery_ctx_waku_connect(g_ctx, multiaddrs, 10000, on_reply, r), 30000, NULL, err);
+}
+
+static char *be_connected_peers(char **err) {
+    reply_t *r = be_reply();
+    char *out = NULL;
+    if (!r) return NULL;
+    if (be_finish(r, logosdelivery_ctx_waku_get_connected_peers_info(g_ctx, on_reply, r), 10000, &out, err) != 0) return NULL;
+    return out;
+}
+
+static const api_backend_t k_backend = {be_subscribe, be_unsubscribe, be_send, be_status, be_log,
+                                        be_set_peer_gate, be_connect, be_connected_peers};
 
 // ---- helpers --------------------------------------------------------------------
 

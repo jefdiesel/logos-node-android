@@ -87,10 +87,18 @@ wallet makes itself, on a Unix socket (`--api-socket PATH`, `runner/api_socket.h
 | `POST /messaging/v1/messages` | the message JSON as the library's `send` takes it; `{"requestId":"..."}` |
 | `GET /messaging/v1/events/received` | `[{"seq":N, ...the onMessageReceived event...}, ...]`, then cleared |
 | `GET /messaging/v1/events/send/<requestId>` | `{"requestId":"..","events":[{"kind":"propagated"},{"kind":"sent"}]}` (or `"error"` with its text, `"queued"`), then removed; 404 if none |
+| `GET /admin/v1/peers` | the connected peers: `[{"multiaddr":"<address>/p2p/<id>","protocols":[..],"connected":"Connected","peerId":".."}, ...]` |
+| `POST /admin/v1/peers` | `["/ip4/../tcp/../p2p/<id>", ...]` (at most 16): dial them; 200 means the dials were attempted |
+| `POST /admin/v1/peer-gate` | `{"mode":"off\|all\|local","peers":["<peer id>", ...]}`: set the peer gate (patch 0001); 200, empty |
 
 These are the same paths and answers as the library's REST API at the pinned commit
 (`rest/messaging_api`), evict-after-poll included, built from the same events, so a client
-changes only its transport. Between polls the runner keeps up to 256 request ids, and up to 256
+changes only its transport. The peer routes follow upstream's `rest/kernel_api/admin`, except: `GET
+/admin/v1/peers` lists only connected peers (upstream lists the whole peer store there), without `shards`,
+`agent`, `origin` and `score` and with an added `peerId`; `POST /admin/v1/peers` can't report a failed dial
+(the library's `waku_connect` doesn't), so check `GET` afterwards; it blocks up to about 30 s.
+`/admin/v1/peer-gate` has no upstream route: its body is checked (exactly `mode` and `peers`, peer ids in
+base58, at most 1024) and rebuilt before it reaches `waku_set_allowed_peers`. Between polls the runner keeps up to 256 request ids, and up to 256
 received messages **and at most 2 MiB of them** (their JSON records), dropping the oldest first (the
 gap shows in `seq`). The byte bound keeps every answer to `GET /messaging/v1/events/received` below
 what the wallet reads in one go (16 MiB over the socket; 4 MiB on the old TCP path): an answer it had to cut short would lose the whole batch,

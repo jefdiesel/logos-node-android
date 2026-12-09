@@ -5,7 +5,7 @@
 
 Compiles the harness on this computer and checks: the socket is created only in a private directory and is
 owner-only; a live socket is never taken over and a dead one is replaced; and every call the wallet makes, with
-the same answers as the library's REST API (evict-after-poll included).
+the same answers as the library's REST API (evict-after-poll included); and the peer calls (list, connect, peer gate).
 """
 import base64, json, os, shutil, socket, stat, subprocess, sys, tempfile, time
 
@@ -187,6 +187,70 @@ try:
         answer = big.recv(200)
         big.close()
         check("a body over 1 MB is refused before it is read", answer.startswith(b"HTTP/1.1 413 "), answer[:40])
+        check("still serving", call(sock, "GET", "/health")[0] == 200)
+
+        # ---- peers: list, connect, peer gate --------------------------------------------------------------------
+        def cmd(line):
+            p.stdin.write(line + "\n"); p.stdin.flush()
+            return p.stdout.readline().strip()
+        peer_a = "16Uiu2HAmTestPeerA111111111111111111111111111111111"
+        peer_b = "16Uiu2HAmTestPeerB222222222222222222222222222222222"
+        no_addr = "16Uiu2HAmNoAddress11111111111111111111111111111111"
+        relay, meta = "/vac/waku/relay/2.0.0", "/vac/waku/metadata/1.0.0"
+        code, peers = call(sock, "GET", "/admin/v1/peers")
+        check("GET /admin/v1/peers: the connected peers in upstream's shape, odd entries dropped", code == 200 and peers == [
+            {"multiaddr": "/ip4/192.0.2.1/tcp/60000/p2p/" + peer_a, "protocols": [relay, meta], "connected": "Connected", "peerId": peer_a},
+            {"multiaddr": "", "protocols": [relay], "connected": "Connected", "peerId": no_addr}], (code, peers))
+        addr_b = "/ip4/198.51.100.7/tcp/60000/p2p/" + peer_b
+        code, d2 = call(sock, "POST", "/admin/v1/peers", [addr_b])
+        check("POST /admin/v1/peers: 200, empty", code == 200 and d2 is None, (code, d2))
+        code, peers = call(sock, "GET", "/admin/v1/peers")
+        check("the new peer is listed", code == 200 and any(x["peerId"] == peer_b and x["multiaddr"] == addr_b for x in peers), peers)
+        check("POST /admin/v1/peers with an empty list: 200", call(sock, "POST", "/admin/v1/peers", [])[0] == 200)
+        code, d2 = call(sock, "POST", "/admin/v1/peers", ["/ip4/203.0.113.5/tcp/1/fail/p2p/" + peer_b])
+        check("a connect the library refuses is a 500 with its reason, as JSON", code == 500 and "Connect failed" in d2["error"] and '"no" route \\ to host' in d2["error"], (code, d2))
+        for bad in (b'"/ip4/192.0.2.1/tcp/1"', b'{"a":1}', b'["/ip4/192.0.2.1/tcp/1,/ip4/192.0.2.2/tcp/1"]', b'["ip4/192.0.2.1/tcp/1"]',
+                    b'["/ip4/192.0.2.1 /tcp/1"]', b'["/ip4/\\"x"]', b'["/a\"b"]', b'[1]', b'', b'["/a"]\x00', b'["/' + b"x" * 600 + b'"]',
+                    json.dumps(["/ip4/192.0.2.1/tcp/%d" % i for i in range(17)]).encode()):
+            check("POST /admin/v1/peers refuses %r" % bad[:30], call(sock, "POST", "/admin/v1/peers", raw=bad)[0] == 400)
+        for m in ("PUT", "DELETE"):
+            check("%s /admin/v1/peers is a 405" % m, call(sock, m, "/admin/v1/peers", [])[0] == 405)
+        check("(the peer list fails)", cmd("peers-fail 1") == "peers-fail 1")
+        code, d2 = call(sock, "GET", "/admin/v1/peers")
+        check("a failed peer list is a 500 with the library's reason, as JSON", code == 500 and "Get peers failed" in d2["error"] and '"peers"' in d2["error"], (code, d2))
+        cmd("peers-fail 2")
+        code, d2 = call(sock, "GET", "/admin/v1/peers")
+        check("a cut-off answer from the library is a 500, not a partial list", code == 500 and "unexpected answer" in d2["error"], (code, d2))
+        cmd("peers-fail 0")
+
+        code, d2 = call(sock, "POST", "/admin/v1/peer-gate", raw=('\n { "peers" : [ "%s" ] ,\t"mode":"all" } ' % peer_a).encode())
+        check("POST /admin/v1/peer-gate: 200, empty", code == 200 and d2 is None, (code, d2))
+        check("the library gets JSON the socket wrote", cmd("gate?") == 'gate {"mode":"all","peers":["%s"]}' % peer_a)
+        code, peers = call(sock, "GET", "/admin/v1/peers")
+        check("(the stand-in dropped the unlisted peers)", code == 200 and peer_a in [x["peerId"] for x in peers] and peer_b not in [x["peerId"] for x in peers], peers)
+        for mode, ids in (("off", []), ("local", [peer_a, peer_b]), ("all", [])):
+            check("peer gate %s with %d ids: 200" % (mode, len(ids)), call(sock, "POST", "/admin/v1/peer-gate", {"mode": mode, "peers": ids})[0] == 200)
+        check("(an empty list is passed on as such)", cmd("gate?") == 'gate {"mode":"all","peers":[]}')
+        code, d2 = call(sock, "POST", "/admin/v1/peer-gate", {"mode": "local", "peers": ["16Uiu2HAmReject"]})
+        check("a gate the library refuses is a 500 with its reason, as JSON", code == 500 and "Set peer gate failed" in d2["error"] and '"too short"' in d2["error"], (code, d2))
+        good = '{"mode":"all","peers":["%s"]}' % peer_a
+        for name, bad in (("an array", b'["all"]'), ("a string", b'"all"'), ("empty", b""), ("an empty object", b"{}"),
+                          ("no peers", b'{"mode":"all"}'), ("no mode", b'{"peers":[]}'), ("another key", b'{"mode":"all","peers":[],"x":1}'),
+                          ("mode twice", b'{"mode":"all","mode":"off","peers":[]}'), ("peers twice", b'{"mode":"all","peers":[],"peers":[]}'),
+                          ("an unknown mode", b'{"mode":"some","peers":[]}'), ("a mode in capitals", b'{"mode":"ALL","peers":[]}'),
+                          ("peers not a list", b'{"mode":"all","peers":"x"}'), ("a number as a peer", b'{"mode":"all","peers":[1]}'),
+                          ("a peer id outside base58", b'{"mode":"all","peers":["16Uiu2HAm0OIl"]}'), ("a peer id with a quote", b'{"mode":"all","peers":["a\\"b"]}'),
+                          ("an escaped key", b'{"mod\\u0065":"all","peers":[]}'), ("an escaped mode", b'{"mode":"\\u0061ll","peers":[]}'),
+                          ("a NUL byte", good.encode() + b"\x00"), ("a NUL inside", good.encode().replace(b"16U", b"1\x006U")),
+                          ("trailing text", good.encode() + b" x"), ("a trailing comma", b'{"mode":"all","peers":["%s",]}' % peer_a.encode()),
+                          ("a comment", b'{"mode":"all", /* x */ "peers":[]}'), ("a peer id over 128 bytes", b'{"mode":"all","peers":["%s"]}' % (b"1" * 129)),
+                          ("1025 peers", json.dumps({"mode": "all", "peers": [peer_a] * 1025}).encode())):
+            check("POST /admin/v1/peer-gate refuses %s" % name, call(sock, "POST", "/admin/v1/peer-gate", raw=bad)[0] == 400)
+        check("(and passes nothing on)", cmd("gate?") == 'gate {"mode":"local","peers":["16Uiu2HAmReject"]}')
+        check("1024 peers are taken", call(sock, "POST", "/admin/v1/peer-gate", {"mode": "all", "peers": [peer_a] * 1024})[0] == 200)
+        check("an over-long gate body is a 413", call(sock, "POST", "/admin/v1/peer-gate", raw=b'{"mode":"all","peers":[' + b" " * 200000 + b"]}")[0] == 413)
+        for m in ("GET", "PUT", "DELETE"):
+            check("%s /admin/v1/peer-gate is a 405" % m, call(sock, m, "/admin/v1/peer-gate")[0] == 405)
         check("still serving", call(sock, "GET", "/health")[0] == 200)
 
         # ---- the received buffer is bounded in bytes, below what the client reads in one go ------------------
