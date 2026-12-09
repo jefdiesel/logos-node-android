@@ -1,5 +1,14 @@
 # Changes
 
+## Android 0.5.54 (versionCode 65)
+
+- **Local mesh (test build)**: new Connections screen with three modes: Online (as before), Mesh only (no internet; the
+  node and messaging talk only to paired devices) and Bridge (internet, plus paired local devices). Pairing by QR over a
+  local Wi-Fi hotspot; a name or messaging id from a QR shows "not checked" until that device is seen connected.
+- Ships the gated node build (`gate`: patches 0002 + 0003 + 0004, peer gate off by default) and the gated messaging runner
+  (`/admin/v1/peer-gate`, `/admin/v1/peers`). Online mode writes the same configs as 0.5.53.
+- Changing to or from Mesh only restarts the node; the restart waits while the wallet is busy and says why.
+
 ## Android 0.5.53 (versionCode 64)
 
 - **ChunkTech format v2**: the browser reads v2 files (whole-file zstd, pieces up to 448 KiB) as well as v1, from the old
