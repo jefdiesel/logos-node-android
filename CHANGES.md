@@ -1,5 +1,12 @@
 # Changes
 
+## Android 0.5.58 (versionCode 69), web app 0.9.53
+
+- Node screen restyled like Connections: height card (or "Last known: block N" while starting), State / Nodes connected /
+  New blocks a minute, one Start/Stop button, Mobile mode, details closed. Snapshot dialogs and the camera question too.
+- Pairing: closing the screen while rejoining an already-paired phone's hotspot keeps the connection (it used to drop
+  back to the house Wi-Fi).
+
 ## Android 0.5.57 (versionCode 68), web app 0.9.52
 
 - Connections and Pair a device restyled like the app (light/dark, cards, top bar). Order: mode, paired devices, the
