@@ -64,16 +64,16 @@ async function openLez(R) {
 async function createLez(R, full) {
   await R.step("LEZ: the add-an-account card", async (s) => {
     await openLez(R);
-    s.expected = 'a card "Add a LEZ 0.4 account" with "Create a new account"';
+    s.expected = 'a "Set up LEZ" card with "Create new"';
     await R.web.waitFor(`(() => { const a = document.getElementById("s4-setup"), d = document.getElementById("s4-deriving"); return (a && !a.hidden) || (d && !d.hidden) || /^Public\\//.test(document.getElementById("s4-acct").textContent); })()`, 30000, "no add-an-account card");
     if (await R.hasLez()) throw new Fail(s.expected, "this phone already has a LEZ account (made by itself): " + short(await R.web.text("#s4-box"), 200), ["s4-deriving"]);
     if (!(await R.web.shown("#s4-setup"))) throw new Fail(s.expected, short(await R.web.text("#net04"), 300));
     s.got = short(await R.web.text("#s4-setup"), 200);
   });
   let words = null;
-  await R.step("Create a new account: the 24 words", async (s) => {
+  await R.step("Create new: the 24 words", async (s) => {
     s.expected = "24 words shown, the screen secured (a screenshot comes back black)";
-    await R.web.tap({ text: "Create a new account", within: "#s4-setup" });
+    await R.web.tap({ sel: "#s4-new" });
     await R.web.waitFor(`document.querySelectorAll("#s4-words li").length === 24 && !document.getElementById("s4-c-show").hidden`, 30000, "the words didn't show");
     words = await R.web.js(`[...document.querySelectorAll("#s4-words li")].map(l => l.textContent.trim())`);
     // the app secures the screen as the words show (secureScreen, applied by the app a moment later): screenshots are
