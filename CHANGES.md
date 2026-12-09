@@ -1,5 +1,12 @@
 # Changes
 
+## Android 0.5.60 (versionCode 71), web app 0.9.55
+
+- Messages: sends that older versions marked "Not sent" only because the messaging node never answered (it restarts
+  on every network change) now show "Sent? Not confirmed" with "Send again", like new ones. Real errors stay "Not sent".
+- Connect to a phone: after a reconnect the screen says "Done. You can leave this screen." once, instead of asking the
+  other phone to scan again.
+
 ## Android 0.5.59 (versionCode 70), web app 0.9.54
 
 - One way to connect two phones: "Connect to a phone" (Connections) replaces Pair a new device, Start hotspot, Scan its
