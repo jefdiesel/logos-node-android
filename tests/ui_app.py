@@ -46,8 +46,47 @@ class Out(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# The node's state (tests/replay_ui.mjs): "online", or "replaying" (started, re-checking its saved blocks: its API
+# doesn't answer, its log says how many blocks it found, a process of that name runs). POST /ctl/node/<state> on the
+# LEZ 0.4 stand-in switches it; UI_NODE=replaying starts in it.
+NODE_MODE = {"mode": "online", "proc": None}
+REPLAY_BLOCKS = 45102
+
+
+def node_mode(mode):
+    """Puts the stand-in node in `mode`: what the app reads of it (its API, its log, its process, node-wanted.txt)."""
+    import subprocess
+    logs = os.path.join(node, "logs")
+    os.makedirs(logs, exist_ok=True)
+    os.makedirs(os.path.join(node, "state", "db"), exist_ok=True)
+    with open(os.path.join(node, "node-wanted.txt"), "w") as f:
+        f.write("on")
+    with open(os.path.join(logs, "node.log"), "a") as f:
+        if mode == "replaying":
+            f.write("2026-12-09T10:00:00Z  INFO logos_blockchain::chain::service: found %d stored blocks to replay during chain recovery\n" % REPLAY_BLOCKS)
+        else:
+            f.write("2026-12-09T10:10:00Z  INFO logos_blockchain::chain::service: %d blocks replayed. Chain recovery finished\n" % REPLAY_BLOCKS)
+    if mode == "replaying" and NODE_MODE["proc"] is None:     # what `pgrep -f logos-blockchain-node` finds
+        NODE_MODE["proc"] = subprocess.Popen(["logos-blockchain-node-standin", "100000"], executable="/bin/sleep")
+    if mode != "replaying" and NODE_MODE["proc"] is not None:
+        NODE_MODE["proc"].kill()
+        NODE_MODE["proc"].wait()
+        NODE_MODE["proc"] = None
+    NODE_MODE["mode"] = mode
+
+
 class Node(Out):
-    """The node's HTTP API: notes of Main, a transfer in a block a second later."""
+    """The node's HTTP API: notes of Main, a transfer in a block a second later. While "replaying" it takes the
+    request and answers nothing until the replay is over (60 s at most), the worst a node busy replaying can do."""
+    def handle_one_request(self):
+        if NODE_MODE["mode"] == "replaying":
+            end = time.time() + 60
+            while NODE_MODE["mode"] == "replaying" and time.time() < end:
+                time.sleep(0.2)
+            self.close_connection = True
+            return
+        return super().handle_one_request()
+
     def do_GET(self):
         if self.path.startswith("/cryptarchia/blocks_range"):
             lo = int(self.path.split("slot_from=")[1].split("&")[0])
@@ -198,6 +237,9 @@ class Net04(Out):
                 self.send_response(code); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw)))
                 self.end_headers(); self.wfile.write(raw)
                 return
+        if self.path.startswith("/ctl/node/"):            # the stand-in node: "replaying" or "online"
+            node_mode(self.path.rsplit("/", 1)[1])
+            return self.out(200, {})
         if self.path == "/ctl/bridge04/arrive":           # (BRIDGE04) LEZ credits `amount` to the phone's account
             BRIDGE_BAL[0] += int(body.get("amount", 0))
             return self.out(200, {"balance": BRIDGE_BAL[0]})
@@ -231,6 +273,8 @@ data, node, bins = (tempfile.mkdtemp(dir=top) for _ in range(3))
 
 
 def bye(*_):
+    if NODE_MODE["proc"] is not None:
+        NODE_MODE["proc"].kill()
     shutil.rmtree(top, ignore_errors=True)
     os._exit(0)
 
@@ -275,6 +319,9 @@ sys.path.insert(0, APP)
 lez04.POLL = float(os.environ["NET04_POLL_SECONDS"])     # (lez04 was imported above, for the fixtures, before this was set)
 lez04.NFT_GAP = 0.0                                      # no pacing against the stand-in
 import server  # noqa: E402
+
+if os.environ.get("UI_NODE") == "replaying":
+    node_mode("replaying")
 
 threading.Thread(target=server.main, daemon=True).start()
 time.sleep(1)

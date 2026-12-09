@@ -104,12 +104,15 @@ check("the LEZ 0.4 part says it is a separate network from the Logos coins, with
   await js(`/separate test network from the Logos coins above, with its own account/.test(document.getElementById("n4-about").textContent)`));
 // the Wallet's node line while the node's API doesn't answer (Jef 2026-11-28: "waiting for node to start is confusing"):
 // starting / re-checking / stopped, from the server's node_waiting (sync_test.py covers how it decides "stopped")
-check("node line: no process yet, not stopped: 'Starting the blockchain node, usually under a minute'",
+// (re-checking the saved blocks takes 10 minutes and more on a slow phone: no "usually under a minute" for it; the
+// count is in the Logos row's line, tests/replay_ui.mjs)
+check("node line: no process yet, not stopped: 'Starting the blockchain node.'",
   await js(`(() => { nodeState = null; nodeInfo = null; nodeWaiting = { running: false, replay: null, stopped: false }; syncNote();
-    return /^Starting the blockchain node, usually under a minute\./.test(document.getElementById("m-sync").textContent); })()`));
-check("node line: re-checking: the count of saved blocks, usually under a minute",
+    return /^Starting the blockchain node\. /.test(document.getElementById("m-sync").textContent); })()`));
+check("node line: re-checking: says it can take 10 minutes or more on a phone",
   await js(`(() => { nodeWaiting = { running: true, replay: 1032, stopped: false }; syncNote();
-    return /^Starting the blockchain node: re-checking 1,032 saved blocks, usually under a minute\./.test(document.getElementById("m-sync").textContent); })()`));
+    return /^After every start the node re-checks its saved blocks; on a phone this can take 10 minutes or more\./.test(document.getElementById("m-sync").textContent)
+      && document.querySelector("#tok-logos .tok-when").textContent.includes("re-checking 1,032 saved blocks"); })()`));
 check("node line: stopped on purpose: says stopped, and where to start it (this page has the app's Node button)",
   await js(`(() => { nodeWaiting = { running: false, replay: 1032, stopped: true }; syncNote();
     return document.getElementById("m-sync").textContent === "The blockchain node is stopped, so the balance can't be read. Start it in Settings → Node."; })()`));

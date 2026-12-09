@@ -330,11 +330,9 @@ class NodeActivity : Activity() {
             "Node process: running, " + pids.joinToString { "pid $it, ${NodeProcesses.rssMb(it) ?: "?"} MB" } +
                 " (service: ${NodeService.status})"
         }
-        val replay = ReplayInfo.summary(
-            try { files.replayInfo.readLines().filter { it.isNotBlank() } } catch (_: Exception) { emptyList() },
-            BuildConfig.NODE_VARIANT,
-        )
-        val statusText = (if (pids.isEmpty()) "" else nodeStatus()) +
+        val replayLines = try { files.replayInfo.readLines().filter { it.isNotBlank() } } catch (_: Exception) { emptyList() }
+        val replay = ReplayInfo.summary(replayLines, BuildConfig.NODE_VARIANT)
+        val statusText = (if (pids.isEmpty()) "" else nodeStatus(ReplayInfo.catchingUp(replayLines))) +
             (if (replay.isEmpty()) "" else "\n\nLast start:\n" + replay.joinToString("\n"))
         val walletText = WalletServer.describe(this)
         val full = gate.screen == NodeGate.Screen.FULL
@@ -449,7 +447,8 @@ class NodeActivity : Activity() {
             .show()
     }
 
-    private fun nodeStatus(): String = try {
+    /** The node's state from its API; `catchingUp` (ReplayInfo.catchingUp) says what it does while that answers nothing. */
+    private fun nodeStatus(catchingUp: String?): String = try {
         val info = JSONObject(get("/cryptarchia/info"))
         val c = info.optJSONObject("cryptarchia_info") ?: info
         val net = try {
@@ -461,7 +460,7 @@ class NodeActivity : Activity() {
             ?: net?.opt("n_peers")?.toString() ?: "?"
         "Block height: ${c.opt("height")}\nState: ${c.opt("state")}\nPhase: ${info.opt("phase")}\nPeers: $peers"
     } catch (e: Exception) {
-        "Node API not answering yet (${e.javaClass.simpleName}: ${e.message})"
+        catchingUp ?: "Node API not answering yet (${e.javaClass.simpleName}: ${e.message})"
     }
 
     /** GET on the node's API (its Unix socket with patch 0002, NodeApi); throws when it doesn't answer 200. */

@@ -135,6 +135,13 @@ const logosRow = (expr) => js(`(() => { ${expr}; logosRowWait(); const r = docum
   return { text: r.querySelector(".tok-amt").textContent.trim(), line: w && !w.hidden ? w.textContent : "", label: r.getAttribute("aria-label") }; })()`);
 st = await logosRow(`logosUnreachable = false; nodeWaiting = { running: true, replay: 1000, stopped: false }; lastBal = { logos: { amount: "30,400,000", at: Math.floor(Date.now() / 1000) - 120 } }`);
 check("Logos row after a restart, the node re-checking blocks: the last balance at once, 'Updated …, refreshing…'", st.text === "30,400,000" && /^Updated .+, refreshing…$/.test(st.line), st);
+// (no answer from the node at all, as /api/status gives it while the node re-checks its saved blocks: the last balance
+// is marked "Last known", the count in the line; then the node answering again, for the checks below)
+st = await logosRow(`window.__ni = nodeInfo; nodeInfo = null`);
+check("... with no answer from the node: 'Last known · node catching up (re-checking 1,000 saved blocks)'", st.text === "30,400,000" && st.line === "Last known · node catching up (re-checking 1,000 saved blocks)", st);
+st = await logosRow(`lastBal = {}`);
+check("... never read: 'Not read yet', the line says why", st.text === "Not read yet" && st.line === "Node catching up (re-checking 1,000 saved blocks)", st);
+await js(`nodeInfo = window.__ni; true`);
 st = await logosRow(`lastBal = {}`);
 check("Logos row: never read: an empty slot, 'Updating…'", st.text === "" && st.line === "Updating…" && st.label === "Logos, balance not read yet, Updating…", st);
 st = await logosRow(`nodeWaiting = { running: false, replay: null, stopped: true }; lastBal = {}`);

@@ -134,6 +134,7 @@ button{font:inherit;font-weight:600;border-radius:10px;border:1px solid var(--li
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);width:100%;margin-top:14px}
 button.small{min-height:44px;padding:6px 12px;font-size:14px;font-weight:550}
 button:disabled{opacity:.45;cursor:not-allowed}
+button.wait,button.primary.wait{background:transparent;border-color:var(--field-line);color:var(--ink);font-weight:550;cursor:default}
 .row{display:flex;gap:10px;margin-top:14px}.row button{flex:1;margin-top:0}
 .fpline{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:14px;color:var(--dim)}
 .fpline span{display:flex;align-items:center;gap:8px}.fpline button{min-height:44px;padding:4px 12px;font-size:14px;font-weight:550;color:var(--ink)}
@@ -574,7 +575,7 @@ $("l-amount").textContent = "Amount, in " + UNIT;
 const short = k => k.slice(0, 10) + "…" + k.slice(-8);
 let scanHandler = null;   // where a scan started from the Android app's scanner goes (see startScan)
 let locking = false;      // set by lockedNow(): the page is on its way to a fresh, locked load
-let token = null, nodeState = null, nodeInfo = null, nodeWaiting = null, nodeResync = false, prev = null, accts = [], pending = null, txTimer = null;
+let token = null, nodeState = null, nodeInfo = null, nodeWaiting = null, nodeSync = null, nodeResync = false, prev = null, accts = [], pending = null, txTimer = null;
 try { token = sessionStorage.getItem("session"); } catch (e) {}
 
 // An answer to a request made under a session that has ended since (a lock came in between), GET or POST, is
@@ -657,7 +658,7 @@ function show(view) {
     afterUnlock = true; popItems = []; $("pop").hidden = true;
     for (const id of ["hist", "accts", "accts-more", "from", "pop-list", "recv-qr", "m-scan"]) $(id).replaceChildren();
     $("m-scan").hidden = true; scanHandler = null;   // a scan answered after a lock fills nothing
-    $("bal-total").replaceChildren(phSpan());
+    $("bal-total").replaceChildren(phSpan()); logosTotal = null;
     for (const id of ["r-amount", "r-to", "r-from", "r-name", "s-hash"]) $(id).textContent = "";
     openPanel(null);
     if (window.NET04) window.NET04.lock();                         // the LEZ 0.4 view empties too, NFTs too
@@ -1047,22 +1048,30 @@ async function tickStatus() {
   if (r.stale) return;                 // (answered after a lock: says nothing, not "stopped")
   const n = r.ok ? r.data.node : null;
   nodeState = n ? n.state : null; nodeInfo = n; nodeWaiting = r.ok ? r.data.waiting : null; nodeResync = !!(r.ok && r.data.resync);
+  nodeSync = n && r.ok ? r.data.sync || null : null;
   const pill = $("pill");
   if (!n) {
-    const w = r.ok ? r.data.waiting : null;
+    // no answer from the node yet: what it is doing (starting, re-checking its saved blocks after a start, stopped),
+    // and the height it had when it last answered; never "-" in every field
+    const w = r.ok ? r.data.waiting : null, last = w && w.last_height;
+    const replaying = !!(w && !w.stopped && w.running !== false && w.replay);
+    $("height").textContent = last ? nfmt(last.height) : "-"; $("height").hidden = !last;     // (no lone "-")
     $("nodeline").textContent = !w ? "The app on this device isn't answering."
-      : w.stopped ? "The node isn't running."
-      : w.replay ? "Re-checking " + Number(w.replay).toLocaleString("en-US") + " saved blocks before it carries on. This can take a while."
-      : "The node is starting. No answer yet.";
-    pill.textContent = !w || w.stopped ? "stopped" : w.replay ? "re-checking" : "starting";
+      : (last ? "blocks when it last answered, " + atShown(last.at) + ". " : "") + (w.stopped ? "The node isn't running."
+      : replaying ? "The node is re-checking " + nfmt(w.replay) + " saved blocks before it carries on. On a phone this can take 10 minutes or more."
+      : "The node is starting. No answer yet.");
+    pill.textContent = !w || w.stopped ? "stopped" : replaying ? "catching up" : "starting";
     $("syncline").textContent = "";
-    $("state").textContent = "-";
+    $("state").textContent = !w ? "Not known" : w.stopped ? "Stopped" : replaying ? "Catching up: re-checking saved blocks (" + nfmt(w.replay) + ")" : "Starting";
+    $("peers").textContent = w && !w.stopped ? "Not yet" : "None";
+    $("rate").textContent = w && !w.stopped ? "Not yet" : "None";
+    prev = null;
   } else {
     const online = n.state === "Online";
     const sy = syncText(n, r.data.sync);
     pill.textContent = sy.pill;
     $("syncline").textContent = sy.line; $("syncline").className = "syncline " + sy.cls;
-    $("height").textContent = Number(n.height).toLocaleString("en-US");
+    $("height").textContent = Number(n.height).toLocaleString("en-US"); $("height").hidden = false;
     $("nodeline").textContent = "blocks on this device";
     $("state").textContent = n.state === "Bootstrapping" ? "Catching up" : n.state || "-";
     $("peers").textContent = n.peers == null ? "-" : n.peers;
@@ -1285,17 +1294,34 @@ $("b-upd-check").addEventListener("click", async () => {
 });
 function syncNote() {
   const online = nodeState === "Online";
-  const w = nodeWaiting;
+  const w = nodeWaiting, known = !!(lastBal && lastBal.logos);
   $("m-sync").textContent = online ? ""
     : nodeResync ? "The node was updated and is syncing the chain again from the start, about an hour. The balance shows when it's done, and sending opens once it's online."
     : nodeInfo ? "The node is catching up, so the balance can be behind. Sending opens when it's online."
     : w && w.stopped ? "The blockchain node is stopped, so the balance can't be read."
       + (window.LogosAndroid && typeof window.LogosAndroid.openNode === "function" ? " Start it in Settings → Node." : "")
-    : w && w.running !== false && w.replay ? "Starting the blockchain node: re-checking " + Number(w.replay).toLocaleString("en-US")
-      + " saved blocks, usually under a minute. The balance shows when it's done, and sending opens once it's online."
-    : "Starting the blockchain node, usually under a minute. The balance shows then, and sending opens once it's online.";
-  $("b-review").disabled = !online;
-  if ($("bal-total").querySelector(".ph, .says")) logosRowWait();       // (the Logos row follows: loading / stopped)
+    : w && w.running !== false && w.replay ? "After every start the node re-checks its saved blocks; on a phone this can take 10 minutes or more. "
+      + (known ? "Everything else works meanwhile, and sending opens when it has caught up." : "The balance shows when it's done, and sending opens once it's online.")
+    : "Starting the blockchain node. " + (known ? "Everything else works meanwhile, and sending opens once it's online." : "The balance shows then, and sending opens once it's online.");
+  // Send's Review: while the node can't send, the button says so, and a press says it again (never a silent press)
+  const b = $("b-review"), wait = !online;
+  b.classList.toggle("wait", wait); b.setAttribute("aria-disabled", String(wait));
+  if (!b.disabled) b.textContent = wait ? SEND_WAIT : "Review";
+  if (!wait && $("m-send").textContent === SEND_WAIT_SAYS) $("m-send").textContent = "";
+  drawLogosRow();                                                       // (the Logos row follows: its line, loading / stopped)
+}
+const SEND_WAIT = "Opens when the node has caught up";
+const SEND_WAIT_SAYS = "Sending opens when the blockchain node on this phone has caught up. Nothing was sent.";
+/** The node while it can't give balances yet, in a few words for the rows' line, or null (online, stopped, not known). */
+function catchingUp() {
+  if (nodeInfo) {
+    if (nodeState === "Online" || (nodeSync && (nodeSync.stage === "uptodate" || nodeSync.stage === "waiting"))) return null;
+    return nodeSync && nodeSync.chain_height && nodeInfo.height != null
+      ? "node catching up (" + nfmt(nodeInfo.height) + " of " + nfmt(nodeSync.chain_height) + ")" : "node catching up";
+  }
+  const w = nodeWaiting;
+  if (!w || w.stopped) return null;
+  return w.running !== false && w.replay ? "node catching up (re-checking " + nfmt(w.replay) + " saved blocks)" : "node starting";
 }
 
 // ---- fingerprint (passkey) ----
@@ -1421,11 +1447,22 @@ function acctNode(a) {   // Receive: the account's name, its address in full, Co
 // The Logos row while its balance isn't a number: "…" (read as "loading") while the node is starting or catching up;
 // "Node stopped" when it was stopped; "Can't reach the node" when the app's own server doesn't answer. Never a bare
 // "—" as a final value (Jef 2026-11-28).
-let logosUnreachable = false;
-function logosRowWait() {
-  const w = nodeWaiting, c = lastBal && lastBal.logos;
+// While the node is starting or re-checking its saved blocks, the last one read stands, marked "Last known · node
+// catching up (re-checking 45,102 saved blocks)".
+let logosUnreachable = false, logosTotal = null;      // logosTotal: the Logos total as this page last read it fresh
+function logosRowWait() { logosTotal = null; drawLogosRow(); }
+function drawLogosRow() {
+  if (!lastBal) return;                               // (not unlocked yet: the row keeps its placeholder)
+  const up = catchingUp(), Up = up && up.charAt(0).toUpperCase() + up.slice(1);
+  if (logosTotal != null) {
+    tokRowShow($("tok-logos"), "Logos", { value: logosTotal, when: Up || "" });
+    $("bal-total").title = balHidden ? "" : logosTotal;                                 // the whole amount, if cut short
+    return;
+  }
+  const w = nodeWaiting, c = lastBal.logos;
   const words = logosUnreachable ? "Can't reach the node" : w && w.stopped ? "Node stopped" : null;
-  tokRowShow($("tok-logos"), "Logos", lastRowState(c, words));
+  tokRowShow($("tok-logos"), "Logos", words || !up ? lastRowState(c, words)
+    : c ? { value: c.amount, when: "Last known · " + up } : { value: null, words: "Not read yet", when: Up });
   $("bal-total").title = "";
 }
 // ---- every token row's balance, the same way on each row (Jef 2026-11-28) ----
@@ -1466,6 +1503,8 @@ function tokRowShow(row, name, st) {
   if (typeof fitAmt === "function") fitAmt(amtEl);
 }
 async function loadAccounts() {
+  // the last balances first, so the rows show them at once, also while the node can't answer
+  if (lastBal === null) { await loadLastBal(); if (window.NET04 && window.NET04.redrawRow) window.NET04.redrawRow(); if (logosTotal == null) drawLogosRow(); }
   const r = await api("/api/wallet/accounts");
   if (r.status === 401) return lockedNow();
   logosUnreachable = !r.ok && !r.stale;
@@ -1478,13 +1517,11 @@ async function loadAccounts() {
   const main = accts.filter((a, i) => i === 0 || (a.balance && a.balance !== "0"));
   // the balance first: the wallet's total, or a placeholder while the node can't tell yet
   const known = accts.filter(a => a.balance != null), tot = $("bal-total");
-  if (lastBal === null) { await loadLastBal(); if (window.NET04 && window.NET04.redrawRow) window.NET04.redrawRow(); }
   if (!accts.length || known.length < accts.length) logosRowWait();
   else {
-    const total = fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString());     // (no unit: the row's name says it)
-    tokRowShow($("tok-logos"), "Logos", { value: total, when: "" });
-    tot.title = balHidden ? "" : total;                                                  // the whole amount, if cut short
-    saveLastBal("logos", total);
+    logosTotal = fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString());     // (no unit: the row's name says it)
+    drawLogosRow();
+    saveLastBal("logos", logosTotal);
   }
   const rest = accts.filter(a => !main.includes(a));
   $("accts").replaceChildren(...(main.length ? main.map(acctNode) : [Object.assign(document.createElement("p"), { className: "note", textContent: "The node hasn't listed this wallet's accounts yet. This can take a minute after it starts." })]));
@@ -1650,6 +1687,7 @@ window.fetch = (url, opt = {}) => String(url) === NAMES_RPC
   ? pageFetch(url, { ...opt, headers: { ...(opt.headers || {}), "X-Session": token || "" } }) : pageFetch(url, opt);
 $("f-send").addEventListener("submit", async e => {
   e.preventDefault(); const m = $("m-send"); m.className = "msg bad"; m.textContent = "";
+  if (nodeState !== "Online") return void (m.className = "msg", m.textContent = SEND_WAIT_SAYS);
   const raw = $("amount").value.replace(/[,\s]/g, "");
   const from = $("from").value || (accts[0] && accts[0].key), acct = accts.find(a => a.key === from);
   if (!acct) return void (m.textContent = "The wallet has no account to send from yet.");
