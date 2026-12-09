@@ -281,3 +281,13 @@ On a desktop, an rc3 relay node on shard 7 and a v0.39.2 Edge node exchanged mes
   phone sleeping.
 - How shard 7's load changes over days.
 - Any other phone, Android version or CPU.
+
+## libmeshbind.so (joining a peer hotspot)
+
+A phone that joins another phone's private hotspot (a `WifiNetworkSpecifier` network) has no default
+network once it leaves its home Wi-Fi, so a process that did not bind to the hotspot gets "Network is
+unreachable" (Pixel 4a, 2026-12-09). The app binds itself, but the node and the runner are separate
+processes. `runner/meshbind.c` is a tiny library the app loads into both with `LD_PRELOAD` and
+`LOGOS_BIND_NETWORK=<Network.getNetworkHandle()>`; its constructor calls `android_setprocnetwork` before
+`main()`. Without `LOGOS_BIND_NETWORK` it does nothing. Built by `build-runner.sh`, shipped in the same
+artifact and pinned in the app like the other messaging files.

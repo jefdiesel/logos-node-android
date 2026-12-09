@@ -32,6 +32,10 @@ done
   -Wl,-rpath,'$ORIGIN' \
   -o "$OUT/waku-runner"
 
+# libmeshbind.so: loaded with LD_PRELOAD into the node and the runner while joined to a peer hotspot
+# (runner/meshbind.c); binds the process to that network. Needs only libandroid and liblog.
+"$CC" -O2 -fPIC -shared -std=gnu11 -Wall "$HERE/runner/meshbind.c" -landroid -llog -o "$OUT/libmeshbind.so"
+
 cp "$LIB/liblogosdelivery.so" "$OUT/"
 # librln.so only when the node library asks for it (v0.39.2 did; rc3 with RLN compiled out does not)
 if "$TC/bin/llvm-readelf" -d "$LIB/liblogosdelivery.so" | grep -q 'librln.so'; then cp "$LIB/librln.so" "$OUT/"; fi
