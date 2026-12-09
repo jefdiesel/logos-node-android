@@ -60,6 +60,17 @@ Change `WAKU_VERSION` and `WAKU_SHA` in `.github/workflows/waku-build.yml` (the 
 commit it points to; the build fails if they disagree), and the `workflow_dispatch` default, then
 push. You can also run the workflow by hand with any tag or commit sha.
 
+## Patch: optional peer gate (messaging/patches/0001-peer-gate.patch)
+
+CI applies the patches in `messaging/patches` to logos-delivery 57e04dc only (and fails if one does not apply);
+the artifact's `PATCHES.txt` lists them with their sha256. `0001-peer-gate.patch` adds an opt-in peer gate for
+the local mesh: config `peer-gate-mode` (`off`, the default: no change; `all`: only `allowed-peers` may connect,
+an empty list refuses everyone; `local`: unlisted peers are refused only from local addresses such as a
+hotspot or Wi-Fi, internet peers are allowed) and `allowed-peers` (peer ids). At run time the library call
+`logosdelivery_ctx_waku_set_allowed_peers` takes `{"mode": ..., "peers": [...]}`, replaces the setting and
+disconnects the connected peers it now refuses. Its tests (`tests/test_peer_gate.nim` and the CLI tests) are
+upstream-style Nim tests, run outside this CI.
+
 ## The runner's own API on a Unix socket
 
 The library's REST server listens on TCP, and on a phone every installed app can connect to

@@ -49,6 +49,20 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "describe=$(git describe --tags --always)" >> "$GITHUB_OUTPUT"
           git log -1 --format='%H %cs %s'
+      # Our patches (messaging/patches/NNNN-*.patch, see messaging/README.md) are made against 57e04dc:
+      # applied only to that commit, and the build fails if one does not apply cleanly.
+      - name: Apply patches
+        if: steps.src.outputs.sha == '57e04dc4473aec7a36e4be5f025697b477a6562a'
+        run: |
+          : > patches.txt
+          for p in messaging/patches/[0-9][0-9][0-9][0-9]-*.patch; do
+            git -C ld apply --check -p1 "$GITHUB_WORKSPACE/$p"
+            git -C ld apply -p1 "$GITHUB_WORKSPACE/$p"
+            echo "$(sha256sum "$p" | cut -d' ' -f1)  $(basename "$p")" >> patches.txt
+            echo "applied $(basename "$p")"
+          done
+          git -C ld status --short
+          cat patches.txt
       - name: NDK
         run: |
           NDK="$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -68,7 +82,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: lib-out
-          key: waku-lib-${{ steps.src.outputs.sha }}-ndk${{ env.NDK_VERSION }}-api${{ env.ANDROID_API }}-${{ hashFiles('messaging/nimflags') }}
+          key: waku-lib-${{ steps.src.outputs.sha }}-ndk${{ env.NDK_VERSION }}-api${{ env.ANDROID_API }}-${{ hashFiles('messaging/nimflags') }}-${{ hashFiles('messaging/patches/*.patch') }}
       # librln is cross-compiled with cross-rs (docker); same cache upstream keeps
       - uses: actions/cache@v4
         if: steps.lib.outputs.cache-hit != 'true'
@@ -104,6 +118,7 @@ jobs:
           FFI=$(ls -dt ld/nimbledeps/pkgs2/ffi-* | head -1)
           cp -r "$FFI/ffi/codegen/templates/cpp/vendor/tinycbor" lib-out/
           echo "${{ steps.src.outputs.describe }} ${{ steps.src.outputs.sha }}" > lib-out/VERSION
+          if [ -s patches.txt ]; then cp patches.txt lib-out/PATCHES.txt; fi
       - uses: actions/cache/save@v4
         if: steps.lib.outputs.cache-hit != 'true'
         with:
@@ -131,6 +146,7 @@ jobs:
           for f in out/*; do "$TC/bin/llvm-strip" -o "pkg/$(basename "$f")" "$f"; done
           cp lib-out/VERSION messaging/logos-test.json messaging/logos-test-rest.json messaging/logos-test-socket.json pkg/
           cp -r lib-out/include pkg/
+          if [ -f lib-out/PATCHES.txt ]; then cp lib-out/PATCHES.txt pkg/; fi
           (cd pkg && sha256sum waku-runner *.so > SHA256SUMS && cat SHA256SUMS && ls -l waku-runner *.so)
           du -ah pkg | sort -h | tail -20
       - uses: actions/upload-artifact@v4
