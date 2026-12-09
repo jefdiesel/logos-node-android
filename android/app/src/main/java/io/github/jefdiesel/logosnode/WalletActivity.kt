@@ -225,7 +225,8 @@ class WalletActivity : Activity() {
     private fun openNodeScreen() = io.execute {
         val unlocked = WalletLock.inProcess()
         main.post {
-            if (unlocked) startActivity(Intent(this, NodeActivity::class.java))
+            // for a result: its "Mobile mode" comes back to Settings > Node on this page
+            if (unlocked) @Suppress("DEPRECATION") startActivityForResult(Intent(this, NodeActivity::class.java), NODE)
             else Log.i(TAG, "Node screen not opened: the wallet is locked")
         }
     }
@@ -712,6 +713,12 @@ class WalletActivity : Activity() {
                     web.evaluateJavascript("window.logosOpenSettings && window.logosOpenSettings({ browser: $url })", null)
                 }
             }
+            NODE -> {
+                // the Node screen's "Mobile mode": Settings > Node on the wallet's own page, where Mobile mode lives
+                if (data?.getStringExtra(NodeActivity.RESULT_OPEN) == NodeActivity.OPEN_MOBILE_MODE && FingerprintUnlock.isOwnPage(web.url)) {
+                    web.evaluateJavascript("window.logosOpenSettings && window.logosOpenSettings({ section: \"s-nodec\" })", null)
+                }
+            }
             SCAN_QR -> {
                 val answer = scanAnswer ?: return
                 scanAnswer = null
@@ -812,6 +819,7 @@ class WalletActivity : Activity() {
         private const val SCAN_QR = 3
         private const val CAMERA_REQUEST = 4
         private const val BROWSER = 5
+        private const val NODE = 6
 
         /**
          * A WebView ignores the page's way of saving a file (a link to a Blob, clicked). This catches

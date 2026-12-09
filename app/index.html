@@ -262,7 +262,7 @@ html.relock body{visibility:hidden}
     <div id="v-open" hidden>
       <button type="button" class="notice" id="n-bk" hidden>No backup yet. If this device is wiped, the coins are lost.</button>
       <button type="button" class="notice" id="n-upd" hidden></button>
-      <div class="nudge" id="n-name" hidden><button type="button" class="notice" id="n-name-go">Add a name so people can pay you by name ›</button><button type="button" class="x" id="n-name-x" aria-label="Dismiss the reminder to add a name" title="Dismiss">✕</button></div>
+      <div class="nudge" id="n-name" hidden><button type="button" class="notice" id="n-name-go">Add a name so people can pay you by name</button><button type="button" class="x" id="n-name-x" aria-label="Dismiss the reminder to add a name" title="Dismiss">✕</button></div>
       <div class="tok-head"><span id="bal-label">Tokens</span><button type="button" id="b-eye" class="eye" aria-pressed="false"></button></div>
       <div class="toks" id="tokens" role="radiogroup" aria-label="Tokens">
         <button type="button" class="tok" id="tok-logos" role="radio" aria-checked="true">
@@ -836,7 +836,9 @@ const ST_GROUPS = [
   { id: "conn", label: "Connections", sections: [], avail: () => !$("v-open").hidden && bridgeHas("openConnections"), state: connState1,
     act: g => { g.opening = Date.now(); stRows(); try { window.LogosAndroid.openConnections(); } catch (e) {} },
     icon: GI('<circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 11l7.6-3.9M8.2 13l7.6 3.9"/>') },
+  // the Android app: the native Node screen at once (its "Mobile mode" button comes back to this page); elsewhere this page
   { id: "node", label: "Node", sections: ["s-nodec"], state: nodeState1,
+    act: g => { if (!nativeNode()) return openSettings("s-nodec"); g.opening = Date.now(); try { window.LogosAndroid.openNode(); } catch (e) {} },
     icon: GI('<path d="M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z"/><path d="M4.5 7.7L12 12l7.5-4.3M12 12v8.5"/>') },
   // Network: the LEZ 0.4 network in use, and the addresses watched there (Android app only: /net04/net04.js)
   { id: "net", label: "Network", sections: ["s-net"], state: () => window.NET04 ? window.NET04.state() : "",
@@ -882,6 +884,8 @@ try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", them
 themeUi();
 // one short line of where each group stands; [text, "warn"] for something to look at
 function nodeState1() {
+  const g = ST_GROUPS.find(x => x.id === "node");
+  if (g.opening && Date.now() - g.opening < 2500) return "Opening…";
   const w = $("pill").textContent.trim();
   return w ? w.charAt(0).toUpperCase() + w.slice(1) + (nodeInfo && nodeInfo.height != null ? " · block " + nfmt(nodeInfo.height) : "") : "";
 }
@@ -901,6 +905,8 @@ function bkState1() {
 }
 // Connections' line: the local mesh's mode and its paired devices, as the app keeps them (Android app)
 const bridgeHas = f => typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid[f] === "function";
+/** Settings > Node: the native Node screen (Android app, wallet unlocked: the app refuses it while locked); else the page here. */
+const nativeNode = () => bridgeHas("openNode") && !$("v-open").hidden;
 function connState1() {
   const g = ST_GROUPS.find(x => x.id === "conn");
   if (g.opening && Date.now() - g.opening < 2500) return "Opening…";
@@ -1037,6 +1043,9 @@ function closeSettings() {
 }
 // the Android app: the Browser's gear (or "All settings" in Browser settings) came back here: main Settings
 window.logosOpenSettings = (o) => {
+  // the Node screen's "Mobile mode": Settings > Node here, on top of the Settings it came from (the list, or opened
+  // now); Back goes up to that list, and from there where Settings came from (the Browser too)
+  if (o && o.section === "s-nodec") { if ($("page-settings").hidden) openSettings(); return openSettings("s-nodec", "mm-sel"); }
   if (!$("page-settings").hidden) closeSettings();
   openSettings();
   stBrowser = o && typeof o.browser === "string" ? o.browser : null;

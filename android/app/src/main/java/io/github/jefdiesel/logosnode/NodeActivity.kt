@@ -118,6 +118,9 @@ class NodeActivity : Activity() {
 
     companion object {
         private const val PICK_SNAPSHOT = 7
+        /** The result for WalletActivity: [OPEN_MOBILE_MODE] = open Settings > Node there, where Mobile mode lives. */
+        const val RESULT_OPEN = "open"
+        const val OPEN_MOBILE_MODE = "mobile_mode"
     }
 
     private val refresh = object : Runnable {
@@ -239,6 +242,16 @@ class NodeActivity : Activity() {
             }
         })
         control(buttons)
+        // Mobile mode lives in the wallet's Settings > Node: this goes back there (WalletActivity opened this screen)
+        control(Button(this).apply {
+            text = "Mobile mode  ›"
+            isAllCaps = false
+            contentDescription = "Mobile mode: lighter on the network, for phones. Opens in the wallet's Settings"
+            setOnClickListener {
+                setResult(RESULT_OK, Intent().putExtra(RESULT_OPEN, OPEN_MOBILE_MODE))
+                finish()
+            }
+        })
         processView = text(16f).also { column.addView(it) }
         statusView = text(16f).also { column.addView(it) }
 

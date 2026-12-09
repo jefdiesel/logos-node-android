@@ -24,7 +24,7 @@ The node uploads more than it downloads and holds about 130 peers. So most of it
 ## The setting
 
 Settings → Node → **Mobile mode**: **On** (the default) or **Off**. The page shows it only inside the
-Android app.
+Android app, where Settings → Node opens the native Node screen: its **Mobile mode** button comes back to this page.
 
 - **On** runs the light profile all the time, charging or not, on Wi-Fi or mobile data. It changes only
   what the node sends to other nodes (next section), so there is nothing to win by switching back to the

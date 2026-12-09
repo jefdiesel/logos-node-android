@@ -9,7 +9,7 @@ Open it from the **Browser** tab in the bottom navigation bar.
 - **Navigation**: Back, Forward, Reload/Stop, and a button to return to the wallet. Single-page view (no tabs).
 - **Name resolution**: resolves names directly on the app's configured LEZ 0.4 network (`app/lez04.json`, overridden by `files/wallet/wallet-net04-config.json`). The name's identifier and decryption key are derived on the phone with Argon2id; the name itself is never sent to the RPC.
 - **Byte sources** (every blob, root and folder lists included, by its CID, in this order):
-  1. your own Logos Storage node, if you set one in the Browser's own **Browser settings > Advanced: own Storage node (optional)** (on the Browser's start screen) (its API address, `https://…/api/storage/v1`, or `http://127.0.0.1:<port>/api/storage/v1` on the phone; port 8080 is refused): `<api>/data/<cid>/network/stream`, then `<api>/data/<cid>`;
+  1. your own Logos Storage node, if you set one in the Browser's own **Browser settings > Advanced: own Storage node (optional)** (the Browser's gear, or its start screen) (its API address, `https://…/api/storage/v1`, or `http://127.0.0.1:<port>/api/storage/v1` on the phone; port 8080 is refused): `<api>/data/<cid>/network/stream`, then `<api>/data/<cid>`;
   2. the public gateway's raw route, `https://<name>.lnsweb.online/.lns/raw/<cid>`: the stored bytes unchanged, for CIDs in that name's current tree only (not asked when the record says `gateway=off`);
   3. otherwise the file is refused.
   The gateway is a byte source only: its bytes are checked exactly like the Storage node's. Its sanitized pages (`https://<name>.lnsweb.online/<path>`) are never fetched; their bytes never match the pinned hash.

@@ -248,10 +248,11 @@ check("one Copy for both", (await js(`[...document.querySelectorAll("#s4-recv bu
 check("Copy, 44 px, fits", (await tall("#s4-recv button")) && (await fits()));
 await shot("receive", "#s4-recv");
 
-// ---- no name yet: a one-line card on the Wallet and a dot on the gear, to Settings > Names; ✕ puts both away ----
+// ---- no name yet: a one-line card on the Wallet (one chevron, from the CSS) and a dot on Wallet settings; ✕ puts both away ----
 await waitFor("no LNS name yet: 'Add a name so people can pay you by name' on the Wallet, a dot on the gear", `document.getElementById("n-name").offsetParent !== null
-  && document.getElementById("n-name-go").textContent === "Add a name so people can pay you by name ›" && document.getElementById("go-wallet-set").classList.contains("dot")
+  && document.getElementById("n-name-go").textContent === "Add a name so people can pay you by name" && document.getElementById("go-wallet-set").classList.contains("dot")
   && document.getElementById("go-wallet-set").getAttribute("aria-label") === "Wallet settings: a name to add"`);
+check("one chevron on the card (the CSS adds it; none in the text)", (await js(`(document.getElementById("n-name-go").textContent + getComputedStyle(document.getElementById("n-name-go"), "::after").content).split("\u203a").length - 1`)) === 1);
 check("the card and its ✕: 44 px, ✕ labelled for TalkBack", (await tall("#n-name button")) && (await js(`document.getElementById("n-name-x").getAttribute("aria-label")`)) === "Dismiss the reminder to add a name");
 await click("#n-name-go");
 await waitFor("it opens Settings > Names", `!document.getElementById("page-settings").hidden && document.getElementById("h-settings").textContent === "Names" && document.getElementById("s-lns").offsetParent !== null`);

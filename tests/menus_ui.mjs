@@ -69,7 +69,7 @@ let shotN = 0;
 const shot = async (name) => { await noGreenOrBlue(js, check, name); if (!SHOTS) return; const r = await cdp("Page.captureScreenshot", { format: "png" }); writeFileSync(join(SHOTS, `menus-${String(++shotN).padStart(2, "0")}-${name}.png`), Buffer.from(r.result.data, "base64")); };
 // the Android app's bridge, as stand-ins: what the menus call is counted (Connections, the Browser), the mesh's line read
 await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__calls = []; window.LogosAndroid = { scanQr() {}, openNode() { __calls.push('node'); }, unlockWithFingerprint() {}, setTheme() {}, " +
-  "openBrowser(u) { __calls.push('browser:' + u); }, openConnections() { __calls.push('connections'); }, meshState() { return JSON.stringify({ mode: 'Bridge', paired: 2 }); } };" });
+  "openBrowser(u) { __calls.push('browser:' + u); }, openConnections() { __calls.push('connections'); }, mobileMode() { return JSON.stringify({ mode: 'on', now: 'Mobile mode is on.', restart: '', pending: false }); }, setMobileMode() {}, restartNode() {}, meshState() { return JSON.stringify({ mode: 'Bridge', paired: 2 }); } };" });
 await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__req = []; const __f = window.fetch; window.fetch = (u, o) => { window.__req.push(((o && o.method) || 'GET') + ' ' + String(u)); return __f(u, o); };" });
 
 
@@ -126,6 +126,10 @@ await shot("settings-main");
 const opened = await js(`(() => { document.getElementById("go-conn").click(); return document.querySelector("#go-conn small").textContent; })()`);
 check("Connections: the tap shows at once ('Opening…') and opens the app's Connections screen", opened === "Opening…" && (await js(`window.__calls.includes("connections")`)), opened);
 check("main Settings stays where it was (Connections is the app's own screen)", (await title()) === "Settings");
+// (Jef 2026-12-09) Settings > Node: the app's native Node screen at once, no summary page first
+const nodeOpened = await js(`(() => { document.getElementById("go-node").click(); return document.querySelector("#go-node small").textContent; })()`);
+check("Node: the tap shows at once ('Opening…') and opens the app's Node screen", nodeOpened === "Opening…" && (await js(`window.__calls.includes("node")`)), nodeOpened);
+check("main Settings stays where it was (Node is the app's own screen)", (await title()) === "Settings" && !(await js(`${vis("#s-nodec")}`)));
 await click("#go-sec");
 await waitFor("Security opens", `document.getElementById("h-settings").textContent === "Security" && ${vis("#s-sec")}`);
 await click("#b-settings-back");
@@ -176,11 +180,31 @@ await waitFor("Back: the Browser again, at the site it showed", `document.getEle
 await click("#nav-browser");
 check("the Browser tab opens the Browser", await js(`window.__calls.filter(c => c === "browser:").length === 1`));
 
-// ---- the node icon still opens Settings > Node, Back straight out ----
+// ---- the node icon still opens Settings > Node here (the node's state), Back straight out ----
 await click("#node-ic");
 await waitFor("the node icon: Settings > Node", `document.getElementById("h-settings").textContent === "Node" && ${vis("#s-nodec")}`);
 await click("#b-settings-back");
 await waitFor("Back: the Wallet", `document.getElementById("page-settings").hidden && ${vis("#page-main")}`);
+
+// ---- Settings > Node > the app's Node screen > its "Mobile mode": back here at Settings > Node, on top of the list ----
+const browserCalls = () => js(`window.__calls.filter(c => c.startsWith("browser:")).length`);
+for (const fromBrowser of [false, true]) {
+  const how = fromBrowser ? " (Settings from the Browser's gear)" : "";
+  if (fromBrowser) await js(`window.logosOpenSettings({ browser: "lns://alice/docs" }); true`); else await click("#b-gear");
+  await waitFor("main Settings" + how, `document.getElementById("h-settings").textContent === "Settings" && ${vis("#s-groups")}`);
+  const nb = await browserCalls();
+  await click("#go-node");
+  await js(`window.logosOpenSettings({ section: "s-nodec" }); true`);
+  await waitFor("Mobile mode: Settings > Node, with Mobile mode" + how, `document.getElementById("h-settings").textContent === "Node" && ${vis("#s-nodec")} && ${vis("#mm-sel")}`);
+  check("Mobile mode has the cursor" + how, await js(`document.activeElement && document.activeElement.id === "mm-sel"`));
+  check("the Browser isn't opened on the way" + how, (await browserCalls()) === nb);
+  await js(`history.back(); true`);
+  await waitFor("the phone's Back: up to main Settings" + how, `!document.getElementById("page-settings").hidden && document.getElementById("h-settings").textContent === "Settings" && ${vis("#s-groups")}`);
+  await js(`history.back(); true`);
+  if (fromBrowser) await waitFor("Back again: the Browser, at its site", `document.getElementById("page-settings").hidden && window.__calls.filter(c => c.startsWith("browser:")).length === ${nb + 1}`);
+  else await waitFor("Back again: the Wallet, no dead press", `document.getElementById("page-settings").hidden && ${vis("#page-main")}`);
+  check("no Settings entry left in the page's history" + how, await js(`!(history.state && history.state.st)`));
+}
 
 // ---- a lock: Wallet > NFTs comes back after the unlock (saved as tab "nft", as older versions saved their NFTs tab),
 // and Wallet settings; an old saved "brw" opens main Settings ----

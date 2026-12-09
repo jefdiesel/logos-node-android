@@ -260,6 +260,7 @@ for (const id of ["footer-talk", "about-talk"]) if ($(id)) $(id).textContent = $
 
 // ---- the screen ----------------------------------------------------------------------------------------
 page.innerHTML = `
+  <div class="mtop" id="mg-ntop" hidden><div></div><div class="acts"><button type="button" class="ic-b" id="mg-me0" aria-label="Settings" title="Settings"></button></div></div>
   <section class="card hero" id="mg-nokey" hidden>
     <h2>Messages</h2>
     <h3>Private messages, sealed on this phone.</h3>
@@ -443,6 +444,7 @@ window.msgSettingsState = () => {
 for (const b of page.querySelectorAll(".mg-home")) { b.append(svg(P.back)); b.addEventListener("click", () => popOv()); }
 $("mg-new").append(svg(P.plus, 24));
 $("mg-me").append(svg(P.gear, 22));
+$("mg-me0").append(svg(P.gear, 22));
 $("go-msg-set").querySelector(".gi").innerHTML = GI('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>');
 $("go-msg-set").querySelector(".gc").append(svg(P.chev, 20));
 $("mg-lock").append(svg(P.lock, 22));
@@ -517,6 +519,7 @@ const nodeText = () => {
 function render() {
   const open = unlocked();
   $("mg-nokey").hidden = !open || !status || !!status.key;
+  $("mg-ntop").hidden = $("mg-nokey").hidden;          // the turn-on screen's gear, top right as on every screen
   const ready = open && !!chat && !!chat.ready;
   $("mg-home").hidden = !ready || view !== "home";
   if (open && status && status.key && !ready) {
@@ -576,6 +579,7 @@ function updateBadge() {
   navMsg.setAttribute("aria-label", n ? `Messages, ${n} unread` : "Messages");
 }
 $("mg-me").addEventListener("click", () => openSettings());      // the app's main Settings, as the gear everywhere
+$("mg-me0").addEventListener("click", () => openSettings());     // (the same, on the turn-on screen)
 $("go-msg-set").addEventListener("click", openMsgSettings);
 const cardOf = pid => { const c = chat && !isAddressId(pid) && chat.chainOf(pid); return c ? { avatar: c.avatar, color: c.color } : {}; };
 /** A conversation's icon; a grey "?" for messages that didn't come from the name they claim. */

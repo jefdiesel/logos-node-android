@@ -37,6 +37,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -358,8 +359,10 @@ class BrowserActivity : Activity() {
         row2.addView(reloadButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(4) })
         row2.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         row2.addView(badgeButton, LinearLayout.LayoutParams(WRAP, dp(44)))
-        // the app's main Settings, the same gear as on every screen of the app (top right)
-        val gearButton = makeToolButton("⚙\uFE0E", "Settings") { openMainSettings() }
+        // the gear (top right, as on every screen of the app): a small menu, Browser settings or the app's main Settings,
+        // so both are one tap away from any page
+        lateinit var gearButton: Button
+        gearButton = makeToolButton("⚙\uFE0E", "Settings") { showSettingsMenu(gearButton) }
         row2.addView(gearButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) })
         chrome.addView(row2, LinearLayout.LayoutParams(MATCH, WRAP))
 
@@ -922,6 +925,18 @@ class BrowserActivity : Activity() {
         chromeLine.visibility = View.VISIBLE
     }
 
+    /** The gear's menu: "Browser settings" (this Browser's own) and "All settings" (the app's main Settings). */
+    private fun showSettingsMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor, Gravity.END)
+        menu.menu.add(0, 1, 0, BrowserSettingsText.TITLE)
+        menu.menu.add(0, 2, 1, BrowserSettingsText.ALL_SETTINGS)
+        menu.setOnMenuItemClickListener { item ->
+            if (item.itemId == 1) openBrowserSettings() else openMainSettings()
+            true
+        }
+        menu.show()
+    }
+
     private fun settingsOpen() = ::settingsScreen.isInitialized && settingsScreen.view.visibility == View.VISIBLE
 
     /**
@@ -1379,7 +1394,7 @@ class BrowserActivity : Activity() {
         }
     }
 
-    // ---- Dialogs (external link confirmation, verification details); the Storage node is in the wallet's Settings ----
+    // ---- Dialogs (external link confirmation, verification details); the Storage node is in Browser settings ----
 
     private fun confirmExternalLink(url: String) {
         val messageView = TextView(this).apply {

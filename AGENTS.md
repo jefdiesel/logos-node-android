@@ -15,9 +15,11 @@ phone. Unofficial community work, testnet only.
   Settings behind the gear, top right of every screen (Connections, Node, Network, Security, Backup & restore,
   Updates, Appearance, About; `ST_GROUPS` in `index.html`, a group's `scope` says whose it is); each page has its own
   settings from a labelled row at its end (Wallet settings: Names, Hide balances; Messages settings), ending in "All
-  settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`), and its gear comes back
-  to main Settings as an activity result. Connections (the local mesh) is a Settings row opening
-  `ConnectionsActivity`, no longer a button on the Node screen. The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
+  settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`): its gear opens a small menu,
+  Browser settings or All settings (main Settings, back in the wallet as an activity result). Connections (the local
+  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. In the app, Settings >
+  Node opens the native Node screen at once (the node icon still opens the web Node page); the Node screen's "Mobile
+  mode" button comes back to the web Settings > Node page, where Mobile mode lives (a result to WalletActivity). The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
   lookups (Messages, sending to a name) read the LNS registry on LEZ 0.4 (`lns_registry` in `lez04.json`) through
   `/api/names/rpc` (getAccountView only). `lez04.py` (with its settings in `lez04.json`) and `net04/net04.js` are
   the Wallet's LEZ 0.4 part, below the Logos coins (Android only): read-only balances, read by the server from an

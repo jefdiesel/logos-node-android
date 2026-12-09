@@ -346,9 +346,18 @@ check("and the wallet is back", await js(`!document.getElementById("page-main").
 await click("#nav-msg");
 await waitFor("no key yet: the turn-on screen", `!document.getElementById("mg-nokey").hidden`);
 check("the turn-on screen never says key", !/\bkey\b/i.test(await js(`document.getElementById("page-msg").innerText`)));
+// (Jef 2026-12-09) the turn-on screen has the main gear too, top right, as on every screen
+check("the turn-on screen: the main gear, top right, 44 px", await js(`(() => { const b = document.getElementById("mg-me0"), r = b.getBoundingClientRect();
+  return b.offsetParent !== null && r.right > innerWidth - 70 && r.top < 140 && r.width >= 44 && r.height >= 44 && b.getAttribute("aria-label") === "Settings"; })()`));
+await click("#mg-me0");
+await stWait("the turn-on screen's gear: main Settings", "home");
+await js(`history.back(); true`);
+await stWait("Back: Settings closes", "closed");
+await waitFor("and the turn-on screen is back", `!document.getElementById("mg-nokey").hidden && !document.getElementById("mg-ntop").hidden`);
 await shot("turn-on");
 await click("#mg-on");
 await waitFor("turned on: the chat list, empty", `!document.getElementById("mg-home").hidden && !!document.querySelector("#mg-rows .empty")`);
+check("turned on: the turn-on screen's gear row is gone (the chat list has its own)", await js(`document.getElementById("mg-ntop").hidden`));
 check("home says no key", !/\bkey\b/i.test(await js(`document.getElementById("page-msg").innerText`)));
 await shot("home-no-name");
 // Settings > Messages: a short list (Name, Address), each row opening its own page inside it
@@ -656,15 +665,15 @@ await waitFor("Messages home", `!document.getElementById("mg-home").hidden`);
 // Messages' own top: its title on one line beside New chat, Lock now and Settings, at 320 px with 130% text
 await cdp("Emulation.setDeviceMetricsOverride", { width: 320, height: 700, deviceScaleFactor: 2, mobile: true });
 for (const z of ["1", "1.3"]) {
-  await js(`document.querySelector(".mtop").style.zoom = "${z}"; true`);
+  await js(`document.querySelector("#mg-home .mtop").style.zoom = "${z}"; true`);
   await sleep(250);
   const m = await js(`(() => { const t = document.getElementById("h-chats"), r = t.getBoundingClientRect(), lh = parseFloat(getComputedStyle(t).fontSize) * 1.3;
-    const ic = [...document.querySelectorAll(".mtop .acts button")].filter(b => b.offsetParent).map(b => b.getBoundingClientRect());
+    const ic = [...document.querySelectorAll("#mg-home .mtop .acts button")].filter(b => b.offsetParent).map(b => b.getBoundingClientRect());
     return { n: ic.length, oneLine: r.height <= lh * 1.6 * ${z}, clear: ic.every(b => b.left >= r.right - 1), icons: ic.every(b => b.height >= 44 * ${z} - 1 && b.width >= 44 * ${z} - 1), inside: ic.every(b => b.right <= innerWidth + 1), noScroll: document.documentElement.scrollWidth <= innerWidth,
       lock: document.getElementById("mg-lock").getAttribute("aria-label") }; })()`);
   check(`Messages' top at 320 px and ${Math.round(z * 100)}% text: its title on one line, clear of its three 44 px icons (one is Lock now)`, m.n === 3 && m.oneLine && m.clear && m.icons && m.inside && m.noScroll && m.lock === "Lock now", m);
 }
-await js(`document.querySelector(".mtop").style.zoom = ""; true`);
+await js(`document.querySelector("#mg-home .mtop").style.zoom = ""; true`);
 await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
 // ---- new chat: not registered, no msg entry, found ----
@@ -1003,11 +1012,14 @@ await waitFor("the wallet loads", `!document.getElementById("v-open").hidden || 
 if (await js(`!document.getElementById("v-locked").hidden`)) await unlock();
 await click("#b-gear");
 await stWait("Settings", "home");
+// (Jef 2026-12-09) in the app, Settings > Node is the app's Node screen at once; its "Mobile mode" comes back to this page
 await click("#go-node");
-await waitFor("Settings > Node has Open node with the bridge", `!document.getElementById("b-open-node").hidden && !document.getElementById("st-node").hidden`);
+check("Settings > Node, with the bridge: the app's Node screen (LogosAndroid.openNode()), Settings stays", await js(`window.__opened === 1`) && await stAt() === "home");
+await js(`window.logosOpenSettings({ section: "s-nodec" }); true`);
+await waitFor("the Node screen's Mobile mode: Settings > Node here, with Open node", `!document.getElementById("b-open-node").hidden && !document.getElementById("st-node").hidden`);
 await shot("settings-android");
 await js(`document.getElementById("b-open-node").click(); true`);
-check("it calls LogosAndroid.openNode()", await js(`window.__opened === 1`));
+check("Open node calls LogosAndroid.openNode()", await js(`window.__opened === 2`));
 await click("#b-settings-back"); await stWait("Back to the list", "home");
 await click("#b-settings-back"); await stWait("and out of Settings", "closed");
 await click("#nav-msg");
