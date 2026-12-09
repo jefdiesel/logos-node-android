@@ -39,6 +39,16 @@ class MeshUiTest {
         assertTrue(row.connectedNow)
     }
 
+    @Test fun deviceRowOnItsNetworkBeforeTheNodesLinkUp() {
+        // 2026-12-09: on Pixel8's network, yet the row said "Paired, not connected"
+        val st = MeshSyncState(mode = MeshMode.MESH_ONLY, wakuRunning = true)
+        val row = MeshStatusText.deviceRow(pixel8, st, onItsNetwork = true)
+        assertEquals("On Pixel8's network, linking up…", row.connection)
+        assertTrue(!row.connectedNow)
+        // linked: plain "Connected now" wins
+        assertEquals("Connected now", MeshStatusText.deviceRow(pixel8, st.copy(connectedNodePeers = setOf(NODE_A)), onItsNetwork = true).connection)
+    }
+
     @Test fun deviceRowPartlyAndNotConnected() {
         val st = MeshSyncState(mode = MeshMode.MESH_ONLY, wakuRunning = true, connectedNodePeers = setOf(NODE_A), connectedWakuPeers = emptySet())
         assertEquals(listOf("Pixel8", "Connected now", "Node: connected", "Messaging: not connected"), MeshStatusText.deviceRow(pixel8, st).lines)

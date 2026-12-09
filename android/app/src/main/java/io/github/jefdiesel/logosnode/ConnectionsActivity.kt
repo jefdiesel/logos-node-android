@@ -687,7 +687,7 @@ class ConnectionsActivity : Activity() {
         if (busy) return
         guarded {
             val st = currentState()
-            val row = MeshStatusText.deviceRow(device, st)
+            val row = MeshStatusText.deviceRow(device, st, onItsNetwork = device.nodeId == networkHostNode())
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(look.dp(22), look.dp(4), look.dp(22), look.dp(4))
@@ -947,10 +947,17 @@ class ConnectionsActivity : Activity() {
         renderDevices(devices, st)
     }
 
+    /** The paired phone whose own network this phone is on now (joined its hotspot), if any. */
+    private fun networkHostNode(): String? {
+        val joined = MeshWifi.joinedWifi ?: return null
+        return mesh.resumeRecordNamed()?.takeIf { it.role == MeshResumeRecord.Role.JOINER && it.wifi?.ssid == joined.ssid }?.peerNode
+    }
+
     private fun renderDevices(devices: List<PairedDevice>, st: MeshSyncState) {
         val p = look.p
+        val hostNode = networkHostNode()
         val key = if (devices.isEmpty()) "" else devices.joinToString("\u0001") { d ->
-            MeshStatusText.deviceRow(d, st).let { r -> "${d.nodeId}|${r.name}|${r.connection}|${r.connectedNow}|${r.node}|${r.messaging}|${if (r.connectedNow) "" else d.lastSeenMs}" }
+            MeshStatusText.deviceRow(d, st, onItsNetwork = d.nodeId == hostNode).let { r -> "${d.nodeId}|${r.name}|${r.connection}|${r.connectedNow}|${r.node}|${r.messaging}|${if (r.connectedNow) "" else d.lastSeenMs}" }
         }
         if (key == lastDevicesKey && devicesCard.childCount > 0) return   // nothing new: keep the rows (and any press on them)
         lastDevicesKey = key
@@ -964,7 +971,7 @@ class ConnectionsActivity : Activity() {
         val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.US)
         devices.forEachIndexed { i, d ->
             if (i > 0) devicesCard.addView(look.divider(), look.dividerParams())
-            val row = MeshStatusText.deviceRow(d, st)
+            val row = MeshStatusText.deviceRow(d, st, onItsNetwork = d.nodeId == hostNode)
             val v = look.row { openDevice(d) }
             val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             head.addView(TextView(this).apply {

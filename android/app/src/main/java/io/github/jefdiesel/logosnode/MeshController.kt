@@ -368,8 +368,10 @@ class MeshController(
 
     /** Refreshes live connected peer lists without re-sending gates or dialing. */
     fun refreshConnected(wakuRunning: Boolean): MeshSyncState {
-        val connectedNode = readNodePeers()
-        val connectedWaku = if (wakuRunning) readWakuPeers() else emptySet()
+        // the screen's refresh: a read that fails (the node busy catching up after a restart) keeps the last answer
+        // instead of showing every paired phone as "not connected"
+        val connectedNode = (node.connectedPeers() as? PeerListResult.Ok)?.peers ?: state.connectedNodePeers
+        val connectedWaku = if (wakuRunning) (waku.connectedPeers() as? PeerListResult.Ok)?.peers ?: state.connectedWakuPeers else emptySet()
         pairedStore.markSeen(connectedNode, connectedWaku, nowMs())
         val next = state.copy(
             mode = modeStore.readMode(),

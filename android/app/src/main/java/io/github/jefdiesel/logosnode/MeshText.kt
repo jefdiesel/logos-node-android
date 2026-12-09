@@ -25,7 +25,11 @@ object MeshStatusText {
         return st.wakuRunning && !w.isNullOrBlank() && w in st.connectedWakuPeers
     }
 
-    fun deviceRow(d: PairedDevice, st: MeshSyncState): DeviceRow {
+    /**
+     * [onItsNetwork]: this phone is on that phone's own network (joined its hotspot) though the nodes haven't linked up
+     * yet (seen 2026-12-09: "Paired, not connected" while Connections said "Connected to Pixel8's network").
+     */
+    fun deviceRow(d: PairedDevice, st: MeshSyncState, onItsNetwork: Boolean = false): DeviceRow {
         val node = nodeConnected(d, st)
         val msg = messagingConnected(d, st)
         val messaging = when {
@@ -36,7 +40,11 @@ object MeshStatusText {
         }
         return DeviceRow(
             name = d.displayLabel(),
-            connection = if (node || msg) "Connected now" else "Paired, not connected",
+            connection = when {
+                node || msg -> "Connected now"
+                onItsNetwork -> "On ${d.displayLabel()}'s network, linking up…"
+                else -> "Paired, not connected"
+            },
             node = if (node) "Node: connected" else "Node: not connected",
             messaging = messaging,
             connectedNow = node || msg,
