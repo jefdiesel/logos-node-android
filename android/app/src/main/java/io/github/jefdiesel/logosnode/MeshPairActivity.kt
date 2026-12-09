@@ -79,6 +79,8 @@ class MeshPairActivity : Activity() {
     private var joiningHotspotHere = false
     private var joinedHotspotHere = false
     private var pendingJoinPayload: MeshQr.Payload? = null
+    /** The code whose hotspot this screen is joining or joined (kept after JoinReady, for the hand-over on close). */
+    private var joinTargetPayload: MeshQr.Payload? = null
 
     private val wifiEventListener: (MeshWifi.WifiEvent) -> Unit = { event ->
         when (event) {
@@ -247,6 +249,22 @@ class MeshPairActivity : Activity() {
         // Release only networks THIS screen instance started/joined (and only when actually finishing,
         // never on recreation, and never touching networks handed over to MeshRuntime after a pair).
         if (isFinishing) {
+            // Closing the screen while joining (or just joined) the hotspot of a phone that is ALREADY paired is a
+            // rejoin (its hotspot got a new code): hand the join to the service, which finishes the connection,
+            // instead of dropping back to the house Wi-Fi (seen live 2026-12-09: Back 3 s after the join left it).
+            val keepFor: MeshQr.Payload? = synchronized(networkLock) {
+                val p = joinTargetPayload
+                if ((joiningHotspotHere || joinedHotspotHere) && p != null && NodeService.active &&
+                    ::mesh.isInitialized && mesh.pairedStore.list().any { it.nodeId == p.nodeId }) {
+                    joiningHotspotHere = false
+                    joinedHotspotHere = false
+                    p
+                } else null
+            }
+            if (keepFor != null) {
+                mesh.adoptPairingNetwork(hosted = false, joined = true, peer = keepFor.name ?: "", peerNode = keepFor.nodeId)
+                NodeService.requestMeshSync(applicationContext, "rejoined a paired phone's hotspot")
+            }
             releasePairingNetworks("pairing screen closed")
         }
         io.shutdownNow()
@@ -295,6 +313,7 @@ class MeshPairActivity : Activity() {
             joiningHotspotHere = false
             joinedHotspotHere = false
             pendingJoinPayload = null
+            joinTargetPayload = null
         }
         var released = false
         if (leaveJoinedHotspot) {
@@ -632,6 +651,7 @@ class MeshPairActivity : Activity() {
             synchronized(networkLock) {
                 joiningHotspotHere = true
                 pendingJoinPayload = payload
+                joinTargetPayload = payload
             }
             setPairingBusy(true, "Joining hotspot \"${wifi.ssid}\"…")
             MeshWifi.joinHotspot(applicationContext, wifi)
