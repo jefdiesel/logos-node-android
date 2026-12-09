@@ -79,7 +79,9 @@ class WalletActivity : Activity() {
      */
     private fun askCamera(onAnswer: (Boolean?) -> Unit) {
         var answered = false
-        android.app.AlertDialog.Builder(this)
+        // in the app's look (AppLook: the page's colours, light or dark as Settings > Appearance chose)
+        val look = AppLook(this)
+        look.show(android.app.AlertDialog.Builder(this)
             .setMessage("To scan a QR code the app needs the camera. It uses it only while the scanner is open.")
             .setPositiveButton("Continue") { _, _ ->
                 answered = true
@@ -88,7 +90,7 @@ class WalletActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .setOnDismissListener { if (!answered) onAnswer(null) }
-            .show()
+            .create())
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
