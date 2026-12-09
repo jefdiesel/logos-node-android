@@ -461,7 +461,7 @@ const WORDS = {
   sec: ["Fingerprint unlock", "Auto-lock", "Locks after this long without use", "after you leave the app", "Lock now"],
   upd: ["Installed version", "Check for updates", "Updates come from the project's GitHub repository"],
   bk: ["Back up", "Saves this wallet", "Backup password", "At least 8 characters.", "Include message history", "Save backup file", "Restore from a backup", "Restoring replaces this wallet's accounts"],
-  about: ["Version", "This page is served by the app on this device", "Testnet."],
+  about: ["Version", "This wallet runs on this device", "Messages are sealed on this device."],
   look: ["System", "Light", "Dark"],
   name: ["LNS name", "Register this name", "About 20 minutes", "A deposit of 1,000,000 test LEZ"],
 };

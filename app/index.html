@@ -250,7 +250,7 @@ html.relock body{visibility:hidden}
     <div id="v-loading" class="note">Loading…</div>
 
     <form id="v-setup" hidden autocomplete="off">
-      <p class="note" style="margin-top:0">Choose a PIN for this wallet. You'll need it to see balances and to send. It protects the wallet from other apps and websites on this device. It can't be recovered if you forget it.</p>
+      <p class="note" style="margin-top:0">Choose a PIN to unlock this wallet, see balances and send. It can't be recovered if you forget it.</p>
       <label for="pin1">New PIN (6 to 12 digits)</label>
       <input id="pin1" class="pin" type="text" inputmode="numeric" pattern="\d{6,12}" maxlength="12" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
       <label for="pin2">Repeat the PIN</label>
@@ -426,7 +426,7 @@ html.relock body{visibility:hidden}
       <p class="msg warn" id="bk-state" style="margin-top:0"></p>
       <div id="bk">
         <form id="f-bk" autocomplete="off">
-          <p class="note" id="bk-what">Saves this wallet as an encrypted file. The file is locked with a backup password you choose here, not your PIN. Use a long one you won't forget.</p>
+          <p class="note" id="bk-what">Saves this wallet as an encrypted file, locked with a backup password you choose here (not your PIN). Pick one you won't forget.</p>
           <label for="bk-pw1">Backup password</label>
           <div class="pwrow">
             <input id="bk-pw1" type="password" minlength="8" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required aria-describedby="bk-count">
@@ -459,7 +459,7 @@ html.relock body{visibility:hidden}
     <section class="card" id="s-rs" aria-labelledby="h-s-rs">
       <h2 id="h-s-rs">Restore from a backup</h2>
       <div id="rs">
-        <p class="msg warn">Restoring replaces this wallet's accounts with the ones in a backup file. Coins on the accounts it replaces can then only be reached through a backup of them.</p>
+        <p class="msg warn">Restoring replaces this wallet's accounts with those in the backup. Replaced accounts can only be reached from their own backup.</p>
         <label for="rs-file">Backup file (logos-node-wallet-backup-….json)</label>
         <input id="rs-file" type="file" accept=".json,application/json">
         <div id="rs-step2" hidden>
@@ -496,7 +496,7 @@ html.relock body{visibility:hidden}
       <h2 id="h-s-about">About</h2>
       <p style="margin:0">Version <b id="about-version">-</b>.</p>
       <p class="note" id="about-upd" hidden></p>
-      <p class="note" id="about-talk">This page is served by the app on this device and talks only to it. The app talks to the node on this device, and reaches out to two places: the project's GitHub repository, to check for updates, and the LNS name service, to look names up. The name service sees an identifier made from a name, not the name, but it can match a name it guesses. Testnet.</p>
+      <p class="note" id="about-talk">This wallet runs on this device, talking to your local node, GitHub for updates, and LNS for names.</p>
     </section>
   </div>
 
@@ -530,10 +530,7 @@ const EMBEDDED = ((document.querySelector('meta[name="app-embedded"]') || {}).co
 const NATIVE = EMBEDDED && typeof window.LogosAndroid === "object" && window.LogosAndroid !== null;
 let nativeFp = false;
 if (EMBEDDED) {
-  const talk = "This page is served by the app on this device and talks only to it. The app talks to the node on this device, " +
-               "and reaches out to the LNS name service to look names up. The name service sees an identifier made from a name, " +
-               "not the name, but it can match a name it guesses. Testnet.";
-  $("about-talk").textContent = talk;
+  $("about-talk").textContent = "This wallet runs on this device. It talks to your local node and looks up LNS names.";
   for (const id of ["upd", "b-upd-check", "m-upd-check", "upd-src"]) $(id).hidden = true;
   $("upd-embedded").hidden = false;
 }

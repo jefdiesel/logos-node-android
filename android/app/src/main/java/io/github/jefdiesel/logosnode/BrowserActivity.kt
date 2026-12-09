@@ -428,8 +428,8 @@ class BrowserActivity : Activity() {
             setTextIsSelectable(true)
         }
         val intro = TextView(this).apply {
-            text = "Enter an LNS name above, such as alice or lns://alice/docs. " +
-                "Every file is checked against the hash in the name's on-chain record before it is shown. " +
+            text = "Enter an LNS name above, like alice or lns://alice/docs. " +
+                "Every file is checked against its on-chain record. " +
                 "JavaScript and outside requests are off."
             setTextColor(p.dim)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)

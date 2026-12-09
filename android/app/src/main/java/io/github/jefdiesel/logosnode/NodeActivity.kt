@@ -363,9 +363,8 @@ class NodeActivity : Activity() {
         control(look.section("Messaging node"))
         val messagingCard = look.card().also { control(it, look.cardParams()) }
         messagingCard.addView(look.body(
-            "The Logos Messaging (Waku) node relays other people's messages on the network, so it uses a lot " +
-                "of data. It runs only on Wi-Fi or another unmetered network unless you allow mobile data, and stops " +
-                "for the day at ${MessagingPolicy.mb(MessagingSettings.DAILY_CAP_BYTES)}.",
+            "Relays network messages, so it uses data. Runs on Wi-Fi unless mobile data is allowed, " +
+                "and stops at ${MessagingPolicy.mb(MessagingSettings.DAILY_CAP_BYTES)} a day.",
             dim = true, size = 14f,
         ))
         val prefs = NodeService.messagingPrefs(this)

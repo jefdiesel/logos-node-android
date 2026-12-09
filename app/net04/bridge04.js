@@ -19,7 +19,7 @@
   const card = document.createElement("div");
   card.className = "card"; card.id = "b4-card"; card.hidden = true;
   card.innerHTML = `<h3 id="h-b4">Get LEZ from your Logos node</h3>
-    <p class="note" style="margin-top:0">Moves Logos coins from this phone's node wallet into your LEZ account (<span class="hash" id="b4-to"></span>). The node spends whole notes, so a little more than the amount may move. LEZ adds it once the Logos block is final: minutes, sometimes hours. It can't be undone.</p>
+    <p class="note" style="margin-top:0">Moves Logos coins to your LEZ account (<span class="hash" id="b4-to"></span>). Spends whole notes, so more may move. Takes minutes or hours. It can't be undone.</p>
     <label for="b4-amt">Amount</label>
     <input id="b4-amt" type="text" inputmode="numeric" placeholder="1000000" autocomplete="off" maxlength="45">
     <label for="b4-from" style="margin-top:10px;display:block">From</label>

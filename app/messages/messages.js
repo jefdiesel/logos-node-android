@@ -257,8 +257,8 @@ window.openSettings = (...a) => {
 window.closeSettings = () => { pageCloseSettings(); nav.hidden = false; document.body.classList.add("has-nav"); setTab(tab); };
 
 // say where messages go, in the footer and in Settings > About
-const ABOUT_MESSAGES = " Messages go through the Logos Messaging node on this device to the Logos Messaging network, sealed so only the person they're for can read them. The names in your chats are checked with the name service in the background.";
-for (const id of ["footer-talk", "about-talk"]) if ($(id)) $(id).textContent = $(id).textContent.replace(/ Testnet\.$/, ABOUT_MESSAGES + " Testnet.");
+const ABOUT_MESSAGES = " Messages are sealed on this device.";
+for (const id of ["footer-talk", "about-talk"]) if ($(id) && !$(id).textContent.includes(ABOUT_MESSAGES.trim())) $(id).textContent += ABOUT_MESSAGES;
 
 // ---- the screen ----------------------------------------------------------------------------------------
 page.innerHTML = `
