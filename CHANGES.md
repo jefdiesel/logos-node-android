@@ -1,5 +1,19 @@
 # Changes
 
+## Android 0.5.57 (versionCode 68), web app 0.9.52
+
+- Connections and Pair a device restyled like the app (light/dark, cards, top bar). Order: mode, paired devices, the
+  chosen mode's card (hotspot only under Bridge, joining under Mesh only), Pair a new device, status last.
+- Each paired device: "Connected now" / "Paired, not connected", Node and Messaging each connected or not; optional
+  nickname (Rename / Remove), shown everywhere; status in plain words ("Blockchain node: 116 nodes (1 nearby: Pixel8)").
+- Pairing shows the steps left; "Scan their code" sits above the QR code. Pairing codes carry the phone model: both
+  phones need 0.5.57.
+- QR scanner: a reticle with the purpose on top, green corners + "Got it" + a tick on a read, torch, Cancel.
+- Chat: no safety-code prompt in new chats; a quiet "Compare safety code" button in the profile.
+- Native Node screen shows the last known block and the state at once while the node starts or re-checks.
+- After a restart or update the host starts its hotspot again and the joiner rejoins; a host restart needs one new scan
+  (Android gives each hotspot a new name and password).
+
 ## Android 0.5.56 (versionCode 67), web app 0.9.51
 
 - **LEZ Send is laid out as the Logos Send**: it opens right under the Send / Receive buttons, To has a **Scan** button

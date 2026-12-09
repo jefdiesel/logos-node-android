@@ -3,7 +3,7 @@
   "bip39/LICENSE": "3e5a99dd01eaf19bdbbc4146245dab4a7791569467adc03a1790d91a7163d04f",
   "bip39/english.txt": "2f5eed53a4727b4bf8880d8f3f199efc90e58503646d9ff8eff3a2ed3b24dbda",
   "bridge04.py": "d6e149b92314a95c8b6019e90a73ccd6d11f8c31821ec6fb3572a5561d3f1335",
-  "index.html": "5325ab8ad282693ef6a8d6759e495c95dfdaf48f8df4778f43221b9d0c31e16d",
+  "index.html": "0784b4211c6fb4b9a03c0aa4226eb3bedae2d39ee5b8bb82b72b6527adcbd701",
   "lez-versions.json": "11af3371a7ee4c6d123238be4a01c4a824feaf2b41f7574acc90f6d9b0f5ad8f",
   "lez04.json": "f16246396a1b50c8a353857e1830499ede00c57df6fc4bea461a1ffcdc8ae5d9",
   "lez04.py": "f162dd701716a69cf47e7db18d64d3a805f11e9cbea118613ead611da56e7a9a",
@@ -11,7 +11,7 @@
   "messages/chat-core.js": "58853c785ddce6f85bf98ff210632634275ec87089b173d14574d0d349940119",
   "messages/icon.js": "22fcd81680dffc58b3a3c21346c2498cc6864679fe6c40af31457320a6c13592",
   "messages/identity.js": "0a4943568abb6aae7a11b3555d02c4adfa1b9204322a09019afaf6541bf25445",
-  "messages/messages.js": "f7ae6a0e5ea27856638dcfb1db0e79d4e86500f3f19b9657aa8a56f81c47bf80",
+  "messages/messages.js": "408df763decfc36b99c3e8f286b21fe1e35d8e485cbe47ae1feb5a0aa9d250dd",
   "messages/msg-crypto.js": "e21c108c6e8f80dff13a69b1fb732d4b313ef9174597020fb0470658883163d0",
   "messages/noble-ciphers/LICENSE": "f36671a5487c9c5050efacb58011c37c24c55a889803cb036cf9d9a6347c1e2d",
   "messages/noble-ciphers/_arx.js": "ead142ba410404c0698bb80e0d6f77780799bb77a9e3b098cf0f9fca1c486e37",
@@ -50,7 +50,7 @@
   "net04/name04.js": "0b0354ee938cb53ad990cb6125fd1203d441fa22e2be5a8eed85ed3a921dbd29",
   "net04/net04.js": "e5e1030b68adeab4ce6c3b0bc2024d4416e885d3251f14bf0ddf8dd44eedd171",
   "net04/nft.js": "bce11ae70c4d222faee10399abfc963a93d2ea831630b66fd501f054bb2fedb0",
-  "net04/sign04.js": "77f2a092cd2edd090213217885fd1392bff3965f7052d279fcf997d26c3c686a",
+  "net04/sign04.js": "b51f3c609b4e670c23dcbb0f5e5b7f0bafcafd765ca92d538181ecae90cf6166",
   "noble-curves/LICENSE": "4f221aee6e072336700c408c68ab3b96a3fc09f6aebe6f48f1bd99e5ef13faec",
   "noble-curves/abstract/curve.js": "dbaeee3b41ff47efb76b78e14170fe4dda7c7ecdc387c402f16c5118e0bac356",
   "noble-curves/abstract/edwards.js": "f24a9c221a549a8fff259eb8f245ab0dc17679b13c532c3970d91acc4df9fffd",
@@ -64,8 +64,8 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "server.py": "31388f80dde4391aaf0e0cbf8201d79a68a69fd9e50108568957f59f3cfb0e12",
+  "server.py": "4a0971cbea3670b61cd4db8288b2a10bb2904f0bf2e33ef86b5c535c864e25d1",
   "signer04.py": "a1a55923096249627e15751cc6e435b93009b0b092f6e3037b3a580e8145e0ec"
  },
- "version": "0.9.51"
+ "version": "0.9.52"
 }
