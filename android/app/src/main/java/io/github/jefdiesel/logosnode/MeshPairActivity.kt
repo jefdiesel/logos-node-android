@@ -575,6 +575,7 @@ class MeshPairActivity : Activity() {
             .setNegativeButton("Cancel") { _, _ ->
                 notNow("Not connected. Use your own Wi-Fi, or the network of a phone in Bridge.")
             }
+            .setOnCancelListener { notNow(null) }       // Back or a tap outside: nothing scanned any more
             .setPositiveButton("Yes, it's mine") { _, _ ->
                 guarded(onDenied = { notNow(null) }) {
                     MeshWifi.setPrivateWifi(this, true)

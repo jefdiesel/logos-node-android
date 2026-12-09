@@ -13,9 +13,11 @@ import java.io.File
  *   Android 13 (the Pixel 4a): the call that takes a configuration is a system API there. Android 16's SDK
  *   (36, the Pixel 8) makes startLocalOnlyHotspotWithConfiguration public, but its public SoftApConfiguration.Builder
  *   only has build() and setChannels() (checked again 2026-12-09 in platforms/android-36: the stubs and
- *   data/api-versions.xml). The current online reference lists public setWifiSsid and setPassphrase, so a newer SDK
- *   than 36 allows them; using them needs compileSdk above 36 (and a passphrase always set: the Builder's default is an
- *   open network). Until then the phones show the host's own name (PhoneName, sent in the code), never the Wi-Fi name.
+ *   data/api-versions.xml), and AOSP main's public Wi-Fi API (packages/modules/Wifi framework/api/current.txt) still
+ *   has only those: setWifiSsid and setPassphrase are system APIs. developer.android.com's page lists them as public,
+ *   but no SDK the app can build with has them. If one ever does: compileSdk above 36, and always a passphrase (the
+ *   Builder's default is an open network). So the phones show the host's own name (PhoneName, sent in the code),
+ *   never the Wi-Fi name.
  * - So after the HOST restarts, its network comes back (this phone starts it again by itself) with new details, and
  *   the other phone has to scan the new code once. Nothing can carry the new password to it without a scan: the only
  *   channel between paired phones off the hotspot is the messaging network, and the app has no end-to-end channel

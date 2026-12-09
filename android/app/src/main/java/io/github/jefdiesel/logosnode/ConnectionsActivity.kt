@@ -481,6 +481,10 @@ class ConnectionsActivity : Activity() {
                         renderAll(st, list)
                     }
                 }
+            } else if (!NodeService.active) {
+                // the network would serve no node (and nothing would release it): refuse, plainly
+                showActual()
+                setBusy(false, "Start the node first: nearby phones connect to this phone's node.")
             } else if (MeshWifi.hasHotspotPermission(this)) {
                 startNearby()
             } else {
@@ -847,6 +851,11 @@ class ConnectionsActivity : Activity() {
         // this phone's own network: the one switch (on while up, or while Android is starting it)
         hostCard.visibility = if (v.hostCard) View.VISIBLE else View.GONE
         val starting = mesh.hostToggleStarting && hosting == null
+        // the answer to the switch may have come while this screen was away (its listener is off then): settle it
+        if (hostSwitchPending && !starting) {
+            hostSwitchPending = false
+            setBusy(false, if (hosting != null) "Nearby phones can connect to this one now." else mesh.hostToggleError)
+        }
         syncingUi = true
         hostSwitch.isChecked = hosting != null || starting
         syncingUi = false

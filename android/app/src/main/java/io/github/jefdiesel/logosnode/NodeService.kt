@@ -77,7 +77,10 @@ class NodeService : Service() {
         @Volatile var hostToggleError: String? = null
             private set
         val hostToggleStarting: Boolean get() = hostToggleInFlight
-        private val hostToggleTimeout = Runnable { hostToggleInFlight = false }
+        private val hostToggleTimeout = Runnable {
+            if (hostToggleInFlight && !MeshWifi.isHostingHotspot) hostToggleError = "Android didn't answer. Try again."
+            hostToggleInFlight = false
+        }
 
         init {
             MeshWifi.addEventListener { ev ->
@@ -91,6 +94,9 @@ class NodeService : Service() {
                         if (wasKept) mainHandler.postDelayed({ resumeIfNeeded("joined hotspot lost") }, 5_000)
                     }
                     is MeshWifi.WifiEvent.HotspotReady -> {
+                        // every hotspot start is the runtime's now (the switch or a resume; Connect to a phone never
+                        // starts one): keep whatever came up
+                        keepHostedNetwork()
                         if (resumeInFlight == MeshResumeRecord.Role.HOST) {
                             resumeDone()
                             keptHotspot.adopt(hosted = true, joined = false)
@@ -100,7 +106,6 @@ class NodeService : Service() {
                         }
                         if (hostToggleInFlight) {
                             hostToggleDone()
-                            keepHostedNetwork()
                             nodeLog.app("mesh: nearby phones can connect (hotspot started)")
                             requestSync("nearby phones can connect")
                         }
@@ -154,16 +159,20 @@ class NodeService : Service() {
          * [hostToggleError]. The caller checked the hotspot permission.
          */
         fun letNearbyPhonesConnect(on: Boolean) {
+            hostToggleError = null
+            // set at once, so a screen reading [hostToggleStarting] right after the call already sees it
+            if (on && !MeshWifi.isHostingHotspot) hostToggleInFlight = true
             mainHandler.post {
-                hostToggleError = null
                 if (on) {
                     if (MeshWifi.isHostingHotspot) {
+                        hostToggleDone()
                         keepHostedNetwork()
                         return@post
                     }
-                    if (hostToggleInFlight) return@post
-                    hostToggleInFlight = true
+                    mainHandler.removeCallbacks(hostToggleTimeout)
                     mainHandler.postDelayed(hostToggleTimeout, 60_000)
+                    // a start after a restart is already waiting for Android: its answer settles the switch too
+                    if (resumeInFlight == MeshResumeRecord.Role.HOST) return@post
                     nodeLog.app("mesh: letting nearby phones connect (starting the hotspot)")
                     MeshWifi.startHotspot(appContext)
                 } else {
