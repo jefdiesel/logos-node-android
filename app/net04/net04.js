@@ -55,14 +55,29 @@
       <div id="n4-watched"></div>
     </div>`);
   sec.hidden = false;
+  // (no heading and no paragraph about the network here: one quiet "Test" tag on the card; what the network is, and that
+  // sends are public, is under "About this LEZ account": Jef 2026-12-09, "too much blabber")
+  view.insertAdjacentHTML("beforebegin", `<style>
+.n4-acct{margin:10px 0}.n4-top{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.n4-who{margin:0 0 2px;font-size:13.5px;color:var(--dim);font-weight:600}
+.n4-big{margin:0;font-size:30px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.n4-big small{font-size:17px;font-weight:600;color:var(--dim);margin-left:6px}
+.n4-tag{flex:none;font-size:12px;font-weight:600;color:var(--dim);border:1px solid var(--line);border-radius:999px;padding:2px 9px;white-space:nowrap}
+.n4-tok{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 0 0;margin-top:10px;border-top:1px solid var(--line);font-size:15px}
+.n4-tok + .n4-tok{margin-top:9px}.n4-tok .n4-tn{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}.n4-tok .n4-tn .n4-tag{margin-left:6px;vertical-align:1px}
+.n4-tok .n4-ta{flex:none;font-variant-numeric:tabular-nums;font-weight:600;text-align:right}
+.n4-tok .n4-tag{font-size:11px;padding:1px 7px}
+.n4-when{margin:10px 0 0;font-size:13px;color:var(--dim)}
+.n4-addr{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.n4-addr .n4-nm{font-weight:650}.n4-addr .n4-sh{font-family:var(--mono);font-size:14px;color:var(--dim)}.n4-addr button{margin-left:auto;min-height:44px;padding:6px 14px;font-size:14px;font-weight:550}
+</style>`);
   view.innerHTML = `
-    <div class="tok-head n4-head"><span>LEZ 0.4</span></div>
-    <p class="note" id="n4-about">LEZ 0.4. Balances are read from the network, which is reset now and then.</p>
     <p class="msg warn" id="n4-state" role="status" hidden></p>
+    <p class="msg" id="n4-wait" role="status">Reading your LEZ wallet…</p>
     <div id="n4-accts"></div>
-    <p class="note" id="n4-private"></p>
-    <div class="row" style="margin-top:10px"><button type="button" id="n4-send">Send</button><button type="button" id="n4-recv">Receive</button></div>
-    <button type="button" class="notice" id="n4-na" role="status" hidden>Add a LEZ 0.4 account first (above).</button>`;
+    <p class="note" id="n4-private" hidden></p>
+    <div class="row" style="margin-top:10px" hidden><button type="button" id="n4-send">Send</button><button type="button" id="n4-receive">Receive</button></div>
+    <button type="button" class="notice" id="n4-na" role="status" hidden>Set up LEZ first (above).</button>
+    <p class="note" id="n4-nosign" hidden>This version of the app can't hold a LEZ wallet.</p>`;
   // its row under Tokens, next to the Logos coins; #net04 shows while it is picked (index.html's walletToken)
   // (the row: icon, name, balance; LEZ 0.4 and what it is are said in its part below, not on the row: Jef 2026-11-28)
   const row = walletToken({ id: "lez04", name: "LEZ", initials: "LEZ", panels: { top: "net04" } });
@@ -81,22 +96,29 @@
     else tokRowShow(row, "LEZ", { value: null, words: rowSays, when: "" });
   };
   drawRow();
-  $("b-eye").addEventListener("click", drawRow);          // (index.html flips balHidden first: its listener came first)
+  $("b-eye").addEventListener("click", () => { drawRow(); if (lastD) render(lastD); if (window.SIGN04 && window.SIGN04.have) window.SIGN04.have(); });   // (index.html flips balHidden first: its listener came first)
 
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const hhmm = t => {            // the time, and the date too when it isn't today
+  const hhmm = t => {            // the time ("1:29 PM"), and the date too when it isn't today
     try {
-      const d = new Date(t * 1000), tm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const d = new Date(t * 1000), tm = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       return d.toDateString() === new Date().toDateString() ? tm : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + tm;
     } catch (e) { return ""; }
   };
   const amt = v => (typeof balHidden !== "undefined" && balHidden) ? MASK : v;
 
+  // the last read, drawn again when the phone's LNS name or the eye changes
+  let lastD = null;
+  const shortId = i => { i = String(i || ""); return i.length > 12 ? i.slice(0, 4) + "…" + i.slice(-4) : i; };
+  const plainSays = t => window.SIGN04 && window.SIGN04.plain ? window.SIGN04.plain(t)
+    : String(t || "").replace(/\bLEZ 0\.4 was reset\b/g, "The test network was reset").replace(/Can't reach LEZ 0\.4/g, "Can't reach the network").replace(/\bLEZ 0\.4\b/g, "LEZ");
   function render(d) {
+    lastD = d;
     const st = $("n4-state");
-    const says = [d.reset, d.unreachable && (d.unreachable + (d.read_at ? " Last read " + hhmm(d.read_at) + "." : "")), d.tokens_error].filter(Boolean);
+    const says = [d.reset, d.unreachable && (d.unreachable + (d.read_at ? " Last read " + hhmm(d.read_at) + "." : "")), d.tokens_error].filter(Boolean).map(plainSays);
     st.hidden = !says.length; st.textContent = says.join(" ");
     $("n4-private").textContent = d.private || "";
+    $("n4-wait").hidden = true;
     // the row under Tokens: this phone's own LEZ account's balance; "—" until there is one (or it can't be read)
     const own = d.accounts.find(a => a.own), sv = window.SIGN04 && window.SIGN04.view ? window.SIGN04.view() : null;
     rowNative = own && own.status === "ok" ? own.native : own && own.status === "nothing" ? "0" : null;
@@ -105,24 +127,46 @@
       : own ? "loading" : sv && sv.deriving ? "loading" : sv && !sv.ready ? "No LEZ account yet" : d.unreachable ? "Can't reach the network" : "loading";
     drawRow();
     const box = $("n4-accts"); box.replaceChildren();
-    if (!d.accounts.length) box.append(el("p", "note", window.SIGN04 && window.SIGN04.available()
-      ? "No LEZ 0.4 account on this phone yet. Add one (above), or watch an address in Settings → Network."
-      : "No LEZ 0.4 account to show yet. Watch an address in Settings → Network."));
+    // (no wallet yet and nothing watched: the set-up card above says what to do; nothing more here)
     for (const a of d.accounts) {
-      const c = el("div", "card n4-acct");
-      c.append(el("p", "n4-who", a.own ? "This phone's LEZ account"
-        : a.earlier ? "Earlier LEZ account (made before your backup was restored)" : "Watched, view-only"));
-      const id = el("p", "hash", a.id); id.title = a.id; c.append(id);
+      const c = el("div", "card n4-acct"); c.dataset.id = a.id;
+      const top = el("div", "n4-top"), left = el("div");
+      if (!a.own) left.append(el("p", "n4-who", a.earlier ? "Earlier account (from before your backup was restored)" : "Watched, view-only"));
+      // the balance, big: LEZ first
+      if (a.status === "ok" || a.status === "nothing") {
+        const big = el("p", "n4-big", amt(a.status === "ok" ? a.native : "0")); big.append(el("small", null, "LEZ")); left.append(big);
+      } else if (a.status === "unreadable") left.append(el("p", "msg bad", "Can't read the balance right now."));
+      else left.append(el("p", "note", "Reading the balance…"));
+      top.append(left);
+      if (a === d.accounts[0]) top.append(el("span", "n4-tag", "Test"));     // (one quiet tag, on the first card only)
+      c.append(top);
+      // the other tokens, one row each: name, amount, a small "test" tag on a demo token
       if (a.status === "ok") {
-        c.append(el("p", "n4-amt", "LEZ: " + amt(a.native)));
-        for (const t of a.tokens || []) c.append(el("p", "n4-amt", t.symbol + ": " + amt(t.amount) + (t.name ? "  (" + t.name + ")" : "")));
-        if (a.other_tokens) c.append(el("p", "note", a.other_tokens + " other token(s), not bridged tokens: not shown."));
-      } else if (a.status === "nothing") c.append(el("p", "n4-amt", "Nothing on this network"));
-      else if (a.status === "unreadable") c.append(el("p", "msg bad", "Can't read this account."));
-      else c.append(el("p", "note", "Not read yet."));
-      if (a.at) c.append(el("p", "note", "As of " + hhmm(a.at) + ", LEZ 0.4"));
+        for (const t of a.tokens || []) {
+          const demo = /\(demo\)|\bdemo\b|\btest\b/i.test(t.name || ""), nm = String(t.name || t.symbol || "").replace(/\s*\(demo\)\s*/i, "").trim() || t.symbol;
+          const r = el("div", "n4-tok"), n = el("span", "n4-tn", nm);
+          if (demo) n.append(el("span", "n4-tag", "test"));
+          r.title = t.name || t.symbol || "";
+          r.append(n, el("span", "n4-ta", amt(t.amount) + " " + t.symbol));
+          c.append(r);
+        }
+        if (a.other_tokens) c.append(el("p", "note", a.other_tokens + " other token(s) not shown."));
+      }
+      if (a.at) c.append(el("p", "n4-when", "Updated " + hhmm(a.at)));
+      // the address, short, with Copy (the phone's own: its address and key as one, as Receive gives them), and the
+      // phone's LNS name if it has one
+      const ad = el("div", "n4-addr");
+      const name = a.own && sv && sv.ready && sv.account === a.id ? sv.name : "";
+      if (name) ad.append(el("span", "n4-nm", name));
+      ad.append(el("span", "n4-sh", shortId(a.id)));
+      const item = a.own && sv && sv.ready && sv.account === a.id && sv.public_key ? "Public/" + a.id + " " + sv.public_key : "Public/" + a.id;
+      const cb = copyBtn(item, "Copy"); cb.setAttribute("aria-label", "Copy the address " + shortId(a.id)); ad.append(cb);
+      c.append(ad);
       box.append(c);
     }
+    // a build without the LEZ signer (sign04.js not loaded): one line, never an empty part
+    if (!window.SIGN04) $("n4-nosign").hidden = false;
+    if (window.SIGN04 && window.SIGN04.have) window.SIGN04.have();
     watchedList(d.accounts.filter(a => !a.own).map(a => a.id));
   }
 
@@ -204,12 +248,14 @@
     busy = true;
     const g = gen;
     try {
+      // (the wallet's own state is read alongside, not after: a slow balance read never holds up Set up or Receive)
+      const s4 = window.SIGN04 ? window.SIGN04.load() : null;
       const r = await api("/api/wallet/net04");
       if (g !== gen || r.stale || $("v-open").hidden) return;     // locked or left meanwhile: nothing
       if (r.status === 401) return lockedNow();
       if (r.ok) render(r.data);
-      else $("n4-state").hidden = false, $("n4-state").textContent = r.data.error || "Can't read LEZ 0.4 now.";
-      if (window.SIGN04) await window.SIGN04.load();
+      else $("n4-wait").hidden = true, $("n4-state").hidden = false, $("n4-state").textContent = plainSays(r.data.error || "Can't read the network now.");
+      if (s4) await s4;
     } finally { busy = false; }
   }
 
@@ -235,6 +281,7 @@
     gen++;
     if (window.NFT04) window.NFT04.lock();
     if (window.SIGN04) window.SIGN04.lock();
+    lastD = null; $("n4-wait").hidden = false;
     for (const id of ["n4-accts", "n4-watch-m", "n4-state", "n4-private", "n4-watched", "n4-net-m", "n4-net-now"]) $(id).replaceChildren();
     $("n4-watch-m").className = "msg"; $("n4-net-m").className = "msg"; $("n4-state").hidden = true; $("n4-na").hidden = true;
     for (const id of ["n4-watch", "n4-net-url", "n4-net-id", "n4-net-zone", "n4-net-reg", "n4-net-nft", "n4-net-faucet"]) $(id).value = "";
@@ -264,12 +311,12 @@
   // Send / Receive: the signer's panels once the wallet is set up; until then, what stands in the way
   const na = which => {
     if (window.SIGN04 && window.SIGN04.panel(which)) { $("n4-na").hidden = true; return; }
-    $("n4-na").textContent = window.SIGN04 && window.SIGN04.available() ? "Add a LEZ 0.4 account first (above)."
-      : "This build of the app can't send on LEZ 0.4.";
+    $("n4-na").textContent = window.SIGN04 && window.SIGN04.available() ? "Set up LEZ first (above)."
+      : "This version of the app can't hold a LEZ wallet.";
     $("n4-na").hidden = false;
   };
   $("n4-send").addEventListener("click", () => na("send"));
-  $("n4-recv").addEventListener("click", () => na("recv"));
+  $("n4-receive").addEventListener("click", () => na("recv"));   // (not "n4-recv": that is the NFTs' Receive card, nft.js)
   $("n4-na").addEventListener("click", () => { if (window.SIGN04 && window.SIGN04.setup) window.SIGN04.setup(); });
   $("n4-add").addEventListener("click", async () => {
     const m = $("n4-watch-m"), v = $("n4-watch").value.trim();
@@ -292,6 +339,7 @@
   seen.observe($("v-open"), { attributes: true, attributeFilter: ["hidden"] });
   seen.observe($("page-main"), { attributes: true, attributeFilter: ["hidden"] });
   // net() stays for the files that ask it (LEZ 0.4 is the only network now)
-  window.NET04 = { render, redrawRow: () => drawRow(), lock, state: () => "LEZ 0.4 · " + host, net: () => "04", reload: () => load(true) };
+  window.NET04 = { render, redrawRow: () => drawRow(), redrawAccts: () => { if (lastD) render(lastD); },
+    own: () => (lastD && lastD.accounts.find(a => a.own)) || null, lock, state: () => "LEZ 0.4 · " + host, net: () => "04", reload: () => load(true) };
   start();
 })();

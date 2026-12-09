@@ -45,7 +45,7 @@ phone. Unofficial community work, testnet only.
   `signer04.py` (with `net04/sign04.js`) is the LEZ 0.4 signer (Android only, with `libnames04.so`; see
   `android/NAMES04.md`): the account made by itself from the node wallet's own keys (`android/KEY-DERIVATION.md`;
   key changes there need an independent review), the phone's own wallet (a new phrase) or the desktop's accounts
-  restored from its recovery phrase, then public sends, NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
+  restored from its recovery phrase, then public sends (To, Amount, a Review step that checks with `send` `check: true`, Confirm), NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
   folder and forwarder. `net04/name04.js` is Wallet settings > Names: an LNS name registered for the phone's own LEZ 0.4
   account (the signer's register job). Without the signer, LEZ 0.4 is view-only. `release.json` lists every file and its sha256: the in-app updater uses it.
 - `android/`: the Android app (Kotlin) that runs the node, the messaging node and `server.py` (in embedded
@@ -116,7 +116,7 @@ python3 tests/messaging_socket_test.py    # the messaging node over its Unix soc
 python3 tests/net04_test.py              # the LEZ 0.4 reader, apart from the money path; the network entry
 python3 tests/nft04_test.py              # NFTs: NFT states, holdings, an LNS name's NFT from its record
 python3 tests/sign04_test.py             # the LEZ 0.4 signer: restore from the phrase, sends, NFTs, the claim, Your name, the faucet
-CHROME=/path/to/chrome node tests/sign04_ui.mjs  # sending on LEZ 0.4 at 360 px (SHOTS=<folder> for screenshots)
+CHROME=/path/to/chrome node tests/sign04_ui.mjs  # the LEZ wallet's set up, Send (Review step) and Receive at 360 px, and no raw address/key or "LEZ 0.4" in view (SHOTS=<folder> for screenshots)
 node tests/nft04_test.mjs                 # the LNS name card: size rule, line breaks, what it draws
 CHROME=/path/to/chrome node tests/nft04_ui.mjs   # the NFTs screen at 360 px in headless Chrome
 CHROME=/path/to/chrome node tests/menus_ui.mjs   # the menus: the bar, Tokens | NFTs, main Settings, Wallet settings, Back, lock restore

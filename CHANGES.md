@@ -1,5 +1,26 @@
 # Changes
 
+## Unreleased (wallet-plain)
+
+- LEZ wallet in plain words (owner: "mumbo jumbo", "too much blabber"): addresses show short (`72ct…1gp3`); full
+  addresses, keys and transactions only under a closed "Details"; no "LEZ 0.4" on the Wallet (Settings and "About this
+  LEZ account" keep it); no paragraphs about the network, one quiet "Test" tag on the card.
+- The account card: the LEZ balance big first, other tokens as rows (a small "test" tag on demo ones), "Updated 1:29
+  PM", the address short with Copy, and the phone's LNS name if it has one.
+- No LEZ wallet yet: "Set up LEZ" leads (from this wallet's keys / Create new / Restore with a phrase); Send and
+  Receive are hidden until there is a wallet. If making it by itself failed, the reason is one line on the card.
+- Receive: the QR code first and big, drawn whenever Receive is open (one line instead of a blank if it can't be),
+  "Show this to the sender, or copy it.", the address short (and the LNS name), one Copy.
+- Send in steps: To ("Name or address", Scan; "To 72ct…1gp3 ✓" / "To alice"), Amount ("You have …", Max), Review
+  ("Send 12 LEZ to alice?", Confirm / Cancel: a name is looked up and the server checks the send first), then
+  "Sent 12 LEZ to alice. Confirmed." Errors in plain words (an unused address, not enough for the fee).
+- Server: `POST /api/wallet/lez04/send` takes `check: true` (validate only, nothing sent, no event logged; a name
+  nobody holds is refused: "No one has the name …"); the job keeps the
+  transaction hash and block (`job.tx`, `job.block`); the view says why the automatic setup failed (`auto_error`).
+- Fixed: the LEZ Receive button and the NFTs' Receive card shared one id, so "Receive an NFT" hid the LEZ Receive
+  button (no Receive, no QR code). The button is `#n4-receive` now.
+- The Wallet reads the LEZ wallet's state alongside the balances, not after them.
+
 ## Android 0.5.60 (versionCode 71), web app 0.9.55
 
 - Messages: sends that older versions marked "Not sent" only because the messaging node never answered (it restarts
