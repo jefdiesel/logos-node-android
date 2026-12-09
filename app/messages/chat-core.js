@@ -462,23 +462,74 @@ export class Chat {
   async mergeAddress(key, name) {
     const c = await this.lookup(name, true);
     if (c.key !== key) throw new Error(name + "'s messaging address isn't this one.");
+    await this.mutate(s => this.mergeInto(s, key, name, c.pqHash || null));
+    return convoIdOf(name);
+  }
+  /** (in a mutate) The address chat "k:<key>" becomes part of `name`'s chat: an alias, its profile's details moved over. */
+  mergeInto(s, key, name, pq = null) {
     const aid = "k:" + key, id = convoIdOf(name);
-    await this.mutate(s => {
-      s.aliases[aid] = name;
-      const from = own(s.profiles, aid) || {}, to = this.pinFirst(s, name, key, c.pqHash || null);
-      if (!to.nickname && from.nickname) to.nickname = from.nickname;
-      if (!to.note && from.note) to.note = from.note;
-      if (from.blocked) to.blocked = true;
-      if (from.checked && from.checked.key === key && !to.checked && to.keys.length && to.keys[to.keys.length - 1].key === key) {
-        to.checked = Object.assign({}, from.checked, { pq: to.keys[to.keys.length - 1].pq || null });
+    s.aliases[aid] = name;
+    const from = own(s.profiles, aid) || {}, to = this.pinFirst(s, name, key, pq);
+    if (!to.nickname && from.nickname) to.nickname = from.nickname;
+    if (from.note && from.note !== to.note) to.note = (to.note ? to.note + "\n" + from.note : from.note).slice(0, 4000);
+    if (from.blocked) to.blocked = true;
+    if (from.muted) to.muted = true;
+    if (from.checked && from.checked.key === key && !to.checked && to.keys.length && to.keys[to.keys.length - 1].key === key) {
+      to.checked = Object.assign({}, from.checked, { pq: to.keys[to.keys.length - 1].pq || null });
+    }
+    const ac = own(s.convos, aid);
+    delete s.profiles[aid]; delete s.convos[aid];
+    if (!own(s.convos, id)) s.convos[id] = { id, kind: "direct", title: name, members: [{ name }], created: Date.now() };
+    if (ac && ac.muted && !s.convos[id].muted) s.convos[id] = Object.assign({}, s.convos[id], { muted: ac.muted });
+  }
+  /**
+   * The named contact whose pinned (current) messaging address is `key`, or null: one person, one chat. With
+   * `chatOnly`, only a name that has a chat. Two names pinned to the same address with chats: null (no guessing).
+   * From the saved chats alone: no name-service read (works with no internet).
+   */
+  nameForKey(key, chatOnly = false) {
+    const sig = this.rev + ":" + Object.keys(this.store.profiles || {}).length + ":" + Object.keys(this.store.convos || {}).length;
+    if (!this.keyNames || this.keyNames.sig !== sig) {
+      const all = new Map(), withChat = new Map(), add = (m, k, pid) => m.set(k, m.has(k) ? null : pid);
+      for (const [pid, p] of Object.entries(this.store.profiles || {})) {
+        if (isAddressId(pid) || !p || !p.keys || !p.keys.length) continue;
+        const k = p.keys[p.keys.length - 1].key;
+        add(all, k, pid);
+        if (own(this.store.convos, convoIdOf(pid))) add(withChat, k, pid);
       }
-      delete s.profiles[aid]; delete s.convos[aid];
-      if (!own(s.convos, id)) s.convos[id] = { id, kind: "direct", title: name, members: [{ name }], created: Date.now() };
-    });
-    return id;
+      this.keyNames = { sig, all, withChat };
+    }
+    const m = chatOnly ? this.keyNames.withChat : this.keyNames.all;
+    if (!chatOnly && this.keyNames.withChat.has(key)) return this.keyNames.withChat.get(key);   // (the one with a chat first)
+    return m.get(key) || null;
+  }
+  /**
+   * Address chats that are a named contact's (their address is the one pinned for the name, which has a chat of its
+   * own): merged into the named chat, as Merge does, from the pin alone. Not one the user blocked (as an address)
+   * while the name isn't: that one is left for them. Returns how many were merged.
+   */
+  async mergeForks(bg = true) {
+    if (!this.storeOk) return 0;
+    const forks = [];
+    for (const [id, c] of Object.entries(this.store.convos || {})) {
+      if (!isAddressId(id) || !c || c.kind !== "direct" || own(this.store.aliases, id)) continue;
+      const key = id.slice(2), name = this.nameForKey(key, true);
+      if (!name) continue;
+      const from = this.profile(id) || {}, to = this.profile(name) || {};
+      if (from.blocked && !to.blocked) continue;
+      forks.push([key, name]);
+    }
+    if (!forks.length) return 0;
+    try { await this.mutate(s => { for (const [key, name] of forks) if (own(s.convos, "k:" + key)) this.mergeInto(s, key, name, this.pinnedPq(name)); }, bg); } catch (e) { return 0; }
+    return forks.length;
   }
   /** A message's conversation, after merges. */
-  thread(id) { const a = own(this.store.aliases, id); return a ? convoIdOf(a) : id; }
+  thread(id) {
+    const a = own(this.store.aliases, id); if (a) return convoIdOf(a);
+    // a message from an address pinned for a named contact (sent with no name: e.g. their phone offline) is theirs
+    if (isAddressId(id) && !own(this.store.convos, id)) { const n = this.nameForKey(id.slice(2), true); if (n) return convoIdOf(n); }
+    return id;
+  }
 
   // -- conversations --
   convo(id) {
@@ -506,6 +557,12 @@ export class Chat {
     if (!/^[0-9a-f]{64}$/.test(key)) throw new Error("That isn't a messaging address.");
     const aid = "k:" + key;
     if (own(this.store.aliases, aid)) return convoIdOf(own(this.store.aliases, aid));
+    const named = this.nameForKey(key);              // a named contact's address: their chat, not a second one
+    if (named) {
+      const id = convoIdOf(named);
+      if (!own(this.store.convos, id)) await this.mutate(s => { if (!own(s.convos, id)) s.convos[id] = { id, kind: "direct", title: named, members: [{ name: named }], created: Date.now() }; });
+      return id;
+    }
     await this.mutate(s => {
       this.pinFirst(s, aid, key);
       if (!own(s.convos, aid)) s.convos[aid] = { id: aid, kind: "direct", title: shortFp(key), members: [{ name: null, key }], created: Date.now() };
@@ -626,6 +683,7 @@ export class Chat {
       try { await this.lookupSoon(meName, false, true); this.failed.delete(meName); } catch (e) { this.failed.set(meName, Date.now()); }
     }
     await this.keepReadings();
+    if (await this.mergeForks()) changed = true;
     return changed;
   }
   /**
@@ -1065,7 +1123,7 @@ export class Chat {
     return states.map((st, i) => {
       if (st !== "unconfirmed") return st;
       const t = (m.to || [])[i];                     // (sends and `to` are in the same order)
-      const from = x => !t || (t.name ? x.sender === t.name : x.senderKey === t.key);
+      const from = x => !t || (t.name ? x.sender === t.name || x.senderKey === t.key : x.senderKey === t.key);
       return later.some(from) ? "sent" : st;
     });
   }

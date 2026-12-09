@@ -21,6 +21,12 @@
   lookup, "Sending…" shows at once, and a send that fails always says why on the composer. Name reads in the
   background (unknown senders, requests, queued-send checks) give up after 5 s as well, so a name service that never
   answers can't hold up syncing or a send's result.
+- **One chat per person**: a messaging address (scanned, typed or pasted in New chat) that is the address saved
+  for a named contact opens that contact's chat ("Open chat with android") instead of starting a second one; a
+  message from that address with no name (their phone couldn't read the name service) lands in the named chat; and
+  a chat already forked that way is merged into the named chat on the next sync (nickname and note kept), from the
+  saved address alone, so it works with no internet. A forked chat blocked as an address, while the name isn't, is
+  left for the user.
 - **"Sent? Not confirmed" instead of a false "Not sent"**: a send the messaging node never answers for (its runner
   restarted, as on a mesh at each network change) is no longer marked failed after 150 s. It shows grey "Sent? Not
   confirmed" with "Send again" (the receiver keeps the same message once), and turns to sent once that person writes

@@ -958,6 +958,22 @@ await waitFor("back on the list", `!document.querySelector(".ov")`);
   await js(`history.back(); true`);
   await waitFor("back on the list", `!document.querySelector(".ov")`);
 }
+// ---- one chat per person: bob's messaging address, scanned into New chat, opens the chat with bob ----
+{
+  const chatsBefore = await js(`document.querySelectorAll("#mg-rows .crow").length`);
+  await click("#mg-new");
+  // (typed here; a scan fills the field and looks it up the same way, findNow)
+  await js(`document.getElementById("mg-to").value = ${JSON.stringify("msg:" + hex(B.id.publicKey))}; document.getElementById("mg-find").requestSubmit(); true`);
+  await waitFor("bob's address in New chat: it is bob's saved address, his chat is offered", `[...document.querySelectorAll("#mg-found button")].some(b => b.textContent === "Open chat with Bob (meetup)") && document.getElementById("mg-found").innerText.includes("saved for bob")`, 15000);
+  check("no Start chat (no second chat) on offer", await js(`![...document.querySelectorAll("#mg-found button")].some(b => /Start chat/.test(b.textContent))`));
+  await shot("new-chat-known-address");
+  await js(`[...document.querySelectorAll("#mg-found button")].find(b => b.textContent === "Open chat with Bob (meetup)").click(); true`);
+  await waitFor("it opens the chat with bob", `!!document.querySelector(".ov") && document.querySelector(".ov .ov-top").innerText.includes("Bob (meetup)") && [...document.querySelectorAll(".cv-in .bub")].some(b => b.innerText.includes("sent with no name service"))`, 15000);
+  await js(`history.back(); true`);
+  await waitFor("back on the list", `!document.querySelector(".ov")`);
+  if (await js(`document.getElementById("mg-home").hidden`)) { await js(`history.back(); true`); await sleep(300); }
+  await waitFor("and no second chat in the list", `!document.getElementById("mg-home").hidden && document.querySelectorAll("#mg-rows .crow").length === ${chatsBefore}`, 10000);
+}
 // a lock clears all of it from the page (with Requests and Blocked filled in first)
 await click("#mg-me"); await stWait("Settings > Messages", "msg");
 await click("#mgs-go-blocked"); await mgsWait("Blocked", "blocked");

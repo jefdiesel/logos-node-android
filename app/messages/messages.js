@@ -657,6 +657,18 @@ $("mg-find").addEventListener("submit", async e => {
   if (addr && addr.bad) return say("bad", "That isn't a valid messaging address. Ask them to copy it again from their Messages settings.");
   if (addr) {
     if (addr.address === me.public) return say("bad", "That's your own messaging address.");
+    const named = chat.nameForKey(addr.address);     // a contact's saved address: their chat, never a second one
+    if (named) {
+      const go = el("button", { type: "button", className: "primary", textContent: "Open chat with " + chat.label(named) });
+      go.addEventListener("click", async () => {
+        go.disabled = true; go.textContent = "Opening…";
+        try { openConvo(await chat.startAddress(addr.address), true); }
+        catch (err) { go.disabled = false; go.textContent = "Open chat with " + chat.label(named); box.append(el("p", { className: "msg bad", textContent: err.message })); }
+      });
+      return box.replaceChildren(el("div", { className: "found" }, iconOf(named, 64, addr.address),
+        el("div", {}, el("b", { textContent: chat.label(named) }), el("small", { textContent: named }))),
+        el("p", { className: "msg ok", textContent: "That's the messaging address saved for " + named + ". Your chat with them is the same chat." }), go);
+    }
     const pid = "k:" + addr.address, open = chat.convo(chat.thread(pid));
     const lines = [el("div", { className: "found" }, iconOf(pid, 64),
       el("div", {}, el("b", { textContent: (chat.profile(pid) || {}).nickname || "Unnamed contact" }), el("small", { textContent: "No LNS name" })))];

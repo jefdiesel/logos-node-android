@@ -462,6 +462,43 @@ if (process.env.OLD_APP) {
   U.proc.kill(); V.proc.kill();
 }
 
+// ---- one chat per person: a named contact's address (scanned, typed or a message with no name) is their chat ----
+{
+  const X = await app(w, 8133 + PS, w.NODES[3]), Y = await app(w, 8134 + PS, w.NODES[4]);
+  await person(w, X, "xena", "717171"); await person(w, Y, "yuri", "818181");
+  const x = await chatOf(w, X), y = await chatOf(w, Y), yKey = hex(Y.id.publicKey), xKey = hex(X.id.publicKey);
+  await x.startDirect("yuri"); await y.startDirect("xena");
+  const kChats = () => Object.keys(x.store.convos).filter(id => id.startsWith("k:"));
+  // with no internet: nothing here may read the name service
+  x.lookupWait = 300; x.resolveRaw = () => Promise.reject(new Error("no route to the name service")); x.chain.clear();
+  check("yuri's address, scanned or typed into New chat: yuri's chat, not a second one (no name-service read)", await x.startAddress(yKey) === "d:yuri" && !kChats().length && x.nameForKey(yKey) === "yuri");
+  // yuri writes with no name (his phone can't read the name service, so his messages carry no name)
+  const y2 = await chatOf(w, Y); y2.me.name = null;
+  check("(yuri's page with no name: its messages come from his address)", y2.fromName() === "k:" + yKey || /^msg-|^k:/.test(y2.fromName()), y2.fromName());
+  const yid = await y2.startAddress(xKey);
+  check("(on yuri's side too: xena's address opens his chat with xena)", yid === "d:xena", yid);
+  await y2.send(yid, "yuri, with no name");
+  await until("a message from yuri's address with no name lands in the chat with yuri", async () => { await x.sync(); return x.messages("d:yuri").some(m => m.text === "yuri, with no name"); });
+  check("…no address chat made for it, nothing in Requests", !kChats().length && !x.requests().length, kChats());
+  // a chat already forked (made before this fix): an address chat for yuri's pinned address, with a nickname
+  await x.mutate(s => { s.convos["k:" + yKey] = { id: "k:" + yKey, kind: "direct", title: "Pixel8", members: [{ name: null, key: yKey }], created: Date.now() };
+    s.profiles["k:" + yKey] = x.newProfile("k:" + yKey, yKey); s.profiles["k:" + yKey].nickname = "Pixel8"; s.profiles["k:" + yKey].note = "met at the meetup"; });
+  check("(a forked chat: 'Pixel8', yuri's address)", kChats().length === 1);
+  await x.sync();
+  check("a sync merges it into yuri's chat, from the pin alone (offline): one chat, its nickname and note kept",
+    !kChats().length && x.thread("k:" + yKey) === "d:yuri" && x.profile("yuri").nickname === "Pixel8" && /met at the meetup/.test(x.profile("yuri").note) && x.conversations().filter(c => c.convo.id === "d:yuri").length === 1,
+    { k: kChats(), p: x.profile("yuri") });
+  check("…and the messages from before are in it", x.messages("d:yuri").some(m => m.text === "yuri, with no name"));
+  // a forked chat the user blocked as an address (yuri not blocked): left alone
+  const zKey = hex(MC.newKeyPair().publicKey);
+  await x.mutate(s => { s.profiles.zoe = x.newProfile("zoe", zKey); s.convos["d:zoe"] = { id: "d:zoe", kind: "direct", title: "zoe", members: [{ name: "zoe" }], created: Date.now() };
+    s.convos["k:" + zKey] = { id: "k:" + zKey, kind: "direct", title: "z", members: [{ name: null, key: zKey }], created: Date.now() };
+    s.profiles["k:" + zKey] = Object.assign(x.newProfile("k:" + zKey, zKey), { blocked: true }); });
+  await x.sync();
+  check("a forked chat blocked as an address while the name isn't: not merged (the user decides)", kChats().includes("k:" + zKey) && !x.profile("zoe").blocked);
+  X.proc.kill(); Y.proc.kill();
+}
+
 // ---- 11. the page: CSP and what's served ----
 const head = await fetch(A.base + "/"); await head.text();      // read every body: Node 20's fetch trips on unread ones
 check("the page may show inline (data:) pictures, nothing remote", head.headers.get("content-security-policy").includes("img-src 'self' data:;"));
