@@ -25,7 +25,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Process-wide Wi-Fi helper for local mesh pairing (main process):
- * - Starts/stops Android's LocalOnlyHotspot (host phone).
+ * - Starts/stops Android's LocalOnlyHotspot (host phone: "Let nearby phones connect to this one", in Bridge).
+ *   Android names it (AndroidShare_XXXX) and gives it a password; an app can't choose them on SDK 36 (MeshResume.kt).
+ *   The phones show the host's own name instead (PhoneName); the Wi-Fi name only under Details.
  * - Joins a peer's LocalOnlyHotspot via WifiNetworkSpecifier + ConnectivityManager.requestNetwork (guest phone).
  * - Tracks whether the current network is a private hotspot or user-marked private Wi-Fi (keyed on [Network]).
  * - Discovers local private IPv4 addresses and renders QR bitmaps with ZXing.
@@ -37,7 +39,8 @@ object MeshWifi {
         data class HotspotError(val message: String) : WifiEvent()
         object HotspotStopped : WifiEvent()
         data class JoinReady(val wifi: MeshQr.WifiInfo, val networkHandle: Long? = null) : WifiEvent()
-        data class JoinError(val message: String) : WifiEvent()
+        /** [unreachable]: Android found no such network (the other phone turned it off, or is out of reach). */
+        data class JoinError(val message: String, val unreachable: Boolean = false) : WifiEvent()
         object JoinLost : WifiEvent()
         object StateChanged : WifiEvent()
     }
@@ -59,6 +62,9 @@ object MeshWifi {
     @Volatile var joinedNetwork: Network? = null
         private set
     @Volatile var joinedNetworkHandle: Long? = null
+        private set
+    /** The name of the phone whose network this phone joined ("Pixel8"), as known when it joined; never the Wi-Fi name. */
+    @Volatile var joinedHostName: String? = null
         private set
 
     /** Private Wi-Fi mark keyed strictly on Android's Network object; cleared on any change of default network. */
@@ -145,9 +151,9 @@ object MeshWifi {
     /** Plain one-line explanation shown before Android's own permission dialog. */
     fun hotspotPermissionReason(): String =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            "To start a private Wi-Fi hotspot for pairing, the app needs nearby Wi-Fi devices access."
+            "To let nearby phones connect to this one, the app needs nearby Wi-Fi devices access."
         } else {
-            "To start a private Wi-Fi hotspot for pairing, Android requires location access on this version."
+            "To let nearby phones connect to this one, Android requires location access on this version."
         }
 
     fun hasHotspotPermission(context: Context): Boolean =
@@ -162,7 +168,7 @@ object MeshWifi {
     fun startHotspot(context: Context) {
         val app = context.applicationContext
         if (!hasHotspotPermission(app)) {
-            notifyEvent(WifiEvent.HotspotError("Permission is needed to start a private hotspot."))
+            notifyEvent(WifiEvent.HotspotError("Permission is needed to let nearby phones connect."))
             return
         }
         synchronized(lock) {
@@ -194,7 +200,7 @@ object MeshWifi {
                         val info = extractCredentials(reservation)
                         if (info == null) {
                             try { reservation.close() } catch (_: Exception) {}
-                            notifyEvent(WifiEvent.HotspotError("Hotspot started, but its name or password could not be read."))
+                            notifyEvent(WifiEvent.HotspotError("Started, but Android didn't give the network's details. Try again."))
                             return
                         }
                         synchronized(lock) {
@@ -223,12 +229,12 @@ object MeshWifi {
                     override fun onFailed(reason: Int) {
                         val msg = when (reason) {
                             WifiManager.LocalOnlyHotspotCallback.ERROR_NO_CHANNEL ->
-                                "Couldn't start hotspot: no Wi-Fi channel available."
+                                "Couldn't let nearby phones connect: no Wi-Fi channel is free."
                             WifiManager.LocalOnlyHotspotCallback.ERROR_TETHERING_DISALLOWED ->
-                                "Couldn't start hotspot: hotspot is disallowed on this phone."
+                                "Couldn't let nearby phones connect: this phone doesn't allow a hotspot."
                             WifiManager.LocalOnlyHotspotCallback.ERROR_INCOMPATIBLE_MODE ->
-                                "Couldn't start hotspot: turn off mobile hotspot or Wi-Fi sharing first."
-                            else -> "Couldn't start private hotspot (error $reason)."
+                                "Couldn't let nearby phones connect: turn off the phone's own hotspot or Wi-Fi sharing first."
+                            else -> "Couldn't let nearby phones connect (error $reason)."
                         }
                         notifyEvent(WifiEvent.HotspotError(msg))
                     }
@@ -236,9 +242,9 @@ object MeshWifi {
                 main,
             )
         } catch (_: SecurityException) {
-            notifyEvent(WifiEvent.HotspotError("Permission refused for starting a private hotspot."))
+            notifyEvent(WifiEvent.HotspotError("Permission refused: nearby phones can't connect."))
         } catch (e: Exception) {
-            notifyEvent(WifiEvent.HotspotError("Couldn't start private hotspot: ${e.message ?: e.javaClass.simpleName}."))
+            notifyEvent(WifiEvent.HotspotError("Couldn't let nearby phones connect: ${e.message ?: e.javaClass.simpleName}."))
         }
     }
 
@@ -276,17 +282,19 @@ object MeshWifi {
     /**
      * Joins a peer's LocalOnlyHotspot using WifiNetworkSpecifier + ConnectivityManager.requestNetwork.
      * Reports result through registered [WifiEvent] listeners (never captures Activity callbacks).
+     * [hostName]: the other phone's name, for "Connected to Pixel8's network" ([joinedHostName]).
      */
     fun joinHotspot(
         context: Context,
         wifi: MeshQr.WifiInfo,
+        hostName: String? = null,
     ) {
         val app = context.applicationContext
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             notifyEvent(
                 WifiEvent.JoinError(
-                    "Android 9 can't join a hotspot automatically. Connect both devices to the same private Wi-Fi " +
-                        "in Android settings, mark it private on Connections, then scan again."
+                    "Android 9 can't join the other phone's network by itself. Put both phones on your own Wi-Fi " +
+                        "in Android settings, then scan again."
                 )
             )
             return
@@ -322,6 +330,7 @@ object MeshWifi {
                     if (joinedCallback !== this) return
                     prevHandle = joinedNetworkHandle
                     joinedWifi = wifi
+                    joinedHostName = hostName?.trim()?.takeIf { it.isNotEmpty() }
                     joinedNetwork = network
                     joinedNetworkHandle = nextHandle
                 }
@@ -341,6 +350,7 @@ object MeshWifi {
                         prevHandle = joinedNetworkHandle
                         joinedCallback = null
                         joinedWifi = null
+                        joinedHostName = null
                         joinedNetwork = null
                         joinedNetworkHandle = null
                     } else {
@@ -354,7 +364,8 @@ object MeshWifi {
                 if (done.compareAndSet(false, true)) {
                     notifyEvent(
                         WifiEvent.JoinError(
-                            "Couldn't join hotspot \"${wifi.ssid}\". Check that the other device's hotspot is on."
+                            "Couldn't join the other phone's network. Check that it still lets nearby phones connect.",
+                            unreachable = true,
                         )
                     )
                 }
@@ -368,6 +379,7 @@ object MeshWifi {
                     prevHandle = if (joinedCallback === this) joinedNetworkHandle else null
                     if (joinedCallback === this) {
                         joinedWifi = null
+                        joinedHostName = null
                         joinedNetwork = null
                         joinedNetworkHandle = null
                     }
@@ -394,6 +406,7 @@ object MeshWifi {
                     prevHandle = joinedNetworkHandle
                     joinedCallback = null
                     joinedWifi = null
+                    joinedHostName = null
                     joinedNetwork = null
                     joinedNetworkHandle = null
                 } else {
@@ -404,7 +417,7 @@ object MeshWifi {
                 notifyNetworkHandleChanged(null)
             }
             if (done.compareAndSet(false, true)) {
-                notifyEvent(WifiEvent.JoinError("Couldn't request hotspot Wi-Fi: ${e.message ?: e.javaClass.simpleName}."))
+                notifyEvent(WifiEvent.JoinError("Couldn't ask Android to join the other phone's network: ${e.message ?: e.javaClass.simpleName}."))
             }
         }
     }
@@ -419,6 +432,7 @@ object MeshWifi {
             wasActive = joinedCallback != null || joinedWifi != null || joinedNetwork != null || joinedNetworkHandle != null
             joinedCallback = null
             joinedWifi = null
+            joinedHostName = null
             joinedNetwork = null
             joinedNetworkHandle = null
         }

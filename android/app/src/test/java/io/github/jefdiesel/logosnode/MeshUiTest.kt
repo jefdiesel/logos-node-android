@@ -11,7 +11,7 @@ import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 
 /**
- * 0.5.57's Connections / Pair a device words, the per-mode cards, nicknames, the resume-after-restart decisions, the
+ * 0.5.57's Connections / Connect to a phone words, the per-mode cards, nicknames, the resume-after-restart decisions, the
  * scanner's purpose line and the Node screen's last known height (Jef 2026-12-09).
  */
 class MeshUiTest {
@@ -171,29 +171,29 @@ class MeshUiTest {
     // ---- which cards each mode shows ----
 
     @Test fun perModeCards() {
-        // Bridge hosts: the hotspot card with Start; join card only if it is on another's hotspot
+        // Bridge: the one switch "Let nearby phones connect to this one"; the Network card only while on another's
         MeshCards.visible(MeshMode.BRIDGE, hosting = false, joined = false, onWifi = true).let {
-            assertTrue(it.hostCard); assertTrue(it.hostStart); assertFalse(it.joinCard); assertTrue(it.privateWifi)
+            assertTrue(it.hostCard); assertFalse(it.joinCard); assertTrue(it.privateWifi)
         }
         MeshCards.visible(MeshMode.BRIDGE, hosting = true, joined = false, onWifi = true).let {
             assertTrue(it.hostCard); assertFalse(it.privateWifi)
         }
-        // Mesh only: the join side, never a Start; Stop only while it already hosts one
+        // Mesh only: no switch, unless it is still on from before (so it can be turned off); no join card until joined
         MeshCards.visible(MeshMode.MESH_ONLY, hosting = false, joined = false, onWifi = false).let {
-            assertFalse(it.hostCard); assertFalse(it.hostStart); assertTrue(it.joinCard); assertFalse(it.privateWifi)
+            assertFalse(it.hostCard); assertFalse(it.joinCard); assertFalse(it.privateWifi)
         }
         MeshCards.visible(MeshMode.MESH_ONLY, hosting = true, joined = false, onWifi = true).let {
-            assertTrue(it.hostCard); assertFalse(it.hostStart)
+            assertTrue(it.hostCard)
         }
         MeshCards.visible(MeshMode.MESH_ONLY, hosting = false, joined = true, onWifi = true).let {
             assertTrue(it.joinCard); assertFalse(it.privateWifi)
         }
-        // Online: nothing local, apart from closing what is still up
+        // Online: nothing local, apart from turning off or leaving what is still up
         MeshCards.visible(MeshMode.ONLINE, hosting = false, joined = false, onWifi = true).let {
-            assertFalse(it.hostCard); assertFalse(it.hostStart); assertFalse(it.joinCard); assertFalse(it.privateWifi)
+            assertFalse(it.hostCard); assertFalse(it.joinCard); assertFalse(it.privateWifi)
         }
         MeshCards.visible(MeshMode.ONLINE, hosting = true, joined = true, onWifi = true).let {
-            assertTrue(it.hostCard); assertFalse(it.hostStart); assertTrue(it.joinCard)
+            assertTrue(it.hostCard); assertTrue(it.joinCard)
         }
     }
 
@@ -205,7 +205,12 @@ class MeshUiTest {
         assertEquals("1 Show your code ✓ · 2 Scan theirs ✓ · 3 Connecting…", PairSteps.line(PairSteps.State(codeReady = true, scanned = true, connecting = true)))
         assertEquals("1 Show your code ✓ · 2 Scan theirs ✓ · 3 Connected ✓", PairSteps.line(PairSteps.State(codeReady = true, scanned = true, connected = true)))
         assertEquals("Let the other phone scan your code, then scan theirs.", PairSteps.next(PairSteps.State(codeReady = true, scanned = false)))
-        assertTrue(PairSteps.next(PairSteps.State(codeReady = false, scanned = false)).startsWith("Waiting for this phone's code"))
+        // a phone with no network yet scans first: its own code shows once it joined the other's network
+        assertTrue(PairSteps.next(PairSteps.State(codeReady = false, scanned = false)).startsWith("Scan the other phone's code"))
+        assertTrue(PairSteps.next(PairSteps.State(codeReady = false, scanned = true)).startsWith("Waiting for this phone's code"))
+        // a phone paired before reconnects
+        assertEquals("1 Show your code ✓ · 2 Scan theirs ✓ · 3 Reconnecting…", PairSteps.line(PairSteps.State(codeReady = true, scanned = true, connecting = true, reconnect = true)))
+        assertEquals("1 Show your code ✓ · 2 Scan theirs ✓ · 3 Reconnected ✓", PairSteps.line(PairSteps.State(codeReady = true, scanned = true, connected = true, reconnect = true)))
         assertTrue(PairSteps.next(PairSteps.State(codeReady = true, scanned = true, connected = true)).startsWith("Done."))
     }
 
@@ -241,7 +246,7 @@ class MeshUiTest {
         fun d(mode: MeshMode, rec: MeshResumeRecord?, hosting: Boolean = false, joined: Boolean = false, perm: Boolean = true, inFlight: Boolean = false) =
             MeshResumePlan.decide(mode, rec, hosting, joined, perm, inFlight)
         assertEquals(MeshResumePlan.Action.None, d(MeshMode.BRIDGE, null))
-        // the host starts its hotspot again by itself, in either mesh mode
+        // the host starts its network again by itself, in either mesh mode
         assertEquals(MeshResumePlan.Action.StartHotspot, d(MeshMode.BRIDGE, host))
         assertEquals(MeshResumePlan.Action.StartHotspot, d(MeshMode.MESH_ONLY, host))
         assertEquals(MeshResumePlan.Action.None, d(MeshMode.BRIDGE, host, hosting = true))
@@ -263,21 +268,25 @@ class MeshUiTest {
         // the joiner after its host restarted: exactly one plain line naming the host
         val failed = MeshResumePlan.afterJoinFailed(joiner)
         assertTrue(failed.needsScan)
-        assertEquals("Scan Pixel8's new code to reconnect.", l(failed, MeshMode.MESH_ONLY))
-        assertEquals("Scan the other phone's new code to reconnect.", l(failed.copy(peer = ""), MeshMode.MESH_ONLY))
-        assertEquals("Joining Pixel8's hotspot again…", l(joiner, MeshMode.MESH_ONLY, inFlight = true))
+        assertEquals("Scan Pixel8's new code to reconnect (Connect to a phone).", l(failed, MeshMode.MESH_ONLY))
+        assertEquals("Scan the other phone's new code to reconnect (Connect to a phone).", l(failed.copy(peer = ""), MeshMode.MESH_ONLY))
+        assertEquals("Joining Pixel8's network again…", l(joiner, MeshMode.MESH_ONLY, inFlight = true))
         assertNull(l(joiner, MeshMode.MESH_ONLY, joined = true))
-        // the host after it started its hotspot again
+        // the host after it started its network again
         val restarted = MeshResumePlan.afterHotspotRestarted(host, 9L)
         assertTrue(restarted.restarted)
-        assertEquals("Hotspot started again with a new code. Let Pixel4a scan it to reconnect.", l(restarted, hosting = true))
-        assertEquals("To reconnect Pixel4a, open Pair a new device and start the hotspot.", l(host, perm = false))
-        assertEquals("Couldn't start the hotspot again by itself. Open Pair a new device and start it.", l(host, failed = true))
+        assertEquals("Nearby phones can connect again, with a new code. Let Pixel4a scan it to reconnect.", l(restarted, hosting = true))
+        assertEquals("To reconnect Pixel4a, turn on \"Let nearby phones connect to this one\".", l(host, perm = false))
+        assertEquals("Couldn't let nearby phones connect again by itself. Turn \"Let nearby phones connect to this one\" on again.", l(host, failed = true))
+        // the switch turned on with no phone through it yet: nobody to name, nothing to rescan
+        val switchedOn = host.copy(peer = "")
+        assertNull(l(MeshResumePlan.afterHotspotRestarted(switchedOn, 9L), hosting = true))
+        assertEquals("To let nearby phones connect again, turn on \"Let nearby phones connect to this one\".", l(switchedOn, perm = false))
         // nothing left once the paired phone is back, or in Online
         assertNull(l(restarted, hosting = true, connected = true))
         assertNull(l(failed, MeshMode.ONLINE))
         assertNull(l(null))
-        // what a pairing that kept its hotspot remembers
+        // what a connection that kept a network remembers
         assertEquals(MeshResumeRecord.Role.HOST, MeshResumePlan.afterPairing(true, null, "Pixel4a", 1L)!!.role)
         assertEquals(wifi, MeshResumePlan.afterPairing(false, wifi, "Pixel8", 1L)!!.wifi)
         assertNull(MeshResumePlan.afterPairing(false, null, "x", 1L))
@@ -285,7 +294,7 @@ class MeshUiTest {
         val rec = MeshResumePlan.afterPairing(false, wifi, "Pixel 8", 1L, peerNode = NODE_A)!!.copy(needsScan = true)
         assertEquals(rec, MeshResumeRecord.fromJson(rec.toJson()))
         val named = MeshResumePlan.named(rec, listOf(pixel8.copy(label = "Kitchen phone")))
-        assertEquals("Scan Kitchen phone's new code to reconnect.", l(named, MeshMode.MESH_ONLY))
+        assertEquals("Scan Kitchen phone's new code to reconnect (Connect to a phone).", l(named, MeshMode.MESH_ONLY))
         assertEquals(rec, MeshResumePlan.named(rec, emptyList()))           // unpaired since: the saved name
     }
 

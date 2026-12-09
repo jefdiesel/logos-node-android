@@ -25,15 +25,18 @@ import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * "Pair a device" screen: mutual QR pairing over a private hotspot or private Wi-Fi, in the app's look (AppLook).
- * Top to bottom: the step line ("1 Show your code ✓ · 2 Scan theirs · 3 Connect", PairSteps) and what is left, the
- * Scan button (the main action, above the code), the result, this phone's code, its optional LNS name, and the hotspot
- * (started here only in Bridge, MeshCards; Stop whenever this phone hosts one). Peer ids only behind "Details".
+ * "Connect to a phone": the one way two phones connect (Jef 2026-12-09: "make one connect button for all"), in the
+ * app's look (AppLook). Top to bottom: the step line ("1 Show your code ✓ · 2 Scan theirs · 3 Connect", PairSteps) and
+ * what is left, the Scan button (the main action, above the code), the result, this phone's code (with the name the
+ * other phone will see) and its optional LNS name, and one line about the network this phone is on. Peer ids and Wi-Fi
+ * names only behind "Details".
  *
- * One phone starts a LocalOnlyHotspot (putting its SSID/password in its QR) or both share a Wi-Fi
- * marked private. Both phones show their QR and scan each other's (reusing ScanActivity).
- * After scanning, the app dials both nodes and saves the pair ONLY once the scanned peer ids appear
- * in the connected-peer lists. Uses the process-wide [NodeService.mesh] singleton.
+ * Both phones show their code and scan each other's (ScanActivity). What the scanned code holds decides what happens
+ * (ConnectPlan): it carries the other phone's network ("Let nearby phones connect to this one", Bridge) → join it; both
+ * already on one private network → connect there; on an ordinary Wi-Fi → ask once whether it is the person's own; a
+ * phone paired before → just reconnect. The app dials both nodes and saves the pair ONLY once the scanned peer ids
+ * appear in the connected-peer lists. This screen never starts a hotspot: the switch for that lives on Connections and
+ * in the node's service (MeshRuntime.letNearbyPhonesConnect). Uses the process-wide [NodeService.mesh] singleton.
  */
 class MeshPairActivity : Activity() {
 
@@ -53,17 +56,19 @@ class MeshPairActivity : Activity() {
     private lateinit var stepView: TextView
     private lateinit var nextView: TextView
     private lateinit var detailsButton: Button
-    private lateinit var hotspotCard: LinearLayout
     @Volatile private var codeReady = false
     private var scanned = false
     private var connected = false
+    /** The scanned phone was paired before (it reconnects), and its name as this phone shows it (PhoneName). */
+    private var reconnecting = false
+    @Volatile private var targetName: String = PhoneName.OTHER
     private val controls = mutableListOf<View>()
     private var dialog: AlertDialog? = null
 
     private lateinit var nameInput: EditText
     private lateinit var updateQrButton: Button
-    private lateinit var hotspotStatusView: TextView
-    private lateinit var hotspotButton: Button
+    private lateinit var networkView: TextView
+    private lateinit var codeNameView: TextView
     private lateinit var qrImage: ImageView
     private lateinit var qrCaptionView: TextView
     private lateinit var scanButton: Button
@@ -74,8 +79,6 @@ class MeshPairActivity : Activity() {
     private val networkLock = Object()
     private var busy = false
     private var launchingChild = false
-    private var startingHotspotHere = false
-    private var startedHotspotHere = false
     private var joiningHotspotHere = false
     private var joinedHotspotHere = false
     private var pendingJoinPayload: MeshQr.Payload? = null
@@ -84,52 +87,9 @@ class MeshPairActivity : Activity() {
 
     private val wifiEventListener: (MeshWifi.WifiEvent) -> Unit = { event ->
         when (event) {
-            is MeshWifi.WifiEvent.HotspotReady -> {
-                val ours = synchronized(networkLock) {
-                    if (!startingHotspotHere) false
-                    else {
-                        startingHotspotHere = false
-                        startedHotspotHere = true
-                        true
-                    }
-                }
-                if (ours && !isFinishing && !isDestroyed) {
-                    hotspotButton.isEnabled = !busy
-                    hotspotButton.text = "Stop hotspot"
-                    resultView.text = "Hotspot \"${event.wifi.ssid}\" is ready. Let the other phone scan your code."
-                    runIo { refreshOwnQr() }
-                }
-            }
-            is MeshWifi.WifiEvent.HotspotError -> {
-                val ours = synchronized(networkLock) {
-                    if (!startingHotspotHere) false
-                    else {
-                        startingHotspotHere = false
-                        startedHotspotHere = false
-                        true
-                    }
-                }
-                if (ours && !isFinishing && !isDestroyed) {
-                    hotspotButton.isEnabled = !busy
-                    hotspotButton.text = START_HOTSPOT
-                    resultView.text = event.message
-                }
-            }
-            MeshWifi.WifiEvent.HotspotStopped -> {
-                val wasOurs = synchronized(networkLock) {
-                    val w = startedHotspotHere || startingHotspotHere
-                    startedHotspotHere = false
-                    startingHotspotHere = false
-                    w
-                }
-                if (!isFinishing && !isDestroyed) {
-                    if (wasOurs && !busy) {
-                        hotspotButton.isEnabled = true
-                        hotspotButton.text = START_HOTSPOT
-                        resultView.text = "Android stopped the hotspot."
-                    }
-                    runIo { refreshOwnQr() }
-                }
+            // this phone's own network (the switch on Connections) came or went: its code carries it or not
+            is MeshWifi.WifiEvent.HotspotReady, is MeshWifi.WifiEvent.HotspotError, MeshWifi.WifiEvent.HotspotStopped -> {
+                if (!isFinishing && !isDestroyed) runIo { refreshOwnQr() }
             }
             is MeshWifi.WifiEvent.JoinReady -> {
                 val payload = synchronized(networkLock) {
@@ -144,7 +104,7 @@ class MeshPairActivity : Activity() {
                 if (payload != null && !isFinishing && !isDestroyed) {
                     val targetHandle = event.networkHandle ?: MeshWifi.joinedNetworkHandle
                     runIo {
-                        waitAndConnectAfterHotspotJoin(payload, targetHandle, event.wifi.ssid)
+                        waitAndConnectAfterHotspotJoin(payload, targetHandle)
                     }
                 }
             }
@@ -159,7 +119,10 @@ class MeshPairActivity : Activity() {
                 if (wasJoining) {
                     MeshWifi.leaveHotspot(applicationContext)
                     if (!isFinishing && !isDestroyed) {
-                        setPairingBusy(false, event.message)
+                        setPairingBusy(false, if (event.unreachable) {
+                            "Couldn't join ${PhoneName.network(targetName)}. Check that it still lets nearby phones " +
+                                "connect, then scan its code again (it gets a new code each time that is turned on)."
+                        } else event.message)
                     }
                 }
             }
@@ -194,26 +157,22 @@ class MeshPairActivity : Activity() {
         setContentView(root)
         renderSteps()
         MeshWifi.addEventListener(wifiEventListener)
-        // opened from Connections' "Start hotspot" or "Scan its code": do that at once (once, not on recreation)
-        val startHotspot = savedInstanceState == null && intent?.getBooleanExtra(EXTRA_START_HOTSPOT, false) == true
-        val scanNow = savedInstanceState == null && intent?.getBooleanExtra(EXTRA_SCAN, false) == true
+        val firstOpen = savedInstanceState == null
         runIo {
             val screen = gate.enter()
-            main.post {
-                show(screen)
-                if (screen == NodeGate.Screen.FULL) {
-                    if (startHotspot && !MeshWifi.isHostingHotspot) onHotspotButton()
-                    else if (scanNow) onScanButton()
-                }
+            main.post { show(screen) }
+            if (screen == NodeGate.Screen.FULL) {
+                refreshOwnQr()
+                // paired phones already on a shared network reconnect by themselves: try them now, no scan needed
+                if (firstOpen) NodeService.requestMeshSync(applicationContext, "connect screen opened")
             }
-            if (screen == NodeGate.Screen.FULL) refreshOwnQr()
         }
     }
 
     /** The step line and what is left (PairSteps), from where pairing stands now. */
     private fun renderSteps() {
         if (!::stepView.isInitialized) return
-        val st = PairSteps.State(codeReady = codeReady, scanned = scanned, connecting = busy && scanned, connected = connected)
+        val st = PairSteps.State(codeReady = codeReady, scanned = scanned, connecting = busy && scanned, connected = connected, reconnect = reconnecting)
         stepView.text = PairSteps.line(st)
         nextView.text = PairSteps.next(st)
         stepView.contentDescription = PairSteps.line(st).replace(" ✓", " done").replace(" · ", ". ") + ". " + PairSteps.next(st)
@@ -250,7 +209,7 @@ class MeshPairActivity : Activity() {
         // never on recreation, and never touching networks handed over to MeshRuntime after a pair).
         if (isFinishing) {
             // Closing the screen while joining (or just joined) the hotspot of a phone that is ALREADY paired is a
-            // rejoin (its hotspot got a new code): hand the join to the service, which finishes the connection,
+            // rejoin (its network got a new code): hand the join to the service, which finishes the connection,
             // instead of dropping back to the house Wi-Fi (seen live 2026-12-09: Back 3 s after the join left it).
             val keepFor: MeshQr.Payload? = synchronized(networkLock) {
                 val p = joinTargetPayload
@@ -262,7 +221,7 @@ class MeshPairActivity : Activity() {
                 } else null
             }
             if (keepFor != null) {
-                mesh.adoptPairingNetwork(hosted = false, joined = true, peer = keepFor.name ?: "", peerNode = keepFor.nodeId)
+                mesh.adoptPairingNetwork(hosted = false, joined = true, peer = PhoneName.forCode(keepFor, mesh.pairedStore.list()), peerNode = keepFor.nodeId)
                 NodeService.requestMeshSync(applicationContext, "rejoined a paired phone's hotspot")
             }
             releasePairingNetworks("pairing screen closed")
@@ -300,35 +259,18 @@ class MeshPairActivity : Activity() {
         }
     }
 
+    /** Leaves a network THIS screen joined (never this phone's own: that is the switch on Connections). */
     private fun releasePairingNetworks(reason: String) {
-        val stopPendingHotspot: Boolean
-        val stopStartedHotspot: Boolean
         val leaveJoinedHotspot: Boolean
         synchronized(networkLock) {
-            stopPendingHotspot = startingHotspotHere
-            stopStartedHotspot = startedHotspotHere
             leaveJoinedHotspot = joiningHotspotHere || joinedHotspotHere
-            startingHotspotHere = false
-            startedHotspotHere = false
             joiningHotspotHere = false
             joinedHotspotHere = false
             pendingJoinPayload = null
             joinTargetPayload = null
         }
-        var released = false
         if (leaveJoinedHotspot) {
             MeshWifi.leaveHotspot(applicationContext)
-            released = true
-        }
-        if (stopPendingHotspot) {
-            MeshWifi.cancelPendingHotspot()
-            released = true
-        }
-        if (stopStartedHotspot) {
-            MeshWifi.stopHotspot()
-            released = true
-        }
-        if (released) {
             NodeService.requestMeshSync(applicationContext, reason)
         }
     }
@@ -399,7 +341,7 @@ class MeshPairActivity : Activity() {
         val p = look.p
         val dp = resources.displayMetrics.density
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(look.bar("Pair a device") { finish() }, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        root.addView(look.bar(TITLE) { finish() }, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(look.dp(16), look.dp(12), look.dp(16), look.dp(32))
@@ -407,7 +349,7 @@ class MeshPairActivity : Activity() {
         fun control(v: View, lp: LinearLayout.LayoutParams = LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP)) =
             v.also { controls += it; content.addView(it, lp) }
 
-        lockedNote = look.body("The wallet is locked, so pairing is hidden. Go back and unlock the wallet to pair a device.")
+        lockedNote = look.body("The wallet is locked, so connecting is hidden. Go back and unlock the wallet to connect a phone.")
             .apply { visibility = View.GONE }.also { content.addView(it) }
 
         // the steps, then the main action (Scan) above the code
@@ -427,6 +369,7 @@ class MeshPairActivity : Activity() {
         // this phone's code
         val codeCard = look.card().also { control(it, look.cardParams(topDp = 10)) }
         codeCard.addView(look.heading("Your code"))
+        codeNameView = look.body(size = 15f).also { codeCard.addView(it) }
         codeCard.addView(look.body("The other phone scans this. Both phones scan each other; nothing is saved until they connect.", dim = true, size = 14f))
         val qrSize = (240 * dp).toInt()
         qrImage = ImageView(this).apply {
@@ -460,19 +403,15 @@ class MeshPairActivity : Activity() {
         nameRow.addView(updateQrButton, LinearLayout.LayoutParams(AppLook.WRAP, AppLook.WRAP).apply { marginStart = look.dp(8) })
         codeCard.addView(nameRow, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
 
-        // the hotspot: started here only in Bridge (MeshCards); Stop whenever this phone hosts one
-        hotspotCard = look.card().also { control(it, look.cardParams()) }
-        hotspotCard.addView(look.heading("Hotspot"))
-        hotspotStatusView = look.body().also { hotspotCard.addView(it) }
-        hotspotButton = look.secondary(START_HOTSPOT).apply {
-            visibility = View.GONE                         // shown once refreshOwnQr knows the mode (Start: Bridge only)
-            setOnClickListener { onHotspotButton() }
-        }
-            .also { hotspotCard.addView(it, look.buttonParams()) }
+        // where this phone is: one line (the switch for this phone's own network is on Connections, under Bridge)
+        val networkCard = look.card().also { control(it, look.cardParams()) }
+        networkCard.addView(look.heading("Network"))
+        networkView = look.body().also { networkCard.addView(it) }
 
         control(look.body(
-            "Pair over a private hotspot (one phone in Bridge hosts it) or a Wi-Fi you marked private in Connections. " +
-                "When a phone starts its hotspot again it has a new name, so the other phone scans its new code once.",
+            "Phones connect over the network of a phone in Bridge (\"${ConnectPlan.LET_NEARBY}\", in Connections) or " +
+                "over your own Wi-Fi. When that phone turns it on again, Android gives its network new details, so scan " +
+                "its new code once.",
             dim = true, size = 13f,
         ))
         root.addView(ScrollView(this).apply {
@@ -499,61 +438,6 @@ class MeshPairActivity : Activity() {
                 updateQrButton.text = "Update QR"
             }
         }
-    }
-
-    private fun onHotspotButton() {
-        if (busy) return
-        val wasHosting = MeshWifi.isHostingHotspot
-        hotspotButton.isEnabled = false
-        hotspotButton.text = if (wasHosting) "Stopping…" else "Opening…"
-        guarded(
-            onDenied = {
-                hotspotButton.isEnabled = !busy
-                hotspotButton.text = if (MeshWifi.isHostingHotspot) "Stop hotspot" else START_HOTSPOT
-            },
-        ) {
-            if (MeshWifi.isHostingHotspot) {
-                synchronized(networkLock) {
-                    startingHotspotHere = false
-                    startedHotspotHere = false
-                }
-                mesh.forgetResume("hotspot stopped by the person")
-                mesh.clearKeptPairingNetwork(hosted = true, joined = false)
-                MeshWifi.stopHotspot()
-                NodeService.requestMeshSync(applicationContext, "hotspot stopped")
-                hotspotButton.isEnabled = !busy
-                hotspotButton.text = START_HOTSPOT
-                resultView.text = "Hotspot stopped."
-                runIo { refreshOwnQr() }
-                return@guarded
-            }
-            if (MeshWifi.hasHotspotPermission(this)) {
-                startHotspotNow()
-            } else {
-                hotspotButton.isEnabled = !busy
-                hotspotButton.text = START_HOTSPOT
-                dialog?.dismiss()
-                dialog = look.show(AlertDialog.Builder(this)
-                    .setMessage(MeshWifi.hotspotPermissionReason())
-                    .setPositiveButton("Continue") { _, _ ->
-                        launchingChild = true
-                        requestPermissions(arrayOf(MeshWifi.hotspotPermission()), REQ_HOTSPOT_PERM)
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .create())
-            }
-        }
-    }
-
-    private fun startHotspotNow() {
-        if (isFinishing || isDestroyed) return
-        synchronized(networkLock) {
-            startingHotspotHere = true
-        }
-        hotspotButton.isEnabled = false
-        hotspotButton.text = "Starting hotspot…"
-        resultView.text = "Starting the hotspot…"
-        MeshWifi.startHotspot(applicationContext)
     }
 
     private fun onScanButton() {
@@ -606,10 +490,6 @@ class MeshPairActivity : Activity() {
         if (isFinishing || isDestroyed) return
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         when (requestCode) {
-            REQ_HOTSPOT_PERM -> {
-                if (granted) startHotspotNow()
-                else resultView.text = "Hotspot permission was refused. Allow it in Android settings to host a pairing hotspot."
-            }
             REQ_CAMERA_PERM -> {
                 if (granted) openScanner()
                 else resultView.text = QrScan.CAMERA_OFF
@@ -633,42 +513,82 @@ class MeshPairActivity : Activity() {
     private fun handleScannedQr(raw: String) {
         val parsed = MeshQr.decode(raw)
         if (parsed is MeshQr.ParseResult.Error) {
-            resultView.text = "Could not read pairing QR: ${parsed.reason}"
+            resultView.text = "Could not read that code: ${parsed.reason}"
             return
         }
         val payload = (parsed as MeshQr.ParseResult.Ok).payload
-        if (myNodeId != null && payload.nodeId == myNodeId) {
-            resultView.text = "That is this phone's own code. Scan the other phone's instead."
-            return
+        // what the code holds decides what happens (ConnectPlan): the person never picks join, pair or reconnect
+        val plan = ConnectPlan.decide(
+            payload = payload,
+            myNodeId = myNodeId,
+            paired = mesh.pairedStore.list(),
+            here = ConnectPlan.Here(
+                hosting = MeshWifi.isHostingHotspot,
+                joinedSsid = MeshWifi.joinedWifi?.ssid,
+                onWifi = MeshWifi.currentWifiNetwork(this) != null,
+                wifiMarkedPrivate = MeshWifi.isCurrentWifiMarkedPrivate(this),
+            ),
+        )
+        val message = ConnectPlan.message(plan)
+        when (plan.step) {
+            ConnectPlan.Step.OwnCode, ConnectPlan.Step.BothHosting, ConnectPlan.Step.NoNetwork -> {
+                resultView.text = message
+                return
+            }
+            else -> {}
         }
         scanned = true
         connected = false
+        reconnecting = plan.reconnect
+        targetName = plan.name
         renderSteps()
 
-        // If QR carries hotspot credentials and we aren't hosting our own hotspot, join it first.
-        val wifi = payload.wifi
-        if (wifi != null && !MeshWifi.isHostingHotspot) {
-            synchronized(networkLock) {
-                joiningHotspotHere = true
-                pendingJoinPayload = payload
-                joinTargetPayload = payload
+        when (val step = plan.step) {
+            is ConnectPlan.Step.JoinNetwork -> {
+                synchronized(networkLock) {
+                    joiningHotspotHere = true
+                    pendingJoinPayload = payload
+                    joinTargetPayload = payload
+                }
+                setPairingBusy(true, message)
+                MeshWifi.joinHotspot(applicationContext, step.wifi, plan.name)
             }
-            setPairingBusy(true, "Joining hotspot \"${wifi.ssid}\"…")
-            MeshWifi.joinHotspot(applicationContext, wifi)
-            return
+            ConnectPlan.Step.AskWifiPrivate -> askWifiPrivateThenConnect(payload, plan)
+            else -> {
+                setPairingBusy(true, message)
+                runIo { connectAndVerify(payload) }
+            }
         }
-
-        // Otherwise require an active private hotspot or user-marked private Wi-Fi.
-        if (!MeshWifi.isPrivateMeshAllowed(this)) {
-            resultView.text = "Mesh pairing is only offered on a private hotspot or a Wi-Fi you marked as private on the Connections screen."
-            return
-        }
-
-        setPairingBusy(true, "Connecting…")
-        runIo { connectAndVerify(payload) }
     }
 
-    private fun waitAndConnectAfterHotspotJoin(payload: MeshQr.Payload, targetHandle: Long?, ssid: String) {
+    /** On an ordinary Wi-Fi: ask once whether it is the person's own; yes marks it private (as on Connections) and connects. */
+    private fun askWifiPrivateThenConnect(payload: MeshQr.Payload, plan: ConnectPlan.Plan) {
+        fun notNow(text: String?) {
+            scanned = false
+            if (text != null) resultView.text = text
+            renderSteps()
+        }
+        dialog?.dismiss()
+        dialog = look.show(AlertDialog.Builder(this)
+            .setCustomTitle(look.dialogTitle(ConnectPlan.message(plan)))
+            .setMessage(ConnectPlan.askWifiText(MeshWifi.currentWifiSsid(this)))
+            .setNegativeButton("Cancel") { _, _ ->
+                notNow("Not connected. Use your own Wi-Fi, or the network of a phone in Bridge.")
+            }
+            .setPositiveButton("Yes, it's mine") { _, _ ->
+                guarded(onDenied = { notNow(null) }) {
+                    MeshWifi.setPrivateWifi(this, true)
+                    setPairingBusy(true, (if (plan.reconnect) "Reconnecting to " else "Connecting to ") + plan.name + "…")
+                    // the nodes learn the Wi-Fi is private (the gate, dialing) before connecting
+                    NodeService.requestMeshSync(applicationContext, "private wifi marked while connecting") {
+                        runIo { connectAndVerify(payload) }
+                    }
+                }
+            }
+            .create())
+    }
+
+    private fun waitAndConnectAfterHotspotJoin(payload: MeshQr.Payload, targetHandle: Long?) {
         if (targetHandle != null && targetHandle != 0L && NodeService.active && NodeService.hasMeshBindLib(applicationContext)) {
             val waitWaku = NodeService.wakuExpectedOnHotspot(applicationContext)
             val wakuFiles = MessagingFiles(File(filesDir, "waku"))
@@ -696,7 +616,7 @@ class MeshPairActivity : Activity() {
                         releasePairingNetworks("pairing cancelled")
                         main.post {
                             if (isFinishing || isDestroyed) return@post
-                            setPairingBusy(false, "Pairing cancelled.")
+                            setPairingBusy(false, "Cancelled.")
                         }
                     }
                     return
@@ -707,7 +627,7 @@ class MeshPairActivity : Activity() {
                     refreshOwnQr()
                     main.post {
                         if (isFinishing || isDestroyed) return@post
-                        setPairingBusy(false, "Lost connection to hotspot \"$ssid\" while restarting the node.")
+                        setPairingBusy(false, "Lost ${PhoneName.network(targetName)} while restarting the node.")
                     }
                     return
                 }
@@ -720,7 +640,7 @@ class MeshPairActivity : Activity() {
                         refreshOwnQr()
                         main.post {
                             if (isFinishing || isDestroyed) return@post
-                            setPairingBusy(false, "The node didn't finish restarting on the hotspot in time.$detail")
+                            setPairingBusy(false, "The node didn't finish restarting on ${PhoneName.network(targetName)} in time.$detail")
                         }
                         return
                     }
@@ -752,12 +672,12 @@ class MeshPairActivity : Activity() {
         when (res) {
             is PairConnectResult.Connected -> {
                 if (NodeService.active) {
-                    val handHosted: Boolean
+                    // this phone's own network is the service's already (the switch); keeping it again names the phone
+                    // that connected, for the line after a restart
+                    val handHosted = MeshWifi.isHostingHotspot
                     val handJoined: Boolean
                     synchronized(networkLock) {
-                        handHosted = startedHotspotHere
                         handJoined = joinedHotspotHere
-                        startedHotspotHere = false
                         joinedHotspotHere = false
                     }
                     if (handHosted || handJoined) {
@@ -771,7 +691,8 @@ class MeshPairActivity : Activity() {
                     connected = true
                     setPairingBusy(
                         false,
-                        "${res.banner}\nSaved. If the other phone hasn't scanned your code yet, let it scan now.",
+                        "${res.banner}\n" + (if (reconnecting) "" else "Saved. ") +
+                            "If the other phone hasn't scanned your code yet, let it scan now.",
                     )
                 }
             }
@@ -782,7 +703,7 @@ class MeshPairActivity : Activity() {
                     releasePairingNetworks("pairing cancelled")
                     main.post {
                         if (isFinishing || isDestroyed) return@post
-                        setPairingBusy(false, "Pairing cancelled.")
+                        setPairingBusy(false, "Cancelled.")
                     }
                 }
             }
@@ -805,7 +726,6 @@ class MeshPairActivity : Activity() {
         if (!isBusy && !connected) scanned = false         // failed or cancelled: scanning theirs is the step again
         scanButton.isEnabled = !isBusy
         scanButton.text = if (isBusy) "Connecting…" else if (connected) "Scan another phone" else SCAN_LABEL
-        hotspotButton.isEnabled = !isBusy
         updateQrButton.isEnabled = !isBusy
         resultView.text = statusText
         renderSteps()
@@ -831,6 +751,8 @@ class MeshPairActivity : Activity() {
         } else emptyList()
 
         val name = claimedName
+        // the name the other phone shows for this one (and for its network): chosen on Connections, else the model
+        val ownName = mesh.meshFiles.phoneName(android.os.Build.MODEL)
         val qrPayload = if (nodePeerId != null && nodeAddrs.isNotEmpty()) {
             try {
                 MeshQr.encode(
@@ -841,7 +763,7 @@ class MeshPairActivity : Activity() {
                         wakuAddrs = wakuAddrs,
                         wifi = hosting,
                         name = name,
-                        device = MeshQr.cleanDevice(android.os.Build.MODEL),
+                        device = ownName,
                     )
                 )
             } catch (_: Exception) {
@@ -856,7 +778,7 @@ class MeshPairActivity : Activity() {
 
         val waiting = when {
             nodePeerId == null -> "Your code shows once the blockchain node is running."
-            nodeAddrs.isEmpty() -> "Your code shows once this phone is on a hotspot or a private Wi-Fi."
+            nodeAddrs.isEmpty() -> "Your code shows once this phone is on a network: scan the other phone's code first."
             else -> null
         }
         val mode = mesh.meshFiles.readMode()
@@ -867,20 +789,25 @@ class MeshPairActivity : Activity() {
                 append(if (validWakuId != null) "Messaging: ${MeshConnectionCheck.shortId(validWakuId)}\n" else "Messaging: off (or peer id not exposed yet)\n")
                 append("Addr: ${nodeAddrs.first()}")
                 if (name != null) append("\nName claim: $name")
+                // the Wi-Fi names Android gives a phone's network: only here, never in the lines above
+                if (hosting != null) append("\nThis phone's Wi-Fi: ${hosting.ssid}")
+                MeshWifi.joinedWifi?.let { append("\nJoined Wi-Fi: ${it.ssid}") }
             }
         }
 
-        val cards = MeshCards.visible(mode, hosting != null, MeshWifi.isJoinedHotspot, MeshWifi.isOnWifi(this))
+        val networkLine = ConnectPlan.networkLine(
+            mode = mode,
+            hosting = hosting != null,
+            ownName = ownName,
+            joinedName = if (MeshWifi.isJoinedHotspot) joinedHostName() else null,
+            onWifi = MeshWifi.currentWifiNetwork(this) != null,
+            wifiMarkedPrivate = MeshWifi.isCurrentWifiMarkedPrivate(this),
+        )
         main.post {
             if (isFinishing || isDestroyed) return@post
-            hotspotStatusView.text = when {
-                hosting != null -> "This phone hosts the hotspot \"${hosting.ssid}\". Your code carries its name and password."
-                cards.hostStart -> "In Bridge this phone can host the hotspot your paired phones join."
-                MeshWifi.isJoinedHotspot -> "This phone is on a paired phone's hotspot."
-                else -> "To host a hotspot, choose Bridge in Connections. Or scan the code of the phone that hosts one."
-            }
-            hotspotButton.text = if (hosting != null) "Stop hotspot" else START_HOTSPOT
-            hotspotButton.visibility = if (hosting != null || cards.hostStart) View.VISIBLE else View.GONE
+            networkView.text = networkLine
+            codeNameView.text = if (ownName != null) "Shown to the other phone as \"$ownName\" (change it in Connections)." else ""
+            codeNameView.visibility = if (ownName != null) View.VISIBLE else View.GONE
             if (bitmap != null) {
                 qrImage.setImageBitmap(bitmap)
                 qrImage.visibility = View.VISIBLE
@@ -902,16 +829,17 @@ class MeshPairActivity : Activity() {
         }
     }
 
+    /** The phone whose network this one is on: its nickname here (the resume record, kept current), else the name it sent. */
+    private fun joinedHostName(): String {
+        val rec = mesh.resumeRecordNamed()?.takeIf { it.role == MeshResumeRecord.Role.JOINER && it.wifi?.ssid == MeshWifi.joinedWifi?.ssid }
+        return PhoneName.pick(rec?.peer, MeshWifi.joinedHostName)
+    }
+
     companion object {
-        /** From Connections' "Start hotspot": start it at once. */
-        const val EXTRA_START_HOTSPOT = "start_hotspot"
-        /** From Connections' "Scan its code": open the scanner at once. */
-        const val EXTRA_SCAN = "scan"
+        const val TITLE = "Connect to a phone"
         private const val SCAN_LABEL = "Scan their code"
-        private const val START_HOTSPOT = "Start hotspot"
         private const val REQ_SCAN_QR = 41
         private const val REQ_CAMERA_PERM = 42
-        private const val REQ_HOTSPOT_PERM = 43
         private const val DEFAULT_NODE_UDP_PORT = 3000
     }
 }

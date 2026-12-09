@@ -10,9 +10,10 @@ import org.json.JSONObject
  * {"v":1,"node":"<peer id>","waku":"<peer id>",
  *  "addrs":{"node":["/ip4/.../udp/3000/quic-v1"],"waku":["/ip4/.../tcp/..."]},
  *  "wifi":{"ssid":"...","pass":"..."},
- *  "name":"alice"}
+ *  "name":"alice","dev":"Pixel 8"}
  *
- * `wifi` is included only when hosting a private hotspot; `name` and `waku` are optional.
+ * `wifi` is included only while this phone lets nearby phones connect (it hosts a LocalOnlyHotspot); `name` (an LNS
+ * claim), `waku` and `dev` (this phone's name: the one chosen on Connections, else its model; since 0.5.57) are optional.
  * Enforces strict size limits, version checks, peer-id format checks, and multiaddr format checks.
  */
 object MeshQr {
@@ -47,7 +48,10 @@ object MeshQr {
         val wakuAddrs: List<String> = emptyList(),
         val wifi: WifiInfo? = null,
         val name: String? = null,
-        /** The phone's model ("Pixel 8"), the paired device's name until it is given a nickname. Since 0.5.57. */
+        /**
+         * This phone's name: the one chosen on Connections, else its model ("Pixel 8"). The paired device's name until
+         * it is given a nickname. Since 0.5.57 (the model only, until the name setting came; same field, same rules).
+         */
         val device: String? = null,
     )
 
@@ -195,12 +199,12 @@ object MeshQr {
         )
     }
 
-    /** A phone's model name for the code: letters, digits, spaces and - _ . ( ) + only, 1..40 characters. */
+    /** A phone's name for the code: letters, digits, spaces and - _ . ( ) + only, 1..40 characters. */
     fun isValidDevice(d: String): Boolean =
         d.length in 1..MAX_DEVICE_CHARS && d.trim() == d && d.all { it.isLetterOrDigit() || it in " -_.()+" } &&
             d.none { it.isISOControl() } && d.any { it.isLetterOrDigit() }
 
-    /** Build.MODEL made fit for the code (other characters dropped, cut to 40), or null if nothing is left. */
+    /** A phone name (chosen, or Build.MODEL) made fit for the code (other characters dropped, cut to 40), or null if nothing is left. */
     fun cleanDevice(raw: String?): String? {
         val kept = raw.orEmpty().filter { it.isLetterOrDigit() || it in " -_.()+" }.replace(Regex(" {2,}"), " ").trim().take(MAX_DEVICE_CHARS).trim()
         return kept.takeIf { isValidDevice(it) }

@@ -1,5 +1,18 @@
 # Changes
 
+## Unreleased (one-connect)
+
+- One way to connect two phones: "Connect to a phone" (Connections) replaces Pair a new device, Start hotspot, Scan its
+  code and Reconnect. Both phones show their code and scan the other's; the code decides: it carries the other phone's
+  network → join it; both on one private network → connect there; an ordinary Wi-Fi → asks once if it is yours; a phone
+  paired before → it just reconnects.
+- The host side is one switch under Bridge: "Let nearby phones connect to this one" (starts or stops the phone's
+  network; kept by the node's service, picked up after a restart, off after 30 min with no paired phone).
+- "This phone's name" on Connections (default: the model). Sent in the pairing code (the same `dev` field, so codes from
+  0.5.57/0.5.58 still read); the joining phone shows "Pixel8's network" / "Connected to Pixel8", the Wi-Fi name
+  (AndroidShare_…) only under Details. A nickname set on this phone still wins. Android 16's SDK can't rename the
+  hotspot itself.
+
 ## Android 0.5.58 (versionCode 69), web app 0.9.53
 
 - Node screen restyled like Connections: height card (or "Last known: block N" while starting), State / Nodes connected /

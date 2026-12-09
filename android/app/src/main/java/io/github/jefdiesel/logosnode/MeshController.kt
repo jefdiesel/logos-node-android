@@ -329,7 +329,7 @@ class MeshController(
         var dialMsg: String? = null
         if (effectiveMode.dialsMesh && meshAllowed && devices.isNotEmpty()) {
             if (!privateWifiAllowed) {
-                dialMsg = "Mesh dialing paused: use a private hotspot or mark this Wi-Fi as private."
+                dialMsg = "Mesh dialing paused: connect to a phone's network, or mark this Wi-Fi as private."
             } else {
                 dialMsg = dialPairedWithBackoff(
                     devices = devices,
@@ -521,7 +521,8 @@ class MeshController(
                 }
             }
 
-            val targetLabel = payload.name ?: "device ${MeshConnectionCheck.shortId(payload.nodeId)}"
+            // its name as everywhere (nickname here, else the name in its code), never a peer id
+            val targetLabel = PhoneName.forCode(payload, pairedStore.list())
             onProgress("Connecting to $targetLabel…")
 
             val deadline = nowMs() + timeoutMs
@@ -584,7 +585,7 @@ class MeshController(
                     )
                     // named as everywhere else: its nickname (kept from an earlier pair), its LNS name, its phone model
                     val saved = pairedStore.list().firstOrNull { it.nodeId == device.nodeId } ?: device
-                    return PairConnectResult.Connected(device, MeshConnectionCheck.connectedBanner(saved.shortName(), payload.nodeId))
+                    return PairConnectResult.Connected(saved, MeshConnectionCheck.connectedBanner(saved.shortName(), payload.nodeId))
                 }
 
                 if (nowMs() >= deadline) break
@@ -597,7 +598,7 @@ class MeshController(
             restoreSavedGate(modeStore.readMode(), wakuRunning)
             val detail = lastDialError.get()?.let { " ($it)" } ?: ""
             return PairConnectResult.Failed(
-                "Could not connect to $targetLabel$detail. Make sure both devices are on the same private Wi-Fi and both have scanned each other's QR codes."
+                "Could not connect to $targetLabel$detail. Make sure both phones are on the same network and each has scanned the other's code."
             )
         } catch (_: InterruptedException) {
             removePending()
@@ -750,7 +751,7 @@ class MeshController(
 
     companion object {
         const val DEFAULT_RESTART_WAIT_MS = 60_000L
-        const val RESTART_PROGRESS_MESSAGE = "Restarting the node on the hotspot…"
+        const val RESTART_PROGRESS_MESSAGE = "Restarting the node on the other phone's network…"
         const val DEFAULT_PAIR_TIMEOUT_MS = 90_000L
         const val DEFAULT_DIAL_WAIT_MS = 2_000L
         val DEFAULT_BACKOFF_MS = listOf(0L, 2_000L, 5_000L)

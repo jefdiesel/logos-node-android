@@ -12,8 +12,11 @@ import java.io.File
  * - A LocalOnlyHotspot gets a new name and password from Android each time it starts. An app can't choose them on
  *   Android 13 (the Pixel 4a): the call that takes a configuration is a system API there. Android 16's SDK
  *   (36, the Pixel 8) makes startLocalOnlyHotspotWithConfiguration public, but its public SoftApConfiguration.Builder
- *   only sets channels; setting a name and password is only in newer SDKs than this app builds with.
- * - So after the HOST restarts, its hotspot comes back (this phone starts it again by itself) with new details, and
+ *   only has build() and setChannels() (checked again 2026-12-09 in platforms/android-36: the stubs and
+ *   data/api-versions.xml). The current online reference lists public setWifiSsid and setPassphrase, so a newer SDK
+ *   than 36 allows them; using them needs compileSdk above 36 (and a passphrase always set: the Builder's default is an
+ *   open network). Until then the phones show the host's own name (PhoneName, sent in the code), never the Wi-Fi name.
+ * - So after the HOST restarts, its network comes back (this phone starts it again by itself) with new details, and
  *   the other phone has to scan the new code once. Nothing can carry the new password to it without a scan: the only
  *   channel between paired phones off the hotspot is the messaging network, and the app has no end-to-end channel
  *   there for a Wi-Fi password (sending it in the clear would publish it).
@@ -22,11 +25,11 @@ import java.io.File
  *
  * The record is kept in files/mesh/resume.json (0600, app-private): the role, the other phone's name, and for a joiner
  * the hotspot's name and password (needed to join it again). It is never logged. It is removed when the person stops
- * or leaves the hotspot, stops the node, or chooses Online, and after the 30-minute idle release.
+ * or leaves the other phone's network, turns "Let nearby phones connect to this one" off, stops the node, or chooses Online, and after the 30-minute idle release.
  */
 data class MeshResumeRecord(
     val role: Role,
-    /** The other phone's display name (its nickname, else its device name), for the one line on screen. */
+    /** The other phone's display name (its nickname, else the name it sent), for the one line on screen; "" if none yet. */
     val peer: String,
     /** Joiner: the host's hotspot, to join again. Null for a host. */
     val wifi: MeshQr.WifiInfo? = null,
@@ -157,17 +160,19 @@ object MeshResumePlan {
         val whose = if (record.peer.isBlank()) "the other phone's" else "${record.peer}'s"
         return when (record.role) {
             MeshResumeRecord.Role.HOST -> when {
-                hosting && record.restarted -> "Hotspot started again with a new code. Let $who scan it to reconnect."
+                // turned on with no phone connected through it yet: nobody to name, nothing to rescan
+                hosting && record.restarted && record.peer.isNotBlank() -> "Nearby phones can connect again, with a new code. Let $who scan it to reconnect."
                 hosting -> null
-                !hasHotspotPermission -> "To reconnect $who, open Pair a new device and start the hotspot."
-                startFailed -> "Couldn't start the hotspot again by itself. Open Pair a new device and start it."
-                inFlight -> "Starting the hotspot again…"
+                !hasHotspotPermission -> (if (record.peer.isBlank()) "To let nearby phones connect again" else "To reconnect $who") +
+                    ", turn on \"${ConnectPlan.LET_NEARBY}\"."
+                startFailed -> "Couldn't let nearby phones connect again by itself. Turn \"${ConnectPlan.LET_NEARBY}\" on again."
+                inFlight -> "Letting nearby phones connect again…"
                 else -> null
             }
             MeshResumeRecord.Role.JOINER -> when {
-                record.needsScan -> "Scan $whose new code to reconnect."
+                record.needsScan -> "Scan $whose new code to reconnect (Connect to a phone)."
                 joined -> null
-                inFlight -> "Joining $whose hotspot again…"
+                inFlight -> "Joining ${PhoneName.network(who)} again…"
                 else -> null
             }
         }
@@ -181,7 +186,10 @@ object MeshResumePlan {
     fun afterHotspotRestarted(record: MeshResumeRecord, nowMs: Long): MeshResumeRecord =
         if (record.role == MeshResumeRecord.Role.HOST) record.copy(restarted = true, atMs = nowMs) else record
 
-    /** A pairing that kept its hotspot (MeshPairActivity → adoptPairingNetwork): what to remember for a restart. */
+    /**
+     * A connection that kept a network (Connect to a phone → adoptPairingNetwork), or "Let nearby phones connect to this
+     * one" turned on ([hosted], [peer] "" until a phone connects): what to remember for a restart.
+     */
     fun afterPairing(hosted: Boolean, joinedWifi: MeshQr.WifiInfo?, peer: String, nowMs: Long, peerNode: String? = null): MeshResumeRecord? = when {
         hosted -> MeshResumeRecord(MeshResumeRecord.Role.HOST, peer, null, nowMs, peerNode = peerNode)
         joinedWifi != null -> MeshResumeRecord(MeshResumeRecord.Role.JOINER, peer, joinedWifi, nowMs, peerNode = peerNode)
@@ -195,25 +203,26 @@ object MeshResumePlan {
     }
 }
 
-/** Which mode-specific parts Connections and Pair a device show (Jef 2026-12-09: "hotspot should only be under Bridge"). */
+/**
+ * Which mode-specific cards Connections shows (Jef 2026-12-09: "hotspot should only be under Bridge"; "make one connect
+ * button for all"). Connecting is always the one "Connect to a phone" button; these cards only show where this phone is.
+ */
 object MeshCards {
     data class Visible(
-        /** The hotspot card (this phone hosts one). Its Start button only in Bridge; Stop whenever it is hosting. */
+        /** "Let nearby phones connect to this one": the switch under Bridge, and whenever it is on (so it can be turned off). */
         val hostCard: Boolean,
-        /** "Host a hotspot" / "Start private hotspot": Bridge only. */
-        val hostStart: Boolean,
-        /** The join card: the paired phone's hotspot and whether this phone is on it. */
+        /** "Connected to Pixel8's network", with Leave: only while this phone is on another's network. */
         val joinCard: Boolean,
-        /** "This Wi-Fi is private": only in a mesh mode, on an ordinary Wi-Fi (not a hotspot). */
+        /** "This Wi-Fi is private": only in a mesh mode, on an ordinary Wi-Fi (not a phone's network). */
         val privateWifi: Boolean,
     )
 
     fun visible(mode: MeshMode, hosting: Boolean, joined: Boolean, onWifi: Boolean): Visible = when (mode) {
-        // Online: nothing local, apart from a Stop/Leave for a hotspot still up from before (so it can be closed)
-        MeshMode.ONLINE -> Visible(hostCard = hosting, hostStart = false, joinCard = joined, privateWifi = false)
-        // Bridge: this phone is the one with the internet, so it hosts; it can still be on another's hotspot
-        MeshMode.BRIDGE -> Visible(hostCard = true, hostStart = true, joinCard = joined, privateWifi = onWifi && !hosting && !joined)
-        // Mesh only: the join side. Hosting still works (Stop shows while it hosts) but starting one is under Bridge.
-        MeshMode.MESH_ONLY -> Visible(hostCard = hosting, hostStart = false, joinCard = true, privateWifi = onWifi && !hosting && !joined)
+        // Online: nothing local, apart from turning off or leaving a network still up from before
+        MeshMode.ONLINE -> Visible(hostCard = hosting, joinCard = joined, privateWifi = false)
+        // Bridge: this phone is the one with the internet, so nearby phones connect to it
+        MeshMode.BRIDGE -> Visible(hostCard = true, joinCard = joined, privateWifi = onWifi && !hosting && !joined)
+        // Mesh only: it connects to others; the switch shows only while still on from before (so it can be turned off)
+        MeshMode.MESH_ONLY -> Visible(hostCard = hosting, joinCard = joined, privateWifi = onWifi && !hosting && !joined)
     }
 }

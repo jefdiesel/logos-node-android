@@ -21,6 +21,25 @@ class MeshFiles(val dir: File) {
     val liveFile = File(dir, "live.json")
     /** What to pick up again after the app restarts (MeshResumeStore). */
     val resumeFile = File(dir, "resume.json")
+    /** This phone's name, chosen on Connections ([PhoneName]); none: its model. */
+    val phoneNameFile = File(dir, "phone-name.txt")
+
+    /** The chosen name (cleaned as a pairing code carries it), or null when none was chosen. */
+    fun readPhoneName(): String? = try {
+        if (phoneNameFile.isFile) MeshQr.cleanDevice(phoneNameFile.readText()) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Saves the chosen name, cleaned; blank (or nothing left after cleaning) goes back to the model. Returns what was saved. */
+    fun writePhoneName(raw: String?): String? {
+        val clean = MeshQr.cleanDevice(raw)
+        if (clean == null) phoneNameFile.delete() else AtomicFiles.writePrivate(phoneNameFile, clean + "\n")
+        return clean
+    }
+
+    /** This phone's name as its code sends it: the chosen one, else [model]. */
+    fun phoneName(model: String?): String? = PhoneName.own(readPhoneName(), model)
 
     fun mkdirs() {
         dir.mkdirs()
@@ -89,7 +108,10 @@ data class PairedDevice(
     val lastSeenMs: Long? = null,
     val nameStatus: NameCheck.Status = if (claimedName != null) NameCheck.Status.NOT_CHECKED else NameCheck.Status.NONE,
     val wakuVerified: Boolean = false,
-    /** The phone's model from its pairing code ("Pixel 8"), when it sent one (0.5.57 and later). */
+    /**
+     * The name the phone sent in its pairing code (`dev`): the name its owner chose, else its model ("Pixel 8").
+     * Sent since 0.5.57 (the model only, until the name setting came).
+     */
     val deviceName: String? = null,
 ) {
     /** Keyed by the two peer ids, never a MAC address. */

@@ -70,6 +70,15 @@ class NodeService : Service() {
         @Volatile private var resumeStartFailed = false
         private val resumeTimeout = Runnable { resumeInFlight = null }
 
+        // ---- "Let nearby phones connect to this one" (Bridge): the host's one switch, owned here, not by a screen ----
+        /** Turned on and Android hasn't answered yet. */
+        @Volatile private var hostToggleInFlight = false
+        /** Why the last turn-on was refused (shown on Connections); cleared when it starts or is turned off. */
+        @Volatile var hostToggleError: String? = null
+            private set
+        val hostToggleStarting: Boolean get() = hostToggleInFlight
+        private val hostToggleTimeout = Runnable { hostToggleInFlight = false }
+
         init {
             MeshWifi.addEventListener { ev ->
                 when (ev) {
@@ -81,17 +90,32 @@ class NodeService : Service() {
                         // try the saved details once more (the host may just have been out of reach)
                         if (wasKept) mainHandler.postDelayed({ resumeIfNeeded("joined hotspot lost") }, 5_000)
                     }
-                    is MeshWifi.WifiEvent.HotspotReady -> if (resumeInFlight == MeshResumeRecord.Role.HOST) {
-                        resumeDone()
-                        keptHotspot.adopt(hosted = true, joined = false)
-                        resumeStore.read()?.let { saveResume(MeshResumePlan.afterHotspotRestarted(it, System.currentTimeMillis())) }
-                        nodeLog.app("mesh: hotspot started again after a restart (it has a new name: the other phone scans once)")
-                        requestSync("hotspot started again")
+                    is MeshWifi.WifiEvent.HotspotReady -> {
+                        if (resumeInFlight == MeshResumeRecord.Role.HOST) {
+                            resumeDone()
+                            keptHotspot.adopt(hosted = true, joined = false)
+                            resumeStore.read()?.let { saveResume(MeshResumePlan.afterHotspotRestarted(it, System.currentTimeMillis())) }
+                            nodeLog.app("mesh: hotspot started again after a restart (it has a new name: the other phone scans once)")
+                            requestSync("hotspot started again")
+                        }
+                        if (hostToggleInFlight) {
+                            hostToggleDone()
+                            keepHostedNetwork()
+                            nodeLog.app("mesh: nearby phones can connect (hotspot started)")
+                            requestSync("nearby phones can connect")
+                        }
                     }
-                    is MeshWifi.WifiEvent.HotspotError -> if (resumeInFlight == MeshResumeRecord.Role.HOST) {
-                        resumeDone()
-                        resumeStartFailed = true
-                        nodeLog.app("mesh: couldn't start the hotspot again by itself: ${ev.message}")
+                    is MeshWifi.WifiEvent.HotspotError -> {
+                        if (resumeInFlight == MeshResumeRecord.Role.HOST) {
+                            resumeDone()
+                            resumeStartFailed = true
+                            nodeLog.app("mesh: couldn't start the hotspot again by itself: ${ev.message}")
+                        }
+                        if (hostToggleInFlight) {
+                            hostToggleDone()
+                            hostToggleError = ev.message
+                            nodeLog.app("mesh: couldn't let nearby phones connect: ${ev.message}")
+                        }
                     }
                     is MeshWifi.WifiEvent.JoinReady -> if (resumeInFlight == MeshResumeRecord.Role.JOINER) {
                         val rec = resumeStore.read()
@@ -118,12 +142,57 @@ class NodeService : Service() {
             mainHandler.removeCallbacks(resumeTimeout)
         }
 
+        private fun hostToggleDone() {
+            hostToggleInFlight = false
+            mainHandler.removeCallbacks(hostToggleTimeout)
+        }
+
+        /**
+         * "Let nearby phones connect to this one": on starts this phone's hotspot and keeps it (past any screen, picked up
+         * again after a restart, released after 30 min with no paired phone connected); off stops it and forgets it. The
+         * answer comes as MeshWifi events; the switch reads [MeshWifi.isHostingHotspot], [hostToggleStarting] and
+         * [hostToggleError]. The caller checked the hotspot permission.
+         */
+        fun letNearbyPhonesConnect(on: Boolean) {
+            mainHandler.post {
+                hostToggleError = null
+                if (on) {
+                    if (MeshWifi.isHostingHotspot) {
+                        keepHostedNetwork()
+                        return@post
+                    }
+                    if (hostToggleInFlight) return@post
+                    hostToggleInFlight = true
+                    mainHandler.postDelayed(hostToggleTimeout, 60_000)
+                    nodeLog.app("mesh: letting nearby phones connect (starting the hotspot)")
+                    MeshWifi.startHotspot(appContext)
+                } else {
+                    hostToggleDone()
+                    if (resumeInFlight == MeshResumeRecord.Role.HOST) resumeDone()
+                    forgetResume("nearby phones turned off by the person")
+                    keptHotspot.clear(hosted = true, joined = false)
+                    MeshWifi.cancelPendingHotspot()                 // stops it, or a start Android hasn't answered
+                    nodeLog.app("mesh: nearby phones can no longer connect (hotspot stopped)")
+                    requestSync("nearby phones turned off")
+                }
+            }
+        }
+
+        /** The hotspot is this phone's to keep: kept by the runtime, and remembered for a restart (no phone named yet). */
+        private fun keepHostedNetwork() {
+            keptHotspot.adopt(hosted = true, joined = false)
+            if (resumeStore.read()?.role != MeshResumeRecord.Role.HOST) {
+                saveResume(MeshResumeRecord(MeshResumeRecord.Role.HOST, peer = "", wifi = null, atMs = System.currentTimeMillis()))
+            }
+            resumeStartFailed = false
+        }
+
         private fun saveResume(rec: MeshResumeRecord) {
             try { resumeStore.write(rec) } catch (e: Exception) { nodeLog.app("mesh: couldn't save the resume record: ${e.javaClass.simpleName}") }
         }
 
         /**
-         * After a pair that kept its hotspot: remember it, so a restart of the app picks it up again. [peer]: the other
+         * After a connection that kept a network (this phone's or the other's): remember it, so a restart of the app picks it up again. [peer]: the other
          * phone's name for the one line on screen. Never logs the hotspot's details.
          */
         fun rememberForResume(hosted: Boolean, peer: String, peerNode: String? = null) {
@@ -169,7 +238,7 @@ class NodeService : Service() {
                         resumeInFlight = MeshResumeRecord.Role.JOINER
                         mainHandler.postDelayed(resumeTimeout, 60_000)
                         nodeLog.app("mesh: joining the paired phone's hotspot again ($reason)")
-                        MeshWifi.joinHotspot(appContext, action.wifi)
+                        MeshWifi.joinHotspot(appContext, action.wifi, resumeRecordNamed()?.peer)
                     }
                 }
             }

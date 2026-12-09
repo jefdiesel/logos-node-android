@@ -1779,7 +1779,7 @@ class MeshTest {
             sleep = { dt -> now += dt; step++ },
         )
         assertEquals(RestartWaitStatus.READY, status)
-        assertEquals(listOf("Restarting the node on the hotspot…"), progress)
+        assertEquals(listOf("Restarting the node on the other phone's network…"), progress)
         assertEquals("must wait until BOTH node and Waku restarted with target handle", 4, step)
 
         // 2) Hotspot lost mid-restart returns HOTSPOT_LOST immediately
