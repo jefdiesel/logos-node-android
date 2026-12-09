@@ -1,6 +1,6 @@
 # Changes
 
-## Unreleased (branch send-fix)
+## Android 0.5.56 (versionCode 67), web app 0.9.51
 
 - **LEZ Send is laid out as the Logos Send**: it opens right under the Send / Receive buttons, To has a **Scan** button
   ("Scanning…" while the scanner is open), then Amount, Send and one short line ("Public, on the LEZ 0.4 test network.").
