@@ -4565,7 +4565,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "not found"})
             if code == 200 and what == "new-phrase":
                 event("lez04 new recovery phrase made", self)     # never the phrase
-            elif code == 200 and what != "restore":
+            elif code == 200 and what != "restore" and not obj.get("check"):     # (a Review's check sends nothing)
                 event("lez04 " + what, self)
             return self.reply(code, obj)
         if path == "/api/wallet/net04/watch":          # view-only addresses on the bridge test network

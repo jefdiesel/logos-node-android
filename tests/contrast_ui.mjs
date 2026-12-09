@@ -81,7 +81,7 @@ for (const s of ["light", "dark"]) {
   await click("#t-send"); await screen(s + ": Wallet, Logos, Send");
   await click("#t-recv"); await screen(s + ": Wallet, Logos, Receive");
   await click("#tok-lez04"); await sleep(1500); await screen(s + ": Wallet, LEZ");
-  await click("#n4-recv"); await screen(s + ": Wallet, LEZ, Receive");
+  await click("#n4-receive"); await screen(s + ": Wallet, LEZ, Receive");
   await click("#tok-logos");
   await js(`openSettings(); true`); await waitFor(s + ": Settings", `!document.getElementById("page-settings").hidden`);
   await screen(s + ": Settings (every section)");

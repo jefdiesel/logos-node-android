@@ -113,6 +113,7 @@ PROGRESS = [
     (re.compile(r"\A" + _NAME + r"\S{0,8} is registered\Z"), "{0} is registered"),
     (re.compile(r"\Athe (?:commitment|reveal) did not land.{0,200}\(attempt ([0-9]) of ([0-9])\)\Z"), "trying again (attempt {0} of {1})"),
 ]
+TX_RE = re.compile(rb"\A\s*(?:Transaction hash is|submitted) ([0-9a-f]{64})\s*\Z")
 ERRORS = [
     (re.compile(r"\b" + _NAME + r" already has a deed"), "{0} already has its NFT."),
     (re.compile(r"\b" + _NAME + r"\S{0,8} is locked \(one to four characters, or on the reserved list\): only the registry's admin"),
@@ -1200,7 +1201,7 @@ class Signer04:
         st = self.state()
         with self.lock:
             job = {k: self.job.get(k) for k in ("kind", "state", "progress", "error", "started", "finished", "name", "to",
-                                                  "amount", "account", "said")}
+                                                  "amount", "account", "said", "tx", "block")}
             job["unsure"] = bool(self.job.get("unsure"))
             job["restarted"] = bool(self.job.get("restarted"))
         f = st["faucet"] or {}
@@ -1211,6 +1212,7 @@ class Signer04:
                 "faucet": {"used": bool(f.get("ok")), "amount": f.get("amount"), "at": f.get("at")},
                 "shortlist": os.path.isfile(self.shortlist), "name": st["name"], "registering": st["registering"],
                 "derived": st["derived"], "deriving": bool(self.auto["running"]), "auto_off": os.path.exists(self.noauto_file),
+                "auto_error": self.auto.get("error") or "",         # why it couldn't be made by itself (fixed texts)
                 "earlier": [{"account": a} for a in self.earlier_accounts(8)]}    # (each once, newest first)
 
     # ---- jobs ----
@@ -1224,7 +1226,7 @@ class Signer04:
         if not self.change.acquire(blocking=False):
             return 409, {"error": TEXT["busy"]}
         job = dict(kind=kind, state="running", progress="starting", error="", started=self.clock(), finished=None,
-                   name="", to="", amount="", account="", said="", out=0, refused=0)
+                   name="", to="", amount="", account="", said="", tx="", block="", out=0, refused=0)
         try:
             os.remove(self.unsure_file)                     # (an earlier job's "may have been sent": this one replaces it)
         except OSError:
@@ -1267,6 +1269,12 @@ class Signer04:
                 for line in proc.stdout:
                     tail = (tail + [line])[-40:]
                     shown = clean_line(line)
+                    # the transaction's hash and its block, kept for the page's Details (public facts, never a key)
+                    tx = TX_RE.search(ANSI_RE.sub(b"", line if isinstance(line, bytes) else line.encode()))
+                    if tx:
+                        self._set(tx=tx.group(1).decode())
+                    if shown and shown.startswith("in block "):
+                        self._set(block=shown[len("in block "):])
                     if shown:
                         m = re.match(r"a new account: (" + B58_ID + ")", shown)
                         if m:
@@ -1363,6 +1371,10 @@ class Signer04:
         why = self.can(job)
         if why:
             return 409, {"error": why}
+        if body.get("check") is True:                       # the page's Review step: checked, nothing sent
+            if name and self.name_known(name) is False:
+                return 409, {"error": "No one has the name %s. Check the spelling." % name}
+            return 200, {"check": True, "to": shown_to, "amount": amount, "kind": job}
         return self.start("send", args, to=shown_to, amount=amount, gate=job)
 
     def nft_init(self, body):
@@ -1448,6 +1460,22 @@ class Signer04:
             if not raw:
                 return None
             return lez04.decode_record(raw, legacy=legacy)["owner"] == lez04.owner_tag(owner_id, main)
+        except Exception:
+            return None
+
+    def name_known(self, name):
+        """Whether the name has a record on the network (True), none (False), or it can't be told (None): Send's
+        Review says "No one has the name" before anything is sent. The tiered slot first, then the legacy bare id."""
+        import lez04
+        reg, nid = self.config().get("lns_registry"), self.name_id(name)
+        if not isinstance(reg, str) or not ID_RE.fullmatch(reg) or nid is None:
+            return None
+        try:
+            for i in (lez04.tiered_id(nid, lez04.price_tier_for_len(len(name))), nid):
+                acct = self.rpc("getAccountView", [{"account_id": lez04.record_address(reg, i), "program_account_id": reg}])
+                if (lez04.actor_states(acct) or {}).get(reg, b""):
+                    return True
+            return False
         except Exception:
             return None
 
