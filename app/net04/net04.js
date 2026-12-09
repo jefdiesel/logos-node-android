@@ -17,7 +17,7 @@
   let host = "";                  // the profile's RPC host, from the server (never built in here)
 
   sec.insertAdjacentHTML("beforeend", `
-    <p class="note" id="nw-asks">The wallet asks <span id="nw-host">the LEZ network</span> about this phone's LEZ 0.4 account, the addresses you watch, their NFTs and the LNS names it looks up; it sees them and your IP address.</p>
+    <p class="note" id="nw-asks">The wallet asks <span id="nw-host">the LEZ network</span> about your LEZ account, watched addresses, NFTs and looked-up names. It sees those and your IP address.</p>
     <div id="n4-net-box">
       <p class="note" id="n4-net-now"></p>
       <button type="button" class="small" id="n4-net-ours" hidden>Back to our LEZ 0.4</button>
@@ -50,7 +50,7 @@
     <div id="n4-watch-box">
       <label for="n4-watch">Watch an address (view-only)</label>
       <div class="pwrow"><input id="n4-watch" type="text" placeholder="a public account id" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="80"><button type="button" id="n4-add">Watch</button></div>
-      <p class="note">Shows on the Wallet what an account holds on LEZ 0.4, such as your Basecamp account's bridged coins. Watching can't move anything. There is no checksum: compare the id shown back with yours.</p>
+      <p class="note">Shows what a LEZ account holds on the Wallet. Watching can't move coins. No checksum: compare the id shown back with yours.</p>
       <p class="msg" id="n4-watch-m" role="status"></p>
       <div id="n4-watched"></div>
     </div>`);

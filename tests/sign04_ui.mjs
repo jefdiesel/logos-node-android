@@ -450,7 +450,7 @@ await waitFor("…and with that name gone (Names lists none): the card again", `
 // ---- Your name: a name for this phone's own account, the name only ----
 await js(`openSettings("s-lns"); true`);
 await waitFor("Settings > Your name: the phone's account, the name box, what it takes", `document.getElementById("n4n-none").offsetParent !== null
-  && document.getElementById("n4n-acct").textContent === "Public/" + ${JSON.stringify(MAIN)} && /About 20 minutes/.test(document.getElementById("n4n-what").innerText)
+  && document.getElementById("n4n-acct").textContent === ${JSON.stringify(SHORT(MAIN))} && /About 20 minutes/.test(document.getElementById("n4n-what").innerText)
   && /deposit of 1,000,000 test LEZ/.test(document.getElementById("n4n-what").innerText)`, 15000);
 check("no public key asked: one box, the name", (await js(`[...document.querySelectorAll("#n4n-none input")].map(i => i.id).join()`)) === "lns-in");
 check("the 61 MB list's line is left out once the list is on the phone (the stand-in's is)", await js(`document.getElementById("n4n-list").hidden`));
