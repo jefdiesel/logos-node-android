@@ -250,30 +250,30 @@ await shot("receive", "#s4-recv");
 
 // ---- no name yet: a one-line card on the Wallet and a dot on the gear, to Settings > Names; ✕ puts both away ----
 await waitFor("no LNS name yet: 'Add a name so people can pay you by name' on the Wallet, a dot on the gear", `document.getElementById("n-name").offsetParent !== null
-  && document.getElementById("n-name-go").textContent === "Add a name so people can pay you by name ›" && document.getElementById("b-gear").classList.contains("dot")
-  && document.getElementById("b-gear").getAttribute("aria-label") === "Settings: a name to add"`);
+  && document.getElementById("n-name-go").textContent === "Add a name so people can pay you by name ›" && document.getElementById("go-wallet-set").classList.contains("dot")
+  && document.getElementById("go-wallet-set").getAttribute("aria-label") === "Wallet settings: a name to add"`);
 check("the card and its ✕: 44 px, ✕ labelled for TalkBack", (await tall("#n-name button")) && (await js(`document.getElementById("n-name-x").getAttribute("aria-label")`)) === "Dismiss the reminder to add a name");
 await click("#n-name-go");
 await waitFor("it opens Settings > Names", `!document.getElementById("page-settings").hidden && document.getElementById("h-settings").textContent === "Names" && document.getElementById("s-lns").offsetParent !== null`);
 await js(`closeSettings(); true`);
 await click("#n-name-x");
-check("✕: the card and the dot go", (await js(`document.getElementById("n-name").hidden && !document.getElementById("b-gear").classList.contains("dot") && document.getElementById("b-gear").getAttribute("aria-label") === "Settings"`)));
+check("✕: the card and the dot go", (await js(`document.getElementById("n-name").hidden && !document.getElementById("go-wallet-set").classList.contains("dot") && document.getElementById("go-wallet-set").getAttribute("aria-label") === "Wallet settings"`)));
 check("…and stay away on this device", (await js(`localStorage.getItem("name-nudge-off")`)) === "1");
 await js(`localStorage.removeItem("name-nudge-off"); nameNudgeOff = false; true`);
 // a name the phone holds on another registry (the card's own LEZ 0.4 account has none, Your name says "No name yet"):
 // Settings > Names lists it, so no card and no dot (Jef 2026-11-28: the card showed while Names listed `android`)
 await post("/api/wallet/net04/nft", { add_name: "android" }, session);
-await click("#nav-nft");
+await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("(NFTs read: Names lists android)", `(window.NFT04.namesKnown() || []).includes("android")`);
 await click("#nav-wallet");
-await waitFor("Names lists a name (another registry): no 'Add a name' card, no dot", `document.getElementById("n-name").hidden && !document.getElementById("b-gear").classList.contains("dot")
+await waitFor("Names lists a name (another registry): no 'Add a name' card, no dot", `document.getElementById("n-name").hidden && !document.getElementById("go-wallet-set").classList.contains("dot")
   && (window.NFT04.namesKnown() || []).includes("android")`);
 check("…while this phone's own LEZ 0.4 account still has no name of its own", !(await get("/api/wallet/lez04", session)).name);
 await post("/api/wallet/net04/nft", { remove_name: "android" }, session);
-await click("#nav-nft");
+await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("(NFTs read: Names lists none)", `Array.isArray(window.NFT04.namesKnown()) && window.NFT04.namesKnown().length === 0`);
 await click("#nav-wallet");
-await waitFor("…and with that name gone (Names lists none): the card again", `!document.getElementById("n-name").hidden && document.getElementById("b-gear").classList.contains("dot")`);
+await waitFor("…and with that name gone (Names lists none): the card again", `!document.getElementById("n-name").hidden && document.getElementById("go-wallet-set").classList.contains("dot")`);
 
 // ---- Your name: a name for this phone's own account, the name only ----
 await js(`openSettings("s-lns"); true`);
@@ -305,7 +305,7 @@ await ctl("nft", { account: MAIN, program: PROGRAM, hex: "01" + "f00cbb50684466e
 await post("/api/wallet/net04/nft", { add_name: "slowclaim" }, session);
 await post("/api/wallet/net04/nft", { add_name: "abcd" }, session);
 await post("/api/wallet/net04/nft", { add_program: PROGRAM, label: "Test chain NFTs" }, session);
-await click("#nav-nft");
+await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("NFTs say what they can do here now", `/Receiving and sending NFTs here are public/.test(document.getElementById("n4-col-mode").textContent)`, 45000);
 // the names the wallet holds are in Settings > Names now (Jef 2026-11-28); their cards are tiles on NFTs
 await js(`openSettings("s-lns"); true`);
@@ -323,7 +323,7 @@ await shot("claiming", '#n4-names [data-name="slowclaim"]');
 await waitFor("then: claimed, and the card is drawn", `(() => { const b = document.querySelector('#n4-names [data-name="slowclaim"]'); return !!b && !!b.querySelector("canvas[data-drawn]") && /Its NFT, held for it by the LNS registry/.test(b.innerText); })()`, 45000);
 check("the card is labelled with the name", (await js(`document.querySelector('#n4-names [data-name="slowclaim"] canvas').getAttribute("aria-label")`)) === "LNS name card: slowclaim");
 await shot("claimed-card", '#n4-names [data-name="slowclaim"] canvas');
-await js(`closeSettings(); true`); await click("#nav-nft");
+await js(`closeSettings(); true`); await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("on NFTs: slowclaim's card is a tile", `!!document.querySelector('#n4-grid [data-key="name:slowclaim"] canvas[data-drawn]')`, 20000);
 
 // ---- an NFT the phone holds: Send; Receive ----

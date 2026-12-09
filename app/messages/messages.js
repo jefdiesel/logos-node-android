@@ -1,7 +1,7 @@
 // Messages: chats between LNS names, end-to-end encrypted in the names project's format (msg-crypto.js).
 // The server includes this module only when a Logos Messaging node can run on this device (WAKU_API, or the
-// Android app). It adds the bar to the page (Wallet | Messages, and in the Android app Wallet | NFTs | Messages: the NFTs
-// screen is /net04/nft.js's, shown with NFT04.show) and a Messages screen; the model is in
+// Android app). It adds the bar to the page (Wallet | Messages, and in the Android app Wallet | Messages | Browser), the
+// Wallet's Tokens | NFTs switch (the NFTs screen is /net04/nft.js's, shown with NFT04.show) and a Messages screen; the model is in
 // chat-core.js (the tests run it too). It uses the page's own helpers ($, api, token, show, lockedNow,
 // openSettings, closeSettings, the names forwarder), so it runs after the page's main script.
 //
@@ -21,8 +21,6 @@ const P = {      // icon paths (constants)
   back: '<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
   send: '<path d="M5 12h12M12 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
   chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17.0A2.5 2.5 0 0 1 4 14.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>',
-  // the NFTs tab: a picture card in the same line style
-  nft: '<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M7.5 16l3.5-3.8 2.6 2.6 2.4-2.6 2 3.8"/><circle cx="9" cy="9" r="1.4"/></g>',
   // the Wallet tab: a wallet in the same line style as the chat bubble
   wallet: '<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M20 10h-3.5a2 2 0 0 0 0 4H20"/></g>',
   // the Browser tab (Android app): a compass/globe in the same line style
@@ -75,6 +73,12 @@ async function bgApi(path, body) {       // as the page's api(): nothing goes ou
 document.head.append(el("style", { textContent: `
 body.has-nav main{padding-bottom:104px}
 body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
+.wsw{display:flex;gap:6px;margin:-4px 0 14px;border-bottom:1px solid var(--line)}
+.wsw button{flex:1;margin:0;min-height:46px;border:0;border-radius:0;background:none;font-weight:600;color:var(--dim);box-shadow:inset 0 -3px 0 transparent}
+.wsw button[aria-selected="true"]{color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
+#v-open.nftv > :not(#wsw):not(#page-nft):not(#go-wallet-set){display:none!important}
+.mg-set{margin-top:18px}
+#v-open > #page-nft > .card{border:0;border-radius:0;background:none;padding:0;margin:0}
 #nav{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);padding:6px 12px calc(6px + env(safe-area-inset-bottom))}
 #nav .in{display:flex;gap:8px;max-width:520px;margin:0 auto}
 #nav button{flex:1;position:relative;border:0;border-radius:12px;min-height:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;font-weight:600;color:var(--dim);padding:4px}
@@ -190,38 +194,53 @@ const kbSync = () => document.body.classList.toggle("kb", typing(document.active
 document.addEventListener("focusin", kbSync);
 document.addEventListener("focusout", () => setTimeout(kbSync, 0));
 
-// ---- the bar: Wallet | NFTs | Messages (| Browser in the Android app) -----------------------------------
+// ---- the bar: Wallet | Messages (| Browser in the Android app) ------------------------------------------------
+// (Jef 2026-12-09: NFTs are in the Wallet now, a "Tokens | NFTs" switch at its top; an old "nft" tab is Wallet > NFTs)
 const hasBrowser = typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.openBrowser === "function";
 const badge = el("span", { className: "badge", hidden: true });
 const navWallet = el("button", { type: "button", id: "nav-wallet" }, svg(P.wallet), "Wallet");
 const nfts = window.NFT04 && typeof window.NFT04.show === "function" ? window.NFT04 : null;   // (the Android app's NFTs screen)
-const navNft = nfts ? el("button", { type: "button", id: "nav-nft" }, svg(P.nft), "NFTs") : null;
 const navMsg = el("button", { type: "button", id: "nav-msg" }, svg(P.chat), "Messages", badge);
 const navBrowser = hasBrowser ? el("button", { type: "button", id: "nav-browser", ariaLabel: "LNS Browser" }, svg(P.browser), "Browser") : null;
-const nav = el("nav", { id: "nav", ariaLabel: "Screens" }, el("div", { className: "in" }, navWallet, navNft, navMsg, navBrowser));
+const nav = el("nav", { id: "nav", ariaLabel: "Screens" }, el("div", { className: "in" }, navWallet, navMsg, navBrowser));
 if (navBrowser) navBrowser.addEventListener("click", () => { try { window.LogosAndroid.openBrowser(""); } catch (e) {} });
 document.body.append(nav); document.body.classList.add("has-nav");
 const page = el("div", { id: "page-msg", hidden: true });
 $("page-main").after(page);
+// The Wallet's two views, Tokens and NFTs: a switch at the top of the Wallet (the app's tab style), the NFTs screen
+// (/net04/nft.js, NFT04.show/open) moved into the Wallet under it. While NFTs show, the Wallet's own parts step aside
+// (a class, so the Wallet's own showing and hiding of them carries on underneath); the Wallet settings row stays.
+let wView = "tok";
+const wTok = el("button", { type: "button", id: "wv-tok", role: "tab" }, "Tokens");
+const wNft = el("button", { type: "button", id: "wv-nft", role: "tab" }, "NFTs");
+const wSwitch = el("div", { className: "wsw", id: "wsw", role: "tablist", ariaLabel: "Wallet" }, wTok, wNft);
+if (nfts && $("page-nft")) {
+  $("v-open").prepend(wSwitch);
+  $("v-open").insertBefore($("page-nft"), $("go-wallet-set"));
+}
 let tab = "wallet";
 const pageHeader = document.querySelector("main > header");
 function setTab(t) {
-  if (t === "nft" && !nfts) t = "wallet";
+  if (t === "nft") { t = "wallet"; if (nfts) wView = "nft"; }      // Wallet > NFTs (and an old saved "nft" tab)
   tab = t;
   $("page-main").hidden = t !== "wallet"; page.hidden = t !== "msg"; $("page-settings").hidden = true;
-  if (nfts && nfts.open() !== (t === "nft")) nfts.show(t === "nft");
+  const nftOn = !!nfts && t === "wallet" && wView === "nft";
+  $("v-open").classList.toggle("nftv", nftOn);
+  wTok.setAttribute("aria-selected", String(!nftOn)); wNft.setAttribute("aria-selected", String(nftOn));
+  if (nfts && nfts.open() !== nftOn) nfts.show(nftOn);
   pageHeader.hidden = t === "msg";               // Messages has its own top; the node's header is the wallet's
-  for (const b of [navWallet, navNft, navMsg]) if (b) b.removeAttribute("aria-current");
-  ({ wallet: navWallet, nft: navNft, msg: navMsg })[t].setAttribute("aria-current", "page");
+  for (const b of [navWallet, navMsg]) b.removeAttribute("aria-current");
+  ({ wallet: navWallet, msg: navMsg })[t].setAttribute("aria-current", "page");
   window.scrollTo(0, 0); kbSync();
   if (t === "msg") { home(); refresh(); }
 }
-navWallet.addEventListener("click", () => setTab("wallet"));
-// for the page's lock (index.html's lockedNow keeps the tab for the unlock; this is a module, so it says so here),
-// and bgApi for the tests
-window.MSG = { tab: () => tab, setTab, bgApi };
+navWallet.addEventListener("click", () => { if (tab === "wallet") wView = "tok"; setTab("wallet"); });   // (again on the Wallet: its Tokens)
+wTok.addEventListener("click", () => { wView = "tok"; setTab("wallet"); });
+wNft.addEventListener("click", () => setTab("nft"));
+// for the page's lock (index.html's lockedNow keeps the tab for the unlock; this is a module, so it says so here):
+// "nft" while the Wallet shows its NFTs; and bgApi for the tests
+window.MSG = { tab: () => tab === "wallet" && wView === "nft" && nfts ? "nft" : tab, setTab, bgApi };
 navMsg.addEventListener("click", () => setTab("msg"));
-if (navNft) navNft.addEventListener("click", () => setTab("nft"));
 // this module runs once the page has loaded, which can be after Settings was opened: then it stays open
 if ($("page-settings").hidden) setTab("wallet");
 else { tab = "wallet"; navWallet.setAttribute("aria-current", "page"); nav.hidden = true; document.body.classList.remove("has-nav"); }
@@ -267,6 +286,7 @@ page.innerHTML = `
       <p class="msg bad" id="mg-store-m" role="alert"></p>
     </section>
     <div id="mg-rows" class="rows"></div>
+    <div class="card groups mg-set"><button type="button" class="grow" id="go-msg-set"><span class="gi"></span><span class="gt"><b>Messages settings</b><small>Name, address, requests, blocked</small></span><span class="gc"></span></button></div>
   </div>
   <div id="mg-newv" role="dialog" aria-modal="true" aria-labelledby="h-new" hidden>
     <div class="ov-top bar"><button type="button" class="back mg-home" aria-label="Back" title="Back"></button><h2 id="h-new" class="bar-t">New chat</h2></div>
@@ -327,8 +347,8 @@ msgSettings.innerHTML = `
   <div id="mg-blk-rows"></div>
   </div>`;
 $("s-slot").append(msgSettings);
-// Settings > Messages and the gear on Messages open this same page (Settings' Messages group): a short list,
-// each row opening its own page inside it. Each page is a history step, so Back (on screen or the phone's)
+// Messages settings (the row at the end of Messages' chats) is this page (Settings' Messages group): a short list,
+// each row opening its own page inside it, and "All settings" at its end. Each page is a history step, so Back (on screen or the phone's)
 // goes from a page to the list, and from the list to where Settings > Messages was opened from.
 // To add a group: one line here, and a <div class="card" id="mgs-ID" hidden> with its controls above.
 const MSG_GROUPS = [
@@ -379,7 +399,8 @@ function mgsShow(sub) {
   mgsSub = g ? g.id : "list";
   $("mgs-list").hidden = !!g;
   for (const x of MSG_GROUPS) $("mgs-" + x.id).hidden = x !== g;
-  if (!$("page-settings").hidden && $("st-msg") && !$("st-msg").hidden) $("h-settings").textContent = g ? g.label : "Messages";
+  if (!$("page-settings").hidden && $("st-msg") && !$("st-msg").hidden) $("h-settings").textContent = g ? g.label : "Messages settings";
+  if ($("st-all-msg")) $("st-all-msg").hidden = !!g;          // "All settings": at the end of Messages settings' list
   msgRows();
   if (mgsSub === "req") renderReqs(true);
   if (mgsSub === "blocked") renderBlocked();
@@ -398,7 +419,7 @@ addEventListener("popstate", e => {    // the phone's Back
   if (sub !== mgsSub) { mgsShow(sub); window.scrollTo(0, 0); }
 });
 setInterval(() => { if (mgsHere() && mgsSub === "list") msgRows(); }, 1000);
-const openMsgSettings = () => { openSettings("s-msg"); };
+const openMsgSettings = () => { openSettings("s-msg"); };      // Messages settings (its own row)
 /** Shows the Messages section while messages are on and loaded; fills it again when asked (`fresh`) or when
  *  the messaging identity changed, so a refresh never clears what is being typed. */
 let meShown = null;
@@ -422,6 +443,8 @@ window.msgSettingsState = () => {
 for (const b of page.querySelectorAll(".mg-home")) { b.append(svg(P.back)); b.addEventListener("click", () => popOv()); }
 $("mg-new").append(svg(P.plus, 24));
 $("mg-me").append(svg(P.gear, 22));
+$("go-msg-set").querySelector(".gi").innerHTML = GI('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>');
+$("go-msg-set").querySelector(".gc").append(svg(P.chev, 20));
 $("mg-lock").append(svg(P.lock, 22));
 $("mg-lock").addEventListener("click", () => lockNowTap());
 { const fit = () => fitTitleOf($("h-chats")); if (window.ResizeObserver) new ResizeObserver(fit).observe($("h-chats").parentElement.parentElement); }
@@ -552,7 +575,8 @@ function updateBadge() {
   badge.hidden = !n; badge.textContent = n > 99 ? "99+" : String(n);
   navMsg.setAttribute("aria-label", n ? `Messages, ${n} unread` : "Messages");
 }
-$("mg-me").addEventListener("click", openMsgSettings);
+$("mg-me").addEventListener("click", () => openSettings());      // the app's main Settings, as the gear everywhere
+$("go-msg-set").addEventListener("click", openMsgSettings);
 const cardOf = pid => { const c = chat && !isAddressId(pid) && chat.chainOf(pid); return c ? { avatar: c.avatar, color: c.color } : {}; };
 /** A conversation's icon; a grey "?" for messages that didn't come from the name they claim. */
 const convoIcon = (c, size) => c.unverified ? icon("", { key: "", size, letters: "?", color: "#6d6960" })

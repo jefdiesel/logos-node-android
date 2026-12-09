@@ -133,7 +133,7 @@ const visible = (sel) => `(() => { const e = document.querySelector(${JSON.strin
   await b.click("#b-settings-back");
 
   // the NFTs screen opens (the LEZ network, not this node)
-  await b.click("#nav-nft");
+  await b.click("#nav-wallet"); await b.click("#wv-nft");   // (NFTs: in the Wallet)
   await b.waitFor("NFTs open", `document.getElementById("page-nft").offsetParent !== null && /No NFTs/.test(document.getElementById("n4-grid").innerText)`);
   await b.click("#nav-wallet");
   check("no page errors", b.errors.length === 0, b.errors);

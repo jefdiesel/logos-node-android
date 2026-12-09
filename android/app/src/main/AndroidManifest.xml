@@ -94,7 +94,7 @@
             android:exported="false"
             android:launchMode="singleTop" />
 
-        <!-- Connections & pairing (local mesh): mode selector, paired devices, QR pairing over private Wi-Fi -->
+        <!-- Connections (local mesh), from the wallet's Settings > Connections: mode selector, paired devices, QR pairing over private Wi-Fi -->
         <activity
             android:name=".ConnectionsActivity"
             android:exported="false"

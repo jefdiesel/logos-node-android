@@ -122,10 +122,11 @@ const bigText = async (where, sel) => {
   await js(`document.body.style.zoom = ""; true`); await sleep(150);
 };
 // Settings: which page shows ("closed", "home", or a group's id)
-const stAt = () => js(`(() => { if (document.getElementById("page-settings").hidden) return "closed"; if (!document.getElementById("s-home").hidden) return "home";
+const stAt = () => js(`(() => { if (document.getElementById("page-settings").hidden) return "closed"; if (!document.getElementById("s-home").hidden) return "home"; if (!document.getElementById("s-whome").hidden) return "wallet";
   const p = [...document.querySelectorAll("#page-settings > [id^=st-]")].filter(b => !b.hidden); return p.length === 1 ? p[0].id.slice(3) : "?" + p.length; })()`);
 const stWait = (name, want) => waitFor(name, `(${JSON.stringify(want)} === "closed" ? document.getElementById("page-settings").hidden
-  : !document.getElementById("page-settings").hidden && (${JSON.stringify(want)} === "home" ? !document.getElementById("s-home").hidden : !document.getElementById("st-" + ${JSON.stringify(want)}).hidden && document.getElementById("s-home").hidden))`);
+  : !document.getElementById("page-settings").hidden && (${JSON.stringify(want)} === "home" ? !document.getElementById("s-home").hidden : ${JSON.stringify(want)} === "wallet" ? !document.getElementById("s-whome").hidden
+  : !document.getElementById("st-" + ${JSON.stringify(want)}).hidden && document.getElementById("s-home").hidden && document.getElementById("s-whome").hidden))`);
 let shotN = 0;
 async function shot(name) {
   for (const scheme of ["light", "dark"]) {
@@ -354,9 +355,18 @@ await shot("home-no-name");
 const mgsAt = () => js(`(() => { if (!document.getElementById("s-msg") || document.getElementById("s-msg").offsetParent === null) return "-";
   if (!document.getElementById("mgs-list").hidden) return "list"; const p = [...document.querySelectorAll("#s-msg > [id^=mgs-]")].filter(e => !e.hidden && e.id !== "mgs-list"); return p.length === 1 ? p[0].id.slice(4) : "?" + p.length; })()`);
 const mgsWait = (name, want) => waitFor(name, `!document.getElementById("page-settings").hidden && !document.getElementById("s-msg").hidden && (${JSON.stringify(want)} === "list" ? !document.getElementById("mgs-list").hidden : !document.getElementById("mgs-" + ${JSON.stringify(want)}).hidden && document.getElementById("mgs-list").hidden)`);
+// (Jef 2026-12-09) Messages' gear, top right as on every screen, is the app's main Settings; Messages settings has its
+// own labelled row at the end of the chats
 await click("#mg-me");
-await waitFor("Settings, at Messages", `!document.getElementById("page-settings").hidden && !document.getElementById("s-msg").hidden`);
-check("the gear opens Settings > Messages at its list", await mgsAt() === "list" && (await text("#h-settings")) === "Messages");
+await stWait("Messages' gear: main Settings", "home");
+check("titled Settings", (await text("#h-settings")) === "Settings");
+await click("#b-settings-back");
+await stWait("Back: Messages", "closed");
+check("the Messages settings row, at the end of the chats", await js(`document.getElementById("go-msg-set").offsetParent !== null && document.getElementById("mg-home").lastElementChild.contains(document.getElementById("go-msg-set"))`));
+await click("#go-msg-set");
+await waitFor("Messages settings", `!document.getElementById("page-settings").hidden && !document.getElementById("s-msg").hidden`);
+check("Messages settings opens at its list", await mgsAt() === "list" && (await text("#h-settings")) === "Messages settings");
+check("it ends with 'All settings'", await js(`document.getElementById("st-msg").lastElementChild.id === "st-all-msg" && document.getElementById("go-all-msg").offsetParent !== null`));
 check("the list: Name, Address, then Requests and Blocked (0.9.14)", JSON.stringify(await js(`[...document.querySelectorAll("#mgs-list .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent)`)) === '["Name","Address","Requests","Blocked"]');
 await shot("settings-messages");
 await click("#mgs-go-name");
@@ -372,7 +382,7 @@ await waitFor("not linked on chain yet: it says so", `document.getElementById("m
 check("the link command is folded away until asked for", await js(`!document.getElementById("mg-link").open`));
 check("the messaging address is hidden until Show", await js(`document.getElementById("mg-addr").hidden`));
 check("no address or key shows in Settings", !/[0-9a-f]{20,}/.test(await js(`document.getElementById("page-settings").innerText`)));
-check("the gear on Messages opens Settings' Messages page", await stAt() === "msg" && await js(`document.getElementById("st-msg").contains(document.getElementById("s-msg"))`));
+check("Messages settings is Settings' Messages page", await stAt() === "msg" && await js(`document.getElementById("st-msg").contains(document.getElementById("s-msg"))`));
 await js(`window.scrollTo(0, 0); document.getElementById("mg-link").open = true; true`);
 await shot("link-your-name");
 await js(`document.getElementById("mg-cmd-d").open = true; true`);
@@ -383,7 +393,8 @@ await click("#mg-check");
 await waitFor("linked: it says messages come here", `document.getElementById("mg-check-m").textContent.includes("linked to this phone")`);
 await click("#b-settings-back");
 await mgsWait("Back from Name returns to the list", "list");
-check("the list's title is Messages again", (await text("#h-settings")) === "Messages");
+check("the list's title is Messages settings again", (await text("#h-settings")) === "Messages settings");
+check("'All settings' only at the list, not on its pages", await js(`document.getElementById("go-all-msg").offsetParent !== null`));
 await waitFor("the Name row says alice is linked", `document.querySelector("#mgs-go-name small").textContent === "alice · linked to this phone"`);
 await click("#mgs-go-addr");
 await mgsWait("Address opens its own page", "addr");
@@ -409,8 +420,9 @@ check("Messages has its own top: no node header, no status pill", await js(`docu
 check("no name linked yet: no name card on Messages home", !(await text("#mg-home")).includes("People reach you"));
 
 // ---- Settings: a home list of groups in a fixed order, each opening its own page; Back goes up one level ----
-const GROUPS = [["msg", "Messages"], ["name", "Names"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["upd", "Updates"], ["bk", "Backup & restore"], ["look", "Appearance"], ["about", "About"]];
-const ANDROID_ONLY = new Set(["name", "net"]); // only inside the Android app (Your name with the LNS signer; checked with erin's app below)
+// main Settings (Jef 2026-12-09): Messages settings and Names (Wallet settings) are the pages' own settings now
+const GROUPS = [["conn", "Connections"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["bk", "Backup & restore"], ["upd", "Updates"], ["look", "Appearance"], ["about", "About"]];
+const ANDROID_ONLY = new Set(["conn", "net"]); // only inside the Android app (Connections with its bridge; the LEZ 0.4 network)
 const LINUX_GROUPS = GROUPS.filter(g => !ANDROID_ONLY.has(g[0]));
 // Everything Settings had in 0.9.7, by id, and the group page it now lives on. `show`: on screen whenever that page is
 // (the rest come and go with the state: fingerprint on or off, an update available, a file picked...).
@@ -455,7 +467,7 @@ check("its title is Settings, at a normal size", (await text("#h-settings")) ===
 await barOk("Settings", "#page-settings .bar");
 const rowState = (id) => text(`#go-${id} small`);
 await waitFor("each row has one line on where it stands", `[...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).every(b => b.querySelector("small").textContent.length > 0)`);
-for (const [id, want] of [["msg", /^On · linked to alice$/], ["node", /^(Up to date|Online) · block [0-9,]+$/], ["sec", /^PIN · locks after 5 minutes$/], ["upd", /^Version \d+\.\d+\.\d+/], ["bk", /^No backup yet$/], ["look", /^System$/], ["about", /^Version \d+\.\d+\.\d+ · Testnet$/]])
+for (const [id, want] of [["node", /^(Up to date|Online) · block [0-9,]+$/], ["sec", /^PIN · locks after 5 minutes$/], ["upd", /^Version \d+\.\d+\.\d+/], ["bk", /^No backup yet$/], ["look", /^System$/], ["about", /^Version \d+\.\d+\.\d+ · Testnet$/]])
   check(`the ${id} row says ${want}`, want.test(await rowState(id)), await rowState(id));
 check("the rows say no key or address", !/\bkey\b|[0-9a-f]{20,}/i.test(await text("#s-groups")));
 for (const width of [360, 412]) {
@@ -501,14 +513,14 @@ async function msgSubPages() {
     for (const x of inv.all) seen.add(x);
     await click("#b-settings-back");
     await mgsWait(`Back from Messages > ${label} returns to Messages' list`, "list");
-    check("titled Messages", (await text("#h-settings")) === "Messages");
+    check("titled Messages settings", (await text("#h-settings")) === "Messages settings");
     await click(`#mgs-go-${sub}`); await mgsWait(`Messages > ${label} again`, sub);
     await js(`history.back(); true`);
     await mgsWait(`the phone's Back from Messages > ${label} returns to Messages' list too`, "list");
   }
   check(`nothing from 0.9.8's Messages page is lost: ${seen.size} ids, each on one page`, JSON.stringify([...seen].sort()) === JSON.stringify([...INVENTORY.msg.all].sort()));
 }
-async function groupPage(id, label) {
+async function groupPage(id, label, list = "home") {
   await click(`#go-${id}`);
   await stWait(`${label} opens its own page`, id);
   check(`${label}: the title is ${label}`, (await text("#h-settings")) === label);
@@ -543,14 +555,33 @@ async function groupPage(id, label) {
     await msgSubPages();
   }
   await click("#b-settings-back");
-  await stWait(`Back from ${label} returns to the list`, "home");
+  await stWait(`Back from ${label} returns to the list`, list);
   await click(`#go-${id}`);
   await stWait(`${label} again`, id);
   await js(`history.back(); true`);
-  await stWait(`the phone's Back from ${label} returns to the list too`, "home");
+  await stWait(`the phone's Back from ${label} returns to the list too`, list);
 }
 for (const [id, label] of LINUX_GROUPS) await groupPage(id, label);
 check(`nothing from 0.9.7's Settings is lost: ${seenIds.size} ids, each on one group page`, seenIds.size === LINUX_GROUPS.reduce((n, g) => n + INVENTORY[g[0]].all.length, 0));
+// Messages settings: from Messages' own row; every page of it, and "All settings" up to main Settings
+await js(`history.back(); true`);
+await stWait("out of Settings", "closed");
+await click("#nav-msg");
+await waitFor("Messages home", `!document.getElementById("mg-home").hidden`);
+await click("#go-msg-set");
+await stWait("Messages settings", "msg");
+check("Messages settings is the one Settings page holding Messages' settings", await js(`document.getElementById("st-msg").contains(document.getElementById("s-msg")) && document.querySelectorAll("#s-msg").length === 1`));
+await msgSubPages();
+for (const x of INVENTORY.msg.all) seenIds.add(x);
+await click("#go-all-msg");
+await stWait("All settings: main Settings", "home");
+await click("#b-settings-back");
+await stWait("Back: up to Messages settings, where it came from", "msg");
+check("at its list", await mgsAt() === "list" && (await text("#h-settings")) === "Messages settings");
+await click("#b-settings-back");
+await stWait("Back again: Messages", "closed");
+check("on Messages", await js(`!document.getElementById("page-msg").hidden`));
+await click("#nav-wallet"); await click("#b-gear"); await stWait("the gear again", "home");
 check("the not-unlocked note is on the home list", await js(`document.getElementById("s-home").contains(document.getElementById("s-locked"))`));
 await js(`history.back(); true`);
 await stWait("the phone's Back from the list leaves Settings", "closed");
@@ -580,8 +611,8 @@ await stWait("Back from there returns to the wallet", "closed");
 // the gear on Messages and Settings > Messages: one page, Back goes back where it came from
 await click("#nav-msg");
 await waitFor("Messages home", `!document.getElementById("mg-home").hidden`);
-await click("#mg-me");
-await stWait("the gear on Messages opens Settings > Messages", "msg");
+await click("#go-msg-set");
+await stWait("Messages settings (its row on Messages) opens Settings > Messages", "msg");
 check("at its list", await mgsAt() === "list");
 await click("#mgs-go-name");
 await mgsWait("Name", "name");
@@ -593,10 +624,15 @@ await stWait("Back again returns to Messages", "closed");
 check("Messages, as it was", await js(`!document.getElementById("page-msg").hidden && !document.getElementById("mg-home").hidden`));
 // a lock (auto-lock) and unlock comes back to the same Settings page, at its first step (a page inside it, like
 // Messages > Name, starts again from the group's own page)
-for (const [id, label] of [["sec", "Security"], ["msg", "Messages"]]) {
-  await click("#nav-wallet"); await click("#b-gear"); await stWait("Settings", "home");
-  await waitFor(`its ${label} row (after the lock's reload, once the page has read it again)`, `!document.getElementById("go-${id}").hidden`, 15000);
-  await click(`#go-${id}`); await stWait(label, id);
+for (const [id, label] of [["sec", "Security"], ["msg", "Messages settings"]]) {
+  if (id === "msg") {
+    await click("#nav-msg"); await waitFor("Messages home (after the lock's reload, once the page has read it again)", `!document.getElementById("mg-home").hidden`, 15000);
+    await click("#go-msg-set"); await stWait(label, id);
+  } else {
+    await click("#nav-wallet"); await click("#b-gear"); await stWait("Settings", "home");
+    await waitFor(`its ${label} row (after the lock's reload, once the page has read it again)`, `!document.getElementById("go-${id}").hidden`, 15000);
+    await click(`#go-${id}`); await stWait(label, id);
+  }
   if (id === "msg") { await click("#mgs-go-name"); await mgsWait("Messages > Name", "name"); }
   await js(`lockedNow(); true`);
   await waitFor("locked (the page loaded again, into the lock screen)", `!document.getElementById("lock").hidden && !document.documentElement.classList.contains("relock") && !!window.MSG`);
@@ -608,8 +644,10 @@ for (const [id, label] of [["sec", "Security"], ["msg", "Messages"]]) {
   await stWait(`unlocked: back on Settings > ${label}`, id);
   check(`with its title, ${label}`, (await text("#h-settings")) === label);
   if (id === "msg") await mgsWait("at Messages' own list, its first step", "list");
-  await js(`history.back(); true`);
-  await stWait("the phone's Back still goes up one level", "home");
+  if (id !== "msg") {
+    await js(`history.back(); true`);
+    await stWait("the phone's Back still goes up one level", "home");
+  }
   await click("#b-settings-back");
   await stWait("and out", "closed");
 }
@@ -886,7 +924,7 @@ await js(`history.back(); true`); await sleep(200);
 await js(`history.back(); true`);
 await waitFor("back on the list", `!document.querySelector(".ov")`);
 // a lock clears all of it from the page (with Requests and Blocked filled in first)
-await click("#mg-me"); await stWait("Settings > Messages", "msg");
+await click("#go-msg-set"); await stWait("Settings > Messages", "msg");
 await click("#mgs-go-blocked"); await mgsWait("Blocked", "blocked");
 await click("#b-settings-back"); await mgsWait("Back", "list");
 await click("#mgs-go-req"); await mgsWait("Requests", "req");
@@ -1088,26 +1126,30 @@ E.session = await js("token");
 await click("#b-gear"); await stWait("Settings in the Android app", "home");
 await waitFor("Security says fingerprint is on", `document.querySelector("#go-sec small").textContent.startsWith("Fingerprint on · locks after")`);
 check("Updates shows the version that came with the Android app", /^(App [0-9.]+ · wallet|Wallet) [0-9.]+$/.test(await text("#go-upd small")), await text("#go-upd small"));
-// (erin's Messages row comes and goes with her messages state; the order is the list's own: Your name right after Messages)
-const rowsNow = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent))`)).filter(l => l !== "Messages");
-const wantRows = JSON.stringify(GROUPS.map(g => g[1]).filter(l => l !== "Messages"));
+// (this stand-in bridge has no openConnections: no Connections row; menus_ui.mjs checks it)
+const rowsNow = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent))`));
+const wantRows = JSON.stringify(GROUPS.filter(g => g[0] !== "conn").map(g => g[1]));
 for (let i = 0; i < 50 && JSON.stringify(await rowsNow()) !== wantRows; i++) await sleep(200);
-check("in the Android app with the signer, the list has Your name first after Messages: " + GROUPS.map(g => g[1]).join(", "),
-  JSON.stringify(await rowsNow()) === wantRows && await js(`(() => { const r = [...document.querySelectorAll("#s-groups .grow")]; return r.indexOf(document.getElementById("go-name")) === r.indexOf(document.getElementById("go-msg")) + 1; })()`), await rowsNow());
-await waitFor("the Your name row says where it stands", `document.querySelector("#go-name small").textContent === "No name yet"`);
-await groupPage("name", "Names");
+check("in the Android app, main Settings: " + GROUPS.map(g => g[1]).join(", "), JSON.stringify(await rowsNow()) === wantRows, await rowsNow());
+check("Names isn't in main Settings: it is the Wallet's", await js(`!document.querySelector("#s-groups #go-name")`));
+await click("#b-settings-back"); await stWait("out of Settings", "closed");
+await click("#go-wallet-set"); await stWait("Wallet settings, from the Wallet's own row", "wallet");
+check("titled Wallet settings", (await text("#h-settings")) === "Wallet settings");
+await waitFor("Wallet settings has Names, saying where it stands", `!document.getElementById("go-name").hidden && document.querySelector("#go-name small").textContent === "No name yet"`);
+await groupPage("name", "Names", "wallet");
 check("Your name's ids are all on its page", [...seenIds].filter(x => INVENTORY.name.all.includes(x)).length === INVENTORY.name.all.length);
 await click("#b-settings-back"); await stWait("out of Settings", "closed");
-// the bar in the Android app: Wallet | NFTs | Messages, three line-style icons of one size and stroke
-check("the bar in the Android app: Wallet, NFTs, Messages, in that order", await js(`JSON.stringify([...document.querySelectorAll("#nav button")].map(b => b.id))`) === JSON.stringify(["nav-wallet", "nav-nft", "nav-msg"]));
+// the bar in the Android app: Wallet | Messages (| Browser with its bridge), line-style icons of one size and stroke;
+// NFTs are in the Wallet (Jef 2026-12-09)
+check("the bar in the Android app: Wallet, Messages, in that order", await js(`JSON.stringify([...document.querySelectorAll("#nav button")].map(b => b.id))`) === JSON.stringify(["nav-wallet", "nav-msg"]));
 check("its icons: line-style, the same size and stroke", await js(`(() => {
   const sw = e => (e.querySelector("[stroke-width]") || {}).getAttribute ? e.querySelector("[stroke-width]").getAttribute("stroke-width") : null;
-  const [w, n, m] = ["nav-wallet", "nav-nft", "nav-msg"].map(id => document.querySelector("#" + id + " svg"));
-  return !!(w && n && m) && [w, n].every(x => x.getAttribute("width") === m.getAttribute("width") && sw(x) === sw(m)) && sw(m) === "1.9"; })()`));
-await click("#nav-nft");
-await waitFor("NFTs: their own screen, the Wallet hidden, the header kept", `!document.getElementById("page-nft").hidden && document.getElementById("page-main").hidden && !document.getElementById("hdr").hidden && document.getElementById("nav-nft").getAttribute("aria-current") === "page"`);
-await click("#nav-wallet");
-await waitFor("back on the Wallet, NFTs hidden", `!document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden`);
+  const [w, m] = ["nav-wallet", "nav-msg"].map(id => document.querySelector("#" + id + " svg"));
+  return !!(w && m) && w.getAttribute("width") === m.getAttribute("width") && sw(w) === sw(m) && sw(m) === "1.9"; })()`));
+await click("#wv-nft");
+await waitFor("NFTs: in the Wallet, the tokens step aside, the header kept", `!document.getElementById("page-nft").hidden && !document.getElementById("page-main").hidden && document.getElementById("tokens").offsetParent === null && !document.getElementById("hdr").hidden && document.getElementById("nav-wallet").getAttribute("aria-current") === "page"`);
+await click("#wv-tok");
+await waitFor("back on the Tokens, NFTs hidden", `!document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden`);
 await click("#nav-msg");
 // (0.9.14) bob wrote first: his message is a request until erin accepts it, here in the Android app's page
 await waitFor("bob's request on erin's phone: one line", `!document.getElementById("mg-req-line").hidden && !/bob|hi erin/.test(document.getElementById("page-msg").innerText)`, 15000);

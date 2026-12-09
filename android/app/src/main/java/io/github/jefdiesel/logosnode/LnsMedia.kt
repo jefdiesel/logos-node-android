@@ -17,7 +17,7 @@ import java.util.Locale
  *   says so in one line where the player would be.
  * - **Tap to play.** Every element is rebuilt from scratch with `controls` and `preload="none"`; `autoplay` (muted or
  *   not), `<track>` and every other attribute or child are dropped, so nothing is downloaded until the person taps play.
- * - **A size cap**, 50 MB per file unless Settings > Browser says otherwise (0 turns video and audio off). The size is
+ * - **A size cap**, 50 MB per file unless Browser settings says otherwise (0 turns video and audio off). The size is
  *   shown under the player before playing; a file known to be bigger gets a line instead of a player, and a download is
  *   cut off the moment it passes the cap. On a metered network the browser asks before downloading more than 10 MB.
  * - **The phone's own decoders.** Playback is the WebView's own player; the app adds no media library.
@@ -278,9 +278,9 @@ object LnsMedia {
             "${kind.word}, $size. Tap play to download it; it is checked against the site's hash before it plays."
         }
         is Plan.TooBig ->
-            "${kind.word} not loaded: it is ${formatSize(plan.size)}, over this browser's ${formatSize(plan.capBytes)} limit (Settings > Browser)."
+            "${kind.word} not loaded: it is ${formatSize(plan.size)}, over this browser's ${formatSize(plan.capBytes)} limit (Browser settings)."
         Plan.GatewayTooBig ->
-            "${kind.word} not loaded: the public gateway doesn't serve files this big. Your own Storage node can (Settings > Browser)."
+            "${kind.word} not loaded: the public gateway doesn't serve files this big. Your own Storage node can (Browser settings)."
         is Plan.Refused -> "${kind.word} not loaded: ${plan.reason}."
     }
 
@@ -293,7 +293,7 @@ object LnsMedia {
 
     /** The plan for one file, from what is known before the page shows. */
     fun planFor(mime: String, size: Long?, capBytes: Long, gatewayTooBig: Boolean, token: String): Plan = when {
-        capBytes <= 0 -> Plan.Refused("video and audio are off in Settings > Browser")
+        capBytes <= 0 -> Plan.Refused("video and audio are off in Browser settings")
         size != null && size > capBytes -> Plan.TooBig(size, capBytes)
         size == null && gatewayTooBig -> Plan.GatewayTooBig
         else -> Plan.Playable(token, mime, size, capBytes)

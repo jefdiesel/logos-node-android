@@ -449,7 +449,7 @@ else
   if wait_for big "T|Verified" "${REFUSED[@]}" && has big "T|Verified"; then
     sleep 3; dump big; cdp_setup; page_dom big
     vb=$(vstate vb); vu=$(vstate vu)
-    if [ "$vb" = null ] && dom_has big "Video not loaded: it is 2.5 MB, over this browser's 1 MB limit (Settings > Browser)."; then
+    if [ "$vb" = null ] && dom_has big "Video not loaded: it is 2.5 MB, over this browser's 1 MB limit (Browser settings)."; then
       pass "fixbigvideo: a 2.5 MB file with a 1 MB cap is a line, not a player"
     else
       fail "fixbigvideo: the oversize file still has a player ($vb) or no line"
@@ -465,7 +465,7 @@ else
     [ "$ASKED" = 1 ] && pass "fixbigvideo: on mobile data the browser asked before downloading a file of unknown size" \
       || fail "fixbigvideo: on mobile data, no question before downloading a file of unknown size"
     adb shell svc wifi enable >/dev/null 2>&1
-    if wait_for big-refused "T|Video not played: it is over this browser's 1 MB limit (Settings > Browser)."; then
+    if wait_for big-refused "T|Video not played: it is over this browser's 1 MB limit (Browser settings)."; then
       vu=$(vstate vu)
       [ "$(jget "$vu" played)" = 0 ] && [ "$(jget "$vu" t)" = 0 ] \
         && pass "fixbigvideo: a file of unknown size was cut off at the 1 MB cap after the tap, and never played" \

@@ -230,10 +230,20 @@ class WalletActivity : Activity() {
         }
     }
 
+    /** Settings > Connections (the local mesh): the app's Connections screen, only while the wallet is unlocked. */
+    private fun openConnectionsScreen() = io.execute {
+        val unlocked = WalletLock.inProcess()
+        main.post {
+            if (unlocked) startActivity(Intent(this, ConnectionsActivity::class.java))
+            else Log.i(TAG, "Connections screen not opened: the wallet is locked")
+        }
+    }
+
+    /** The Browser. Its gear and its Browser settings' "All settings" come back here as a result: main Settings. */
     private fun openBrowserScreen(initialUrl: String? = null) {
         val intent = Intent(this, BrowserActivity::class.java)
         if (!initialUrl.isNullOrBlank()) intent.putExtra(BrowserActivity.EXTRA_INITIAL_URL, initialUrl)
-        startActivity(intent)
+        @Suppress("DEPRECATION") startActivityForResult(intent, BROWSER)
     }
 
     /**
@@ -560,41 +570,22 @@ class WalletActivity : Activity() {
             main.post { if (FingerprintUnlock.isOwnPage(web.url)) openBrowserScreen(initialUrl) }
         }
 
-        /**
-         * Settings > Browser > "Advanced: own Storage node (optional)" (web app 0.9.34): the saved address, or "".
-         * The browser reads the same file (LnsBrowserSettings) at each page it opens.
-         */
+        /** Settings > Connections (the local mesh): opens the app's Connections screen, nothing else. */
         @JavascriptInterface
-        fun browserStorage(): String = LnsBrowserSettings.storageUrl(WalletServer.dataDir(this@WalletActivity)).orEmpty()
-
-        /** Saves that address, or clears it when blank. Answers at once: "saved", "cleared" or "invalid" (not saved). */
-        @JavascriptInterface
-        fun setBrowserStorage(url: String): String {
-            val raw = url.trim()
-            if (raw.isNotEmpty() && LnsUrl.normalizeStorageUrl(raw) == null) return "invalid"
-            main.post {
-                if (FingerprintUnlock.isOwnPage(web.url)) {
-                    try { LnsBrowserSettings.setStorageUrl(WalletServer.dataDir(this@WalletActivity), raw) } catch (e: Exception) { Log.w(TAG, "browser storage setting: $e") }
-                }
-            }
-            return if (raw.isEmpty()) "cleared" else "saved"
+        fun openConnections() {
+            main.post { if (FingerprintUnlock.isOwnPage(web.url)) openConnectionsScreen() }
         }
 
-        /** Settings > Browser > Video and audio: the largest file the browser downloads, in MB ("0" = off). */
+        /**
+         * Settings > Connections' one line: the local mesh's mode and how many devices are paired, as JSON {mode,
+         * paired}, read from the files the node's service keeps (files/mesh). Read only: the mesh itself runs in the
+         * node's process, not here.
+         */
         @JavascriptInterface
-        fun browserMediaCap(): String = LnsBrowserSettings.mediaCapMb(WalletServer.dataDir(this@WalletActivity)).toString()
-
-        /** Saves it; only the offered choices (0, 10, 25, 50, 100, 200). Answers "saved" or "invalid" (not saved). */
-        @JavascriptInterface
-        fun setBrowserMediaCap(mb: String): String {
-            val n = mb.trim().toIntOrNull() ?: return "invalid"
-            if (n !in LnsMedia.CAP_CHOICES_MB) return "invalid"
-            main.post {
-                if (FingerprintUnlock.isOwnPage(web.url)) {
-                    try { LnsBrowserSettings.setMediaCapMb(WalletServer.dataDir(this@WalletActivity), n) } catch (e: Exception) { Log.w(TAG, "browser media setting: $e") }
-                }
-            }
-            return "saved"
+        fun meshState(): String {
+            val files = MeshFiles(java.io.File(filesDir, "mesh"))
+            val paired = try { PairedDeviceStore(files.pairedFile).list().size } catch (_: Exception) { 0 }
+            return org.json.JSONObject().put("mode", files.readMode().label).put("paired", paired).toString()
         }
 
         /** The page's fingerprint button (web app 0.7.6). The answer comes back as logosNativeUnlocked/Failed. */
@@ -713,6 +704,14 @@ class WalletActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            BROWSER -> {
+                // the Browser's gear or its "All settings": main Settings, on the wallet's own page; Back from there opens
+                // the Browser again at the site it showed
+                if (data?.getStringExtra(BrowserActivity.RESULT_SETTINGS) == "main" && FingerprintUnlock.isOwnPage(web.url)) {
+                    val url = org.json.JSONObject.quote(data.getStringExtra(BrowserActivity.RESULT_URL).orEmpty())
+                    web.evaluateJavascript("window.logosOpenSettings && window.logosOpenSettings({ browser: $url })", null)
+                }
+            }
             SCAN_QR -> {
                 val answer = scanAnswer ?: return
                 scanAnswer = null
@@ -812,6 +811,7 @@ class WalletActivity : Activity() {
         private const val SAVE_FILE = 2
         private const val SCAN_QR = 3
         private const val CAMERA_REQUEST = 4
+        private const val BROWSER = 5
 
         /**
          * A WebView ignores the page's way of saving a file (a link to a Blob, clicked). This catches
