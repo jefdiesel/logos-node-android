@@ -11,14 +11,22 @@ phone. Unofficial community work, testnet only.
   talks to the node and the messaging node, and keeps the wallet's and the chats' files. `messages/` is the
   Messages screen (`messages.js`) and its model (`chat-core.js`); `msg-crypto.js` and the `noble-*` folders
   are vendored (see `app/messages/VENDORED.txt`); `messages.js` also draws the bar (Wallet | Messages, and in the
-  Android app Wallet | NFTs | Messages). The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
+  Android app Wallet | Messages | Browser) and the Wallet's Tokens | NFTs switch. Menus (2026-12-09): one main
+  Settings behind the gear, top right of every screen (Connections, Node, Network, Security, Backup & restore,
+  Updates, Appearance, About; `ST_GROUPS` in `index.html`, a group's `scope` says whose it is); each page has its own
+  settings from a labelled row at its end (Wallet settings: Names, Hide balances; Messages settings), ending in "All
+  settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`): its gear opens a small menu,
+  Browser settings or All settings (main Settings, back in the wallet as an activity result). Connections (the local
+  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. In the app, Settings >
+  Node opens the native Node screen at once (the node icon still opens the web Node page); the Node screen's "Mobile
+  mode" button comes back to the web Settings > Node page, where Mobile mode lives (a result to WalletActivity). The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
   lookups (Messages, sending to a name) read the LNS registry on LEZ 0.4 (`lns_registry` in `lez04.json`) through
   `/api/names/rpc` (getAccountView only). `lez04.py` (with its settings in `lez04.json`) and `net04/net04.js` are
   the Wallet's LEZ 0.4 part, below the Logos coins (Android only): read-only balances, read by the server from an
   outside endpoint, never on the money path;
   `<data>/wallet-net04-config.json` overrides `lez04.json` (for example `rpc_url`, or `config_account`, which
   is otherwise derived from `bridge_program`); Settings > Network writes `rpc_url` + `chain_id` there only when
-  that RPC reports that chain id. `net04/nft.js` is the NFTs screen (the bar's NFTs tab): NFTs of the
+  that RPC reports that chain id. `net04/nft.js` is the NFTs screen (the Wallet's NFTs view): NFTs of the
   watched accounts under the NFT programs the person lists, and the LNS name card, drawn on the phone with the
   bundled fonts in `net04/fonts/` (OFL, see its `VENDORED.txt`); an LNS name's NFT is read from the name's record
   (`lez04.read_deed`, following the names project's LNS name NFT ("deed") design, live on our LEZ 0.4).
@@ -26,7 +34,7 @@ phone. Unofficial community work, testnet only.
   `android/NAMES04.md`): the account made by itself from the node wallet's own keys (`android/KEY-DERIVATION.md`;
   key changes there need an independent review), the phone's own wallet (a new phrase) or the desktop's accounts
   restored from its recovery phrase, then public sends, NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
-  folder and forwarder. `net04/name04.js` is Settings > Your name: an LNS name registered for the phone's own LEZ 0.4
+  folder and forwarder. `net04/name04.js` is Wallet settings > Names: an LNS name registered for the phone's own LEZ 0.4
   account (the signer's register job). Without the signer, LEZ 0.4 is view-only. `release.json` lists every file and its sha256: the in-app updater uses it.
 - `android/`: the Android app (Kotlin) that runs the node, the messaging node and `server.py` (in embedded
   Python), and shows the page in a WebView. Read `android/README.md` first.
@@ -99,6 +107,7 @@ python3 tests/sign04_test.py             # the LEZ 0.4 signer: restore from the 
 CHROME=/path/to/chrome node tests/sign04_ui.mjs  # sending on LEZ 0.4 at 360 px (SHOTS=<folder> for screenshots)
 node tests/nft04_test.mjs                 # the LNS name card: size rule, line breaks, what it draws
 CHROME=/path/to/chrome node tests/nft04_ui.mjs   # the NFTs screen at 360 px in headless Chrome
+CHROME=/path/to/chrome node tests/menus_ui.mjs   # the menus: the bar, Tokens | NFTs, main Settings, Wallet settings, Back, lock restore
 CHROME=/path/to/chrome node tests/contrast_ui.mjs  # WCAG AA text contrast, every screen, light and dark (tests/contrast_check.mjs)
 node tests/chat_test.mjs                  # chats: 1:1, history, key changes, backup and restore
 node tests/msg_v2_test.mjs                # Requests, padding, safety codes, store and inbox safety

@@ -37,6 +37,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -98,6 +99,11 @@ class BrowserActivity : Activity() {
     private lateinit var statusBody: TextView
     private lateinit var statusRetry: Button
     private lateinit var mediaStatus: TextView
+    private lateinit var chromeBox: View
+    private lateinit var chromeLine: View
+    /** Browser settings, in place of the page while it shows (the browser's chrome steps aside); Back closes it. */
+    private lateinit var settingsScreen: BrowserSettingsScreen
+    private val settingsIo = Executors.newSingleThreadExecutor()
     private lateinit var mediaDir: File
 
     private lateinit var verifiedCache: LnsVerifier.VerifiedCache
@@ -238,6 +244,7 @@ class BrowserActivity : Activity() {
             backCallback = null
         }
         io.shutdownNow()
+        settingsIo.shutdown()
         try {
             (webView.parent as? ViewGroup)?.removeView(webView)
             webView.stopLoading()
@@ -352,9 +359,16 @@ class BrowserActivity : Activity() {
         row2.addView(reloadButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(4) })
         row2.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         row2.addView(badgeButton, LinearLayout.LayoutParams(WRAP, dp(44)))
+        // the gear (top right, as on every screen of the app): a small menu, Browser settings or the app's main Settings,
+        // so both are one tap away from any page
+        lateinit var gearButton: Button
+        gearButton = makeToolButton("⚙\uFE0E", "Settings") { showSettingsMenu(gearButton) }
+        row2.addView(gearButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(6) })
         chrome.addView(row2, LinearLayout.LayoutParams(MATCH, WRAP))
 
         val divider = View(this).apply { setBackgroundColor(p.line) }
+        chromeBox = chrome
+        chromeLine = divider
         root.addView(chrome, LinearLayout.LayoutParams(MATCH, WRAP))
         root.addView(divider, LinearLayout.LayoutParams(MATCH, dp(1)))
 
@@ -368,6 +382,13 @@ class BrowserActivity : Activity() {
         contentHost.addView(webView, FrameLayout.LayoutParams(MATCH, MATCH))
         contentHost.addView(homeView, FrameLayout.LayoutParams(MATCH, MATCH))
         contentHost.addView(statusView, FrameLayout.LayoutParams(MATCH, MATCH))
+        settingsScreen = BrowserSettingsScreen(
+            this, p, WalletServer.dataDir(this), settingsIo,
+            onBack = { closeBrowserSettings() },
+            onAllSettings = { openMainSettings() },
+        )
+        settingsScreen.view.visibility = View.GONE
+        contentHost.addView(settingsScreen.view, FrameLayout.LayoutParams(MATCH, MATCH))
         // One line about the video or audio being checked (or refused), over the bottom of the page so nothing moves
         mediaStatus = TextView(this).apply {
             setTextColor(p.ink)
@@ -419,6 +440,22 @@ class BrowserActivity : Activity() {
         card.addView(heading, LinearLayout.LayoutParams(MATCH, WRAP))
         card.addView(intro, LinearLayout.LayoutParams(MATCH, WRAP))
         box.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
+        // the Browser's own settings, at the end of its page (as Wallet settings and Messages settings on theirs)
+        val settingsRow = Button(this).apply {
+            text = "Browser settings  ›"
+            isAllCaps = false
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            contentDescription = "Browser settings"
+            setTextColor(p.ink)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            minHeight = dp(56)
+            minimumHeight = dp(56)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            background = pillDrawable(p.card, p.line, dp(14).toFloat(), dp(1))
+            setOnClickListener { openBrowserSettings() }
+        }
+        box.addView(settingsRow, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
 
         return ScrollView(this).apply {
             setBackgroundColor(p.bg)
@@ -869,6 +906,48 @@ class BrowserActivity : Activity() {
         navigate(next, pushHistory = false)
     }
 
+    // ---- Browser settings and the app's main Settings ----
+
+    private fun openBrowserSettings() {
+        if (::settingsScreen.isInitialized && settingsScreen.view.visibility == View.VISIBLE) return
+        hideKeyboard()
+        settingsScreen.refresh()
+        settingsScreen.view.visibility = View.VISIBLE
+        chromeBox.visibility = View.GONE
+        chromeLine.visibility = View.GONE
+        announce(BrowserSettingsText.TITLE)
+    }
+
+    /** Back from Browser settings: up to the Browser, as it was (the page under it was never touched). */
+    private fun closeBrowserSettings() {
+        settingsScreen.view.visibility = View.GONE
+        chromeBox.visibility = View.VISIBLE
+        chromeLine.visibility = View.VISIBLE
+    }
+
+    /** The gear's menu: "Browser settings" (this Browser's own) and "All settings" (the app's main Settings). */
+    private fun showSettingsMenu(anchor: View) {
+        val menu = PopupMenu(this, anchor, Gravity.END)
+        menu.menu.add(0, 1, 0, BrowserSettingsText.TITLE)
+        menu.menu.add(0, 2, 1, BrowserSettingsText.ALL_SETTINGS)
+        menu.setOnMenuItemClickListener { item ->
+            if (item.itemId == 1) openBrowserSettings() else openMainSettings()
+            true
+        }
+        menu.show()
+    }
+
+    private fun settingsOpen() = ::settingsScreen.isInitialized && settingsScreen.view.visibility == View.VISIBLE
+
+    /**
+     * The gear, and "All settings": the app's main Settings, in the wallet's screen (WalletActivity opened this one
+     * for a result). The site shown goes with it, so Back from there opens the Browser again at it.
+     */
+    private fun openMainSettings() {
+        setResult(RESULT_OK, Intent().putExtra(RESULT_SETTINGS, "main").putExtra(RESULT_URL, activeCanonicalUrl))
+        finish()
+    }
+
     // ---- View state switching ----
 
     private fun showHome() {
@@ -1045,7 +1124,7 @@ class BrowserActivity : Activity() {
             if (plans.containsKey(path)) continue
             val mime = LnsMedia.mimeForMediaPath(path) ?: continue
             if (cap <= 0) {
-                plans[path] = LnsMedia.Plan.Refused("video and audio are off in Settings > Browser")
+                plans[path] = LnsMedia.Plan.Refused("video and audio are off in Browser settings")
                 continue
             }
             if (++counted > LnsMedia.MAX_MEDIA_PER_PAGE) {
@@ -1209,9 +1288,9 @@ class BrowserActivity : Activity() {
                 showMediaStatus(item.gen, "$word checked: it matches the site's hash.", bad = false, hideAfterMs = 4_000)
                 res.file
             }
-            is LnsMedia.Download.TooBig -> refuse("$word not played: it is over this browser's $cap limit (Settings > Browser).")
+            is LnsMedia.Download.TooBig -> refuse("$word not played: it is over this browser's $cap limit (Browser settings).")
             is LnsMedia.Download.GatewayTooBig ->
-                refuse("$word not played: the public gateway doesn't serve files this big. Your own Storage node can (Settings > Browser).")
+                refuse("$word not played: the public gateway doesn't serve files this big. Your own Storage node can (Browser settings).")
             is LnsMedia.Download.Unverified -> refuse("$word refused: it doesn't match the hash in the site's record.")
             is LnsMedia.Download.NotFound -> refuse("$word not played: no source has the file.")
             is LnsMedia.Download.Error -> {
@@ -1315,7 +1394,7 @@ class BrowserActivity : Activity() {
         }
     }
 
-    // ---- Dialogs (external link confirmation, verification details); the Storage node is in the wallet's Settings ----
+    // ---- Dialogs (external link confirmation, verification details); the Storage node is in Browser settings ----
 
     private fun confirmExternalLink(url: String) {
         val messageView = TextView(this).apply {
@@ -1445,7 +1524,7 @@ class BrowserActivity : Activity() {
     private fun registerBackHandler() {
         if (Build.VERSION.SDK_INT >= 33) {
             val cb = android.window.OnBackInvokedCallback {
-                if (history.canGoBack) goBackInHistory() else finish()
+                if (settingsOpen()) closeBrowserSettings() else if (history.canGoBack) goBackInHistory() else finish()
             }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
@@ -1457,7 +1536,9 @@ class BrowserActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (history.canGoBack) {
+        if (settingsOpen()) {
+            closeBrowserSettings()
+        } else if (history.canGoBack) {
             goBackInHistory()
         } else {
             @Suppress("DEPRECATION")
@@ -1497,6 +1578,9 @@ class BrowserActivity : Activity() {
 
     companion object {
         const val EXTRA_INITIAL_URL = "initial_url"
+        /** The result for WalletActivity: "main" = open the app's main Settings; [RESULT_URL] the site that showed. */
+        const val RESULT_SETTINGS = "open_settings"
+        const val RESULT_URL = "url"
         const val IN_APP_EVERY_MS = 3_000L          // how often the browser tells the wallet it is still in front
         private const val TAG = "LnsMedia"
         /**

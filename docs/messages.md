@@ -38,7 +38,7 @@ From 0.9.22, a message from someone who isn't in your chats is a request. "In yo
 chat with them (you started it, or accepted them), or their profile is still kept after you deleted the chat,
 or the message comes from a messaging address one of your contacts uses.
 
-- A request shows nowhere but **Settings > Messages > Requests**. The chat list gets one line ("2 message
+- A request shows nowhere but **Messages settings > Requests**. The chat list gets one line ("2 message
   requests") that opens it; there is no unread count, no badge and no preview. Its text shows only when you
   open that request, as plain text.
 - Each request says plainly who it is from:
@@ -50,7 +50,7 @@ or the message comes from a messaging address one of your contacts uses.
     ("Not checked yet" while the name service hasn't answered); it is never shown as alice;
   - "Unknown sender" for a message that doesn't prove where it came from.
 - **Accept** makes it a normal chat (for a proven name or an address). **Delete** removes it. **Block** removes
-  it and drops anything later from that messaging address unread; **Unblock** is in Settings > Messages >
+  it and drops anything later from that messaging address unread; **Unblock** is in Messages settings >
   Blocked. A block wins over a chat: if you also have a chat with a blocked address, nothing is sent to it and
   its messages are hidden (kept) until you unblock it; the chat says so, with Unblock. A claimed name can't be accepted (Delete or Block it), and a message that doesn't prove its address
   can only be deleted: blocking an address it merely names would block someone else.
@@ -115,7 +115,7 @@ or the message comes from a messaging address one of your contacts uses.
 ## QR codes
 
 - Receive (in the wallet) shows your wallet address as a QR code: the 64 hex characters, nothing added.
-  Settings > Messages shows your messaging address as one (`msg:` and the 64 hex characters) when you tap
+  Messages settings shows your messaging address as one (`msg:` and the 64 hex characters) when you tap
   Show. Codes are drawn in the page by a vendored encoder (app/qr), with no network requests. No amounts are
   in them.
 - Inside the Android app, Send and New chat have **Scan**, which opens the phone's camera

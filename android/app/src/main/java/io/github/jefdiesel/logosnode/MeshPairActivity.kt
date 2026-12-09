@@ -18,6 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -127,10 +128,9 @@ class MeshPairActivity : Activity() {
                     } else null
                 }
                 if (payload != null && !isFinishing && !isDestroyed) {
-                    // Refresh our own QR with our new hotspot IP so the host can scan us back.
+                    val targetHandle = event.networkHandle ?: MeshWifi.joinedNetworkHandle
                     runIo {
-                        refreshOwnQr()
-                        connectAndVerify(payload)
+                        waitAndConnectAfterHotspotJoin(payload, targetHandle, event.wifi.ssid)
                     }
                 }
             }
@@ -593,6 +593,70 @@ class MeshPairActivity : Activity() {
 
         setPairingBusy(true, "Connecting…")
         runIo { connectAndVerify(payload) }
+    }
+
+    private fun waitAndConnectAfterHotspotJoin(payload: MeshQr.Payload, targetHandle: Long?, ssid: String) {
+        if (targetHandle != null && targetHandle != 0L && NodeService.active && NodeService.hasMeshBindLib(applicationContext)) {
+            val waitWaku = NodeService.wakuExpectedOnHotspot(applicationContext)
+            val wakuFiles = MessagingFiles(File(filesDir, "waku"))
+            val waitStatus = controller.waitForHotspotRestart(
+                targetHandle = targetHandle,
+                currentHandle = { MeshWifi.joinedNetworkHandle },
+                nodeBoundHandle = { NodeService.nodeBoundHandle },
+                nodeReady = { meshNode.networkInfo() != null },
+                waitWaku = waitWaku,
+                wakuBoundHandle = { NodeService.wakuBoundHandle },
+                wakuReady = { NodeApi.getUnix(wakuFiles.apiSocket, "/health", 2000) != null },
+                onProgress = { msg ->
+                    main.post {
+                        if (!isFinishing && !isDestroyed) resultView.text = msg
+                    }
+                },
+                cancelled = { pairingCancelled.get() || isFinishing || isDestroyed },
+            )
+            when (waitStatus) {
+                RestartWaitStatus.READY -> {}
+                RestartWaitStatus.CANCELLED -> {
+                    NodeService.meshStatus = controller.state
+                    NodeService.requestMeshSync(applicationContext, "pairing cancelled")
+                    if (!isFinishing && !isDestroyed) {
+                        releasePairingNetworks("pairing cancelled")
+                        main.post {
+                            if (isFinishing || isDestroyed) return@post
+                            setPairingBusy(false, "Pairing cancelled.")
+                        }
+                    }
+                    return
+                }
+                RestartWaitStatus.HOTSPOT_LOST -> {
+                    NodeService.meshStatus = controller.state
+                    releasePairingNetworks("pairing failed")
+                    refreshOwnQr()
+                    main.post {
+                        if (isFinishing || isDestroyed) return@post
+                        setPairingBusy(false, "Lost connection to hotspot \"$ssid\" while restarting the node.")
+                    }
+                    return
+                }
+                RestartWaitStatus.TIMED_OUT -> {
+                    val nodeUp = NodeService.nodeBoundHandle == targetHandle && meshNode.networkInfo() != null
+                    if (!nodeUp) {
+                        val detail = NodeService.meshRestartMessage?.let { " $it" } ?: ""
+                        NodeService.meshStatus = controller.state
+                        releasePairingNetworks("pairing failed")
+                        refreshOwnQr()
+                        main.post {
+                            if (isFinishing || isDestroyed) return@post
+                            setPairingBusy(false, "The node didn't finish restarting on the hotspot in time.$detail")
+                        }
+                        return
+                    }
+                }
+            }
+        }
+        // Refresh our own QR with our new hotspot IP so the host can scan us back.
+        refreshOwnQr()
+        connectAndVerify(payload)
     }
 
     private fun connectAndVerify(payload: MeshQr.Payload) {

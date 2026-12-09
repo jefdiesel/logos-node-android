@@ -47,6 +47,19 @@ object ReplayInfo {
         else if (lines.none { it.startsWith("Restart check:") } && variant != "patched") listOf("Restart check: full (no fast-restart patch)") + lines
         else lines
 
+    /**
+     * While the node re-checks its saved blocks after a start (its API answers nothing until that is done, 10 minutes
+     * and more on a slow phone): the Node screen's words for it, from this start's lines (`fromLine`'s, as kept in
+     * replay-info.txt). Null when it isn't re-checking (no "Found" line yet, or the replay is over).
+     */
+    fun catchingUp(lines: List<String>): String? {
+        val found = lines.indexOfLast { it.startsWith("Found ") && it.contains(" stored blocks to replay") }
+        if (found < 0 || lines.drop(found + 1).any { it.contains(" blocks replayed") || it.startsWith("Replayed ") }) return null
+        val n = lines[found].removePrefix("Found ").substringBefore(" stored blocks")
+        val shown = n.toLongOrNull()?.let { String.format(java.util.Locale.US, "%,d", it) } ?: n
+        return "State: catching up, re-checking $shown saved blocks. The node answers once that is done; on a phone this can take 10 minutes or more."
+    }
+
     private fun numberBefore(line: String, marker: String): String =
         line.substringBefore(marker).takeLastWhile { it.isDigit() }.ifEmpty { "?" }
 }

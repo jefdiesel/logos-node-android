@@ -122,6 +122,36 @@ class MessagingTest {
         assertFalse(running); assertEquals("off", c.blocker)
     }
 
+    @Test fun joinedHotspotTreatsNetworkAsUnmetered() {
+        // Policy: joined peer hotspot is local (unmetered) even if DHCP marks ANDROID_METERED or default network is null
+        assertNull(MessagingPolicy.blocker(enabled = true, metered = true, allowMobile = false, capReached = false, joinedHotspot = true))
+        assertNull(MessagingPolicy.blocker(enabled = true, metered = null, allowMobile = false, capReached = false, joinedHotspot = true))
+        assertEquals("off", MessagingPolicy.blocker(enabled = false, metered = true, allowMobile = false, capReached = false, joinedHotspot = true))
+        assertTrue(MessagingPolicy.blocker(enabled = true, metered = true, allowMobile = false, capReached = true, joinedHotspot = true)!!.contains("data cap"))
+
+        // Controller: starts on joined hotspot despite metered=true / metered=null with allowMobile=false, stops once hotspot is left
+        val u = DataUsage(File(tmp.root, "u-hotspot.txt"))
+        var running = false
+        val stops = mutableListOf<String>()
+        val c = MessagingController(u, { running }, { running = true }, { stops += it; running = false })
+
+        c.update(enabled = true, metered = true, allowMobile = false, joinedHotspot = false)
+        assertFalse(running)
+        c.update(enabled = true, metered = true, allowMobile = false, joinedHotspot = true)
+        assertTrue(running)
+        assertNull(c.blocker)
+
+        // Default network gone (metered = null) while still joined to peer hotspot -> stays running
+        c.update(enabled = true, metered = null, allowMobile = false, joinedHotspot = true)
+        assertTrue(running)
+        assertNull(c.blocker)
+
+        // Leaving hotspot while still no default network -> stops with "there is no network"
+        c.update(enabled = true, metered = null, allowMobile = false, joinedHotspot = false)
+        assertFalse(running)
+        assertEquals("there is no network", stops.last())
+    }
+
     @Test fun capStopsItAndKeepsItOffForTheDay() {
         val u = DataUsage(File(tmp.root, "u2.txt")) { "2026-11-12" }
         u.newRun(); u.record(MessagingSettings.DAILY_CAP_BYTES, 0)

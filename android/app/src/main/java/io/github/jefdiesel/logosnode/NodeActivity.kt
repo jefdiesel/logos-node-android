@@ -36,9 +36,6 @@ class NodeActivity : Activity() {
     private lateinit var mobileSwitch: android.widget.Switch
     private var syncing = false
     private lateinit var messagingView: TextView
-    private lateinit var connectionsView: TextView
-    private lateinit var connectionsButton: Button
-    private var launchingConnections = false
     private lateinit var content: ScrollView
     private lateinit var lockedNote: TextView
     /** Everything but the read-only status: hidden while locked (NodeGate.Screen.READ_ONLY). */
@@ -121,6 +118,9 @@ class NodeActivity : Activity() {
 
     companion object {
         private const val PICK_SNAPSHOT = 7
+        /** The result for WalletActivity: [OPEN_MOBILE_MODE] = open Settings > Node there, where Mobile mode lives. */
+        const val RESULT_OPEN = "open"
+        const val OPEN_MOBILE_MODE = "mobile_mode"
     }
 
     private val refresh = object : Runnable {
@@ -159,11 +159,6 @@ class NodeActivity : Activity() {
     override fun onResume() {
         super.onResume()
         visible = true
-        launchingConnections = false
-        if (::connectionsButton.isInitialized) {
-            connectionsButton.isEnabled = true
-            connectionsButton.text = "Connections & pairing"
-        }
         // entered again (back from another app, the screen on, the file picker): locked means closed
         io.execute {
             val screen = gate.enter()
@@ -185,8 +180,8 @@ class NodeActivity : Activity() {
 
     override fun onStop() {
         // left the app from here (Home, the screen off, another app): the wallet's minute starts. Not when going back
-        // to the wallet's own screen (finishing) or opening Connections: that screen reports for itself.
-        if (!isFinishing && !launchingConnections && gate.screen == NodeGate.Screen.FULL) io.execute { WalletLock.report(this, "hidden") }
+        // to the wallet's own screen (finishing): that screen reports for itself.
+        if (!isFinishing && gate.screen == NodeGate.Screen.FULL) io.execute { WalletLock.report(this, "hidden") }
         super.onStop()
     }
 
@@ -247,6 +242,16 @@ class NodeActivity : Activity() {
             }
         })
         control(buttons)
+        // Mobile mode lives in the wallet's Settings > Node: this goes back there (WalletActivity opened this screen)
+        control(Button(this).apply {
+            text = "Mobile mode  ›"
+            isAllCaps = false
+            contentDescription = "Mobile mode: lighter on the network, for phones. Opens in the wallet's Settings"
+            setOnClickListener {
+                setResult(RESULT_OK, Intent().putExtra(RESULT_OPEN, OPEN_MOBILE_MODE))
+                finish()
+            }
+        })
         processView = text(16f).also { column.addView(it) }
         statusView = text(16f).also { column.addView(it) }
 
@@ -271,20 +276,6 @@ class NodeActivity : Activity() {
             visibility = android.view.View.GONE
             setOnClickListener { guarded { confirmRevert() } }
         }.also { column.addView(it) }
-
-        control(text(18f, "Connections"))
-        connectionsView = text(14f).also { control(it) }
-        connectionsButton = Button(this).apply {
-            text = "Connections & pairing"
-            setOnClickListener {
-                isEnabled = false
-                text = "Opening…"
-                guarded {
-                    launchingConnections = true
-                    startActivity(Intent(this@NodeActivity, ConnectionsActivity::class.java))
-                }
-            }
-        }.also { control(it) }
 
         control(text(18f, "Messaging node"))
         control(
@@ -330,17 +321,14 @@ class NodeActivity : Activity() {
             "Node process: running, " + pids.joinToString { "pid $it, ${NodeProcesses.rssMb(it) ?: "?"} MB" } +
                 " (service: ${NodeService.status})"
         }
-        val replay = ReplayInfo.summary(
-            try { files.replayInfo.readLines().filter { it.isNotBlank() } } catch (_: Exception) { emptyList() },
-            BuildConfig.NODE_VARIANT,
-        )
-        val statusText = (if (pids.isEmpty()) "" else nodeStatus()) +
+        val replayLines = try { files.replayInfo.readLines().filter { it.isNotBlank() } } catch (_: Exception) { emptyList() }
+        val replay = ReplayInfo.summary(replayLines, BuildConfig.NODE_VARIANT)
+        val statusText = (if (pids.isEmpty()) "" else nodeStatus(ReplayInfo.catchingUp(replayLines))) +
             (if (replay.isEmpty()) "" else "\n\nLast start:\n" + replay.joinToString("\n"))
         val walletText = WalletServer.describe(this)
         val full = gate.screen == NodeGate.Screen.FULL
         val logText = if (full) log.tail(40) else ""             // never the log while locked
         val snapshotText = snapshotText()
-        val connectionsText = connectionsText()
         val messagingText = messagingText()
         val previous = files.previousState
         val previousLabel = if (previous.isDirectory && !NodeService.importRunning) {
@@ -353,25 +341,10 @@ class NodeActivity : Activity() {
             val fullNow = gate.screen == NodeGate.Screen.FULL
             logView.text = if (fullNow) logText else ""
             snapshotView.text = snapshotText
-            connectionsView.text = connectionsText
             messagingView.text = messagingText
             revertButton.visibility = if (previousLabel != null && fullNow) android.view.View.VISIBLE else android.view.View.GONE
             if (previousLabel != null) revertButton.text = previousLabel
         }
-    }
-
-    /** Current local mesh mode, paired device count, and any peer-gate note, for the Node screen. */
-    private fun connectionsText(): String {
-        val rt = NodeService.mesh(this)
-        val mode = rt.meshFiles.readMode()
-        val count = rt.pairedStore.list().size
-        val st = rt.controller.state
-        val note = when {
-            !st.nodeGateSupported -> "\n${st.nodeMessage ?: MeshNode.UNSUPPORTED_MESSAGE}"
-            st.wakuRunning && !st.wakuGateSupported -> "\n${st.wakuMessage ?: MeshWaku.UNSUPPORTED_MESSAGE}"
-            else -> ""
-        }
-        return "Mode: ${mode.label}. Paired devices: $count.$note"
     }
 
     /** The last import or go-back, and what the node is doing with the state now (from its log). */
@@ -449,7 +422,8 @@ class NodeActivity : Activity() {
             .show()
     }
 
-    private fun nodeStatus(): String = try {
+    /** The node's state from its API; `catchingUp` (ReplayInfo.catchingUp) says what it does while that answers nothing. */
+    private fun nodeStatus(catchingUp: String?): String = try {
         val info = JSONObject(get("/cryptarchia/info"))
         val c = info.optJSONObject("cryptarchia_info") ?: info
         val net = try {
@@ -461,7 +435,7 @@ class NodeActivity : Activity() {
             ?: net?.opt("n_peers")?.toString() ?: "?"
         "Block height: ${c.opt("height")}\nState: ${c.opt("state")}\nPhase: ${info.opt("phase")}\nPeers: $peers"
     } catch (e: Exception) {
-        "Node API not answering yet (${e.javaClass.simpleName}: ${e.message})"
+        catchingUp ?: "Node API not answering yet (${e.javaClass.simpleName}: ${e.message})"
     }
 
     /** GET on the node's API (its Unix socket with patch 0002, NodeApi); throws when it doesn't answer 200. */

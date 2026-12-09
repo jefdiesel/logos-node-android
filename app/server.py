@@ -140,13 +140,65 @@ def as_int(v):
 def node_status():
     code, info = node("/cryptarchia/info", timeout=5)
     if code != 200 or not isinstance(info, dict):
+        _node_probe["at"], _node_probe["ok"] = time.monotonic(), False
         return None
     c = info.get("cryptarchia_info", info)
     out = {"height": c.get("height"), "slot": c.get("slot"), "state": c.get("state"), "phase": info.get("phase"),
            "lib_slot": c.get("lib_slot")}
     code, net = node("/network/info", timeout=5)
     out["peers"] = len(net.get("connected_peers") or []) if code == 200 and isinstance(net, dict) else None
+    _node_probe["at"], _node_probe["ok"] = time.monotonic(), True
+    _replay_memo.clear()                     # it answers: any replay is over
+    note_last_height(out["height"])
     return out
+
+
+# ---- while the node starts or re-checks its saved blocks (10 minutes and more on a slow phone) its API takes a
+# request and answers nothing until it is done, so every read of it waits out its timeout. The wallet's own reads
+# (its accounts, the bridge's keys) then skip the node for a little while after a probe it didn't answer, and the
+# page shows what it last knew. (The page asks /api/status every 5 s, which probes again.)
+NODE_QUIET_FOR = 10.0
+_node_probe = {"at": 0.0, "ok": True}
+
+
+def node_answering():
+    """False when the node's last probe (node_status) got no answer less than NODE_QUIET_FOR seconds ago."""
+    return _node_probe["ok"] or time.monotonic() - _node_probe["at"] >= NODE_QUIET_FOR
+
+
+# The node's height when it last answered, for the Node screen while it doesn't (not wallet data: a public chain
+# height). Written when it changes, at most once a minute.
+NODE_LAST_FILE = os.path.join(DATA_DIR, "node-last-height.json")
+_last_height = {"height": None, "at": 0.0}
+
+
+def note_last_height(h):
+    if not isinstance(h, int) or isinstance(h, bool) or h < 0:
+        return
+    now = time.time()
+    if h == _last_height["height"] or (_last_height["height"] is not None and now - _last_height["at"] < 60):
+        return
+    _last_height["height"], _last_height["at"] = h, now
+    try:
+        tmp = NODE_LAST_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"height": h, "at": int(now)}, f)
+        os.replace(tmp, NODE_LAST_FILE)
+    except OSError:
+        pass
+
+
+def node_last_height():
+    """{"height", "at"} when the node last answered, or None."""
+    try:
+        with open(NODE_LAST_FILE) as f:
+            d = json.load(f)
+        if isinstance(d.get("height"), int) and d["height"] >= 0 and isinstance(d.get("at"), (int, float)):
+            return {"height": d["height"], "at": int(d["at"])}
+    except Exception:
+        pass
+    return None
 
 
 # ---- how far behind the chain this node is ----------------------------------------------------
@@ -299,8 +351,12 @@ def node_resync(st=None):
     return True
 
 
+_replay_memo = {}                        # {"path": the node's log, "n": blocks}: the replay going on
+
+
 def node_waiting():
     """What the node is doing while its API doesn't answer yet: running at all, how many saved blocks it is re-checking,
+    the height it had when it last answered (`last_height`: {height, at} or None),
     and whether it is stopped (`stopped`: the Android app's node-wanted.txt says "off", or there is no such file and no
     database, a fresh install that was never started; outside the Android app, simply not running). Without a process the node may still be starting
     (the app just opened, or the service's wait between restarts), so "not running" alone doesn't say stopped."""
@@ -319,16 +375,26 @@ def node_waiting():
         out["running"] = subprocess.run(["pgrep", "-f", "logos-blockchain-node"], capture_output=True, timeout=5).returncode == 0
     except Exception:
         out["running"] = None
+    # the replay: "found N stored blocks to replay" at its start, "N blocks replayed" at its end (the node writes
+    # nothing in between). A replay of many blocks outlasts the log's tail read here, so the count is remembered
+    # until its end line, or until the node answers.
     try:
         logs = os.path.join(os.path.dirname(NODE_CFG), "logs")
         newest = max((os.path.join(logs, f) for f in os.listdir(logs)), key=os.path.getmtime)
         with open(newest, "rb") as f:
             f.seek(0, 2); f.seek(max(0, f.tell() - 400000))
-            found = re.findall(rb"found (\d+) stored blocks to replay", f.read())
-        if found:
-            out["replay"] = int(found[-1])
+            tail = f.read()
+        found = list(re.finditer(rb"found (\d+) stored blocks to replay", tail))
+        done = tail.rfind(b" blocks replayed")
+        if found and found[-1].start() > done:
+            _replay_memo.update(path=newest, n=int(found[-1].group(1)))
+        elif found or done >= 0:
+            _replay_memo.clear()
+        if _replay_memo.get("path") == newest:
+            out["replay"] = _replay_memo["n"]
     except Exception:
         pass
+    out["last_height"] = node_last_height()
     # (Linux and Termux have no node-wanted.txt and nothing that starts the node again by itself: not running = stopped)
     out["stopped"] = out["running"] is False and (wanted == "off" or (wanted not in ("on", "off") and (not has_data or not EMBEDDED)))
     return out
@@ -903,10 +969,12 @@ def balance_of(key):
     return None
 
 
-def accounts():
+def accounts(read=True):
+    """The wallet's accounts with their balances; read=False (the node isn't answering): the accounts only, from the
+    key file, every balance None, at once."""
     out = []
     for k in wallet_keys():
-        b = balance_of(k["key"])
+        b = balance_of(k["key"]) if read else None
         out.append({"key": k["key"], "label": k["label"],
                     "balance": str(b[0]) if b else None, "notes": b[1] if b else None})
     return out
@@ -4089,7 +4157,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "/lambda-192.png", "/lambda-512.png", "/lambda-maskable-512.png"):
             return self.reply(200, raw=icon_png(192 if "192" in path else 512, "maskable" in path), ctype="image/png")
         if path == "/api/status":
-            st = node_status()
+            st = node_status() if node_answering() else None     # (a node that is busy replaying: asked every 10 s)
             out = {"node": st, "sync": sync_status(st)} if st else {"node": None, "waiting": node_waiting()}
             out["resync"] = node_resync(st)
             out.update(version=APP_VERSION, update={"available": update_state["latest"]})
@@ -4136,7 +4204,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(401, {"error": "locked"})
             b4.follow()
             out = b4.view()
-            out["keys"] = accounts() if out["available"] else []
+            out["keys"] = accounts(read=node_answering()) if out["available"] else []
             return self.reply(200, out)
         if path == "/api/wallet/lez04":                 # the LEZ 0.4 signer: its accounts, its job, the faucet
             s4 = signer04()
@@ -4162,7 +4230,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/wallet/accounts":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
-            return self.reply(200, {"accounts": accounts(), "node": node_status(), "last_backup": last_backup()})
+            st = node_status() if node_answering() else None
+            return self.reply(200, {"accounts": accounts(read=st is not None), "node": st, "last_backup": last_backup()})
         if path == "/api/wallet/history":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})

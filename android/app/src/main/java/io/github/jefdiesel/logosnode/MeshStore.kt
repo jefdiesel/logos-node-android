@@ -89,9 +89,9 @@ data class PairedDevice(
     /** Keyed by the two peer ids, never a MAC address. */
     val key: String get() = keyOf(nodeId, wakuId)
 
-    /** Waku peer id eligible for allowed-peers: valid base58 AND verified (seen connected). */
+    /** Waku peer id eligible for allowed-peers: any valid base58 id of a paired device. */
     val allowedWakuId: String?
-        get() = wakuId?.trim()?.takeIf { wakuVerified && MeshQr.isValidBase58PeerId(it) }
+        get() = wakuId?.trim()?.takeIf { MeshQr.isValidBase58PeerId(it) }
 
     /** Short peer-id summary for the Paired devices list; unverified Waku ids show "(not checked)". */
     fun peerSummary(): String = buildString {

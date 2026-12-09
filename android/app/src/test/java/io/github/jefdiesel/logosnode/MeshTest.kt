@@ -1121,7 +1121,8 @@ class MeshTest {
         assertEquals(1, sentPeers.length())
         assertEquals(WAKU_A, sentPeers.getString(0))
 
-        // Unverified Waku id is NOT sent in allowed-peers until seen connected
+        // Paired device's valid base58 Waku id goes into allowed-peers right away (even while wakuVerified == false),
+        // while wakuVerified stays false ("(not checked)" label) until seen connected.
         val files = MeshFiles(tmp.newFolder("mesh-waku-verified"))
         files.writeMode(MeshMode.MESH_ONLY)
         val store = PairedDeviceStore(files.pairedFile)
@@ -1152,15 +1153,18 @@ class MeshTest {
         )
         val ctrl = MeshController(files, store, node, trackedWaku, dialRunner = { it() })
 
-        // Sync 1: not seen connected yet -> unverified WAKU_A excluded from allowed-peers
+        // Sync 1: not seen connected yet -> valid paired WAKU_A is STILL included in allowed-peers so it can connect,
+        // while wakuVerified stays false until seen connected.
         ctrl.sync("before-seen", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
-        assertEquals(emptyList<String>(), gatePeersPerSync.last())
+        assertEquals(listOf(WAKU_A), gatePeersPerSync.last())
         assertFalse(store.list().single().wakuVerified)
+        assertTrue(store.list().single().peerSummary().contains("(not checked)"))
 
-        // Peer connects -> markSeen marks WAKU_A verified; next sync includes it
+        // Peer connects -> markSeen flips wakuVerified to true and clears the "(not checked)" display label
         connectedWaku += WAKU_A
         ctrl.sync("seen-now", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
         assertTrue(store.list().single().wakuVerified)
+        assertFalse(store.list().single().peerSummary().contains("(not checked)"))
         ctrl.sync("after-seen", privateWifiAllowed = false, wakuRunning = true, backoffMs = listOf(0L))
         assertEquals(listOf(WAKU_A), gatePeersPerSync.last())
     }
@@ -1548,27 +1552,34 @@ class MeshTest {
             name = "bob",
         )
 
-        // Default PairedDevice and QR-built PairedDevice both have wakuVerified = false and show "(not checked)"
+        // Default PairedDevice and QR-built PairedDevice both have wakuVerified = false and show "(not checked)",
+        // while any valid base58 Waku id of a paired device goes into allowed-peers immediately.
         val direct = PairedDevice(nodeId = NODE_B, wakuId = WAKU_B)
         assertFalse(direct.wakuVerified)
-        assertNull(direct.allowedWakuId)
+        assertEquals(WAKU_B, direct.allowedWakuId)
         assertTrue(direct.peerSummary().contains("(not checked)"))
+
+        // Invalid base58 Waku id is still rejected from allowedWakuId
+        val badWaku = PairedDevice(nodeId = NODE_B, wakuId = "bafzbeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi")
+        assertNull(badWaku.allowedWakuId)
 
         val fromQr = PairedDevice.fromQr(qr)
         assertFalse(fromQr.wakuVerified)
-        assertNull(fromQr.allowedWakuId)
+        assertEquals(WAKU_B, fromQr.allowedWakuId)
         assertTrue(fromQr.peerSummary().contains("(not checked)"))
 
-        // JSON entry missing waku_verified loads as unverified (false)
+        // JSON entry missing waku_verified loads as unverified (false) for display, but stays allowed for the gate
         val jsonDir = tmp.newFolder("mesh-waku-legacy-json")
         val jsonFile = File(jsonDir, "paired-devices.json")
         jsonFile.writeText("""{"v":1,"devices":[{"node":"$NODE_A","waku":"$WAKU_A"}]}""")
         val loaded = PairedDeviceStore(jsonFile).list().single()
         assertEquals(WAKU_A, loaded.wakuId)
         assertFalse(loaded.wakuVerified)
-        assertNull(loaded.allowedWakuId)
+        assertEquals(WAKU_A, loaded.allowedWakuId)
+        assertTrue(loaded.peerSummary().contains("(not checked)"))
 
-        // Pairing while Waku is off saves the scanned Waku id as unverified (not seen connected yet)
+        // Pairing while Waku is off saves the scanned Waku id as unverified (display label "(not checked)")
+        // while still allowing it in allowed-peers so Waku can connect later when turned on.
         val filesOff = MeshFiles(tmp.newFolder("mesh-waku-pair-off"))
         filesOff.writeMode(MeshMode.MESH_ONLY)
         val storeOff = PairedDeviceStore(filesOff.pairedFile)
@@ -1584,10 +1595,10 @@ class MeshTest {
         val savedOff = storeOff.list().single()
         assertEquals(WAKU_B, savedOff.wakuId)
         assertFalse("Waku was not seen connected, must stay unverified", savedOff.wakuVerified)
-        assertNull(savedOff.allowedWakuId)
+        assertEquals(WAKU_B, savedOff.allowedWakuId)
         assertTrue(savedOff.peerSummary().contains("(not checked)"))
 
-        // Once seen connected, markSeen sets wakuVerified = true and enables allowedWakuId
+        // Once seen connected, markSeen sets wakuVerified = true and clears "(not checked)"
         now += 1_000L
         storeOff.markSeen(emptySet(), setOf(WAKU_B), now)
         val afterSeen = storeOff.list().single()
@@ -1627,5 +1638,181 @@ class MeshTest {
         val savedOn = storeOn.list().single()
         assertTrue("Waku peer was seen connected during pairing", savedOn.wakuVerified)
         assertEquals(WAKU_B, savedOn.allowedWakuId)
+    }
+
+    // ---- Round 4 fixes: A (hotspot network binding env, binding restart, wait after JoinReady), B (paired Waku id allowed) ----
+
+    @Test fun meshBindEnvBuildsOnlyWhenHandleAndLibraryPresent() {
+        val libDir = "/data/app/~~abc/io.github.jefdiesel.logosnode/lib/arm64"
+        // No handle -> empty map (Online-mode environment stays byte-identical)
+        assertEquals(emptyMap<String, String>(), MeshBindEnv.build(null, libDir, libExists = true))
+        // Zero handle -> empty map (meshbind.c rejects 0)
+        assertEquals(emptyMap<String, String>(), MeshBindEnv.build(0L, libDir, libExists = true))
+        // Library missing -> empty map
+        assertEquals(emptyMap<String, String>(), MeshBindEnv.build(432902426637L, libDir, libExists = false))
+        // Blank libDir -> empty map
+        assertEquals(emptyMap<String, String>(), MeshBindEnv.build(432902426637L, "  ", libExists = true))
+
+        // Valid handle + library present -> LD_PRELOAD and decimal LOGOS_BIND_NETWORK
+        assertEquals(
+            mapOf(
+                "LD_PRELOAD" to "$libDir/libmeshbind.so",
+                "LOGOS_BIND_NETWORK" to "432902426637",
+            ),
+            MeshBindEnv.build(432902426637L, libDir, libExists = true),
+        )
+        // Trailing slash in libDir does not produce a double slash
+        assertEquals(
+            mapOf(
+                "LD_PRELOAD" to "$libDir/libmeshbind.so",
+                "LOGOS_BIND_NETWORK" to "432902426637",
+            ),
+            MeshBindEnv.build(432902426637L, "$libDir/", libExists = true),
+        )
+        // Unsigned 64-bit network handle (high bit set) formats as unsigned decimal for strtoull
+        assertEquals(
+            mapOf(
+                "LD_PRELOAD" to "$libDir/libmeshbind.so",
+                "LOGOS_BIND_NETWORK" to "18446744073709551615",
+            ),
+            MeshBindEnv.build(-1L, libDir, libExists = true),
+        )
+    }
+
+    @Test fun meshRestartTrackerRestartsOnNetworkBindingChangeRegardlessOfMode() {
+        val tracker = MeshNodeRestartTracker()
+        tracker.onConfigWritten(MeshMode.ONLINE)
+        tracker.onProcessStarted(MeshMode.ONLINE, bindHandle = null)
+
+        // Same mode (ONLINE) and same binding (null) -> skipped
+        assertTrue(
+            tracker.requestRestart(
+                reason = MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+                processRunning = true,
+                nodeStarting = false,
+                blockedByLifecycle = false,
+                currentMode = MeshMode.ONLINE,
+                walletBusyReason = { null },
+                currentBindHandle = null,
+            ) is MeshNodeRestartTracker.Action.Skip
+        )
+
+        // Joined hotspot handle appears (null -> 1001L) in ONLINE mode -> NOT blocked by MESH_ONLY-ness check
+        assertEquals(
+            MeshNodeRestartTracker.Action.RestartNow("network binding changed"),
+            tracker.requestRestart(
+                reason = MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+                processRunning = true,
+                nodeStarting = false,
+                blockedByLifecycle = false,
+                currentMode = MeshMode.ONLINE,
+                walletBusyReason = { null },
+                currentBindHandle = 1001L,
+            ),
+        )
+
+        // Process restarts with bindHandle = 1001L -> no post-start restart needed
+        tracker.onProcessStopped()
+        tracker.onProcessStarted(MeshMode.ONLINE, bindHandle = 1001L)
+        assertNull(tracker.consumePostStartReason(MeshMode.ONLINE, currentBindHandle = 1001L))
+
+        // Handle changes (1001L -> 2002L) in BRIDGE mode -> restarts
+        tracker.onProcessStarted(MeshMode.BRIDGE, bindHandle = 1001L)
+        assertEquals(
+            MeshNodeRestartTracker.Action.RestartNow("network binding changed"),
+            tracker.requestRestart(
+                reason = MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+                processRunning = true,
+                nodeStarting = false,
+                blockedByLifecycle = false,
+                currentMode = MeshMode.BRIDGE,
+                walletBusyReason = { null },
+                currentBindHandle = 2002L,
+            ),
+        )
+
+        // Handle goes away (2002L -> null) in MESH_ONLY mode -> restarts
+        tracker.onProcessStarted(MeshMode.MESH_ONLY, bindHandle = 2002L)
+        assertEquals(
+            MeshNodeRestartTracker.Action.RestartNow("network binding changed"),
+            tracker.requestRestart(
+                reason = MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+                processRunning = true,
+                nodeStarting = false,
+                blockedByLifecycle = false,
+                currentMode = MeshMode.MESH_ONLY,
+                walletBusyReason = { null },
+                currentBindHandle = null,
+            ),
+        )
+
+        // Handle changes during startup (process launched with null while handle already became 3003L) -> post-start restarts
+        tracker.onProcessStopped()
+        tracker.onConfigWritten(MeshMode.ONLINE)
+        tracker.onProcessStarted(MeshMode.ONLINE, bindHandle = null)
+        assertEquals("network binding changed", tracker.consumePostStartReason(MeshMode.ONLINE, currentBindHandle = 3003L))
+    }
+
+    @Test fun waitForHotspotRestartWaitsForBoundNodeAndWakuBeforeConnect() {
+        val files = MeshFiles(tmp.newFolder("mesh-hotspot-wait"))
+        val store = PairedDeviceStore(files.pairedFile)
+        val node = MeshNode(get = { 200 to "{}" }, post = { _, _ -> 200 to "{}" })
+        val waku = MeshWaku(get = { 200 to "[]" }, post = { _, _ -> 200 to "{}" })
+        var now = 0L
+        val ctrl = MeshController(files, store, node, waku, nowMs = { now }, dialRunner = { it() })
+
+        // 1) Old unbound node and Waku answer immediately, then stop, then restart bound to handle 777L
+        val target = 777L
+        var step = 0
+        val progress = mutableListOf<String>()
+        val status = ctrl.waitForHotspotRestart(
+            targetHandle = target,
+            currentHandle = { target },
+            nodeBoundHandle = { if (step >= 2) target else null },
+            nodeReady = { step == 0 || step >= 3 },
+            waitWaku = true,
+            wakuBoundHandle = { if (step >= 3) target else null },
+            wakuReady = { step == 0 || step >= 4 },
+            timeoutMs = 60_000L,
+            pollIntervalMs = 500L,
+            onProgress = { progress += it },
+            sleep = { dt -> now += dt; step++ },
+        )
+        assertEquals(RestartWaitStatus.READY, status)
+        assertEquals(listOf("Restarting the node on the hotspot…"), progress)
+        assertEquals("must wait until BOTH node and Waku restarted with target handle", 4, step)
+
+        // 2) Hotspot lost mid-restart returns HOTSPOT_LOST immediately
+        var lostStep = 0
+        val lostStatus = ctrl.waitForHotspotRestart(
+            targetHandle = target,
+            currentHandle = { if (lostStep >= 1) null else target },
+            nodeBoundHandle = { null },
+            nodeReady = { false },
+            waitWaku = false,
+            wakuBoundHandle = { null },
+            wakuReady = { false },
+            timeoutMs = 60_000L,
+            pollIntervalMs = 500L,
+            sleep = { dt -> now += dt; lostStep++ },
+        )
+        assertEquals(RestartWaitStatus.HOTSPOT_LOST, lostStatus)
+
+        // 3) Timeout after 60 s returns TIMED_OUT
+        val startT = now
+        val timeoutStatus = ctrl.waitForHotspotRestart(
+            targetHandle = target,
+            currentHandle = { target },
+            nodeBoundHandle = { null },
+            nodeReady = { true },
+            waitWaku = false,
+            wakuBoundHandle = { null },
+            wakuReady = { false },
+            timeoutMs = MeshController.DEFAULT_RESTART_WAIT_MS,
+            pollIntervalMs = 5_000L,
+            sleep = { dt -> now += dt },
+        )
+        assertEquals(RestartWaitStatus.TIMED_OUT, timeoutStatus)
+        assertEquals(60_000L, now - startT)
     }
 }

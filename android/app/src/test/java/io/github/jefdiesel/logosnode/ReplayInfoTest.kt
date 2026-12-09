@@ -37,6 +37,17 @@ class ReplayInfoTest {
         assertNull(ReplayInfo.fromLine(p + "logos-node-android patched node: stored blocks this build already verified replay without re-verifying their proofs (set LOGOS_REPLAY_VERIFY=full to re-verify everything)", 1))
     }
 
+    @Test fun catchingUpWhileReplaying() {
+        val found = ReplayInfo.fromLine(p + "found 45102 stored blocks to replay during chain recovery", 20_000)!!
+        val says = "State: catching up, re-checking 45,102 saved blocks. The node answers once that is done; on a phone this can take 10 minutes or more."
+        assertEquals(says, ReplayInfo.catchingUp(listOf("Restart check: full (no replay marker)", found)))
+        assertEquals(says, ReplayInfo.catchingUp(listOf(found)))
+        assertNull(ReplayInfo.catchingUp(emptyList()))                                    // not started, or no line yet
+        assertNull(ReplayInfo.catchingUp(listOf("Restart check: full (no replay marker)")))
+        assertNull(ReplayInfo.catchingUp(listOf(found, ReplayInfo.fromLine(p + "45102 blocks replayed. Chain recovery finished", 600_000)!!)))
+        assertNull(ReplayInfo.catchingUp(listOf(found, "Replayed 45102 blocks: 45000 fast, 102 in full (at +600.0 s)")))
+    }
+
     @Test fun unpatchedNodeSaysSo() {
         assertEquals(listOf("Restart check: full (no fast-restart patch)", "x"), ReplayInfo.summary(listOf("x"), "unpatched"))
         assertEquals(listOf("x"), ReplayInfo.summary(listOf("x"), "patched"))

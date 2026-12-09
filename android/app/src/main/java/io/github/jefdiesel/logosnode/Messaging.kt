@@ -330,12 +330,23 @@ class DataUsage(private val file: File, private val today: () -> String = { Loca
 
 /** Whether the messaging node may run now, and if not, why (in words for the screen). */
 object MessagingPolicy {
-    fun blocker(enabled: Boolean, metered: Boolean?, allowMobile: Boolean, capReached: Boolean): String? = when {
-        !enabled -> "off"
-        capReached -> "today's data cap of ${mb(MessagingSettings.DAILY_CAP_BYTES)} is reached; it starts again tomorrow"
-        metered == null -> "there is no network"
-        metered && !allowMobile -> "the phone is on a metered network (mobile data); turn on \"Also use mobile data\" to run it there"
-        else -> null
+    fun blocker(
+        enabled: Boolean,
+        metered: Boolean?,
+        allowMobile: Boolean,
+        capReached: Boolean,
+        joinedHotspot: Boolean = false,
+    ): String? {
+        // A joined peer hotspot is local and costs no mobile data (even though its DHCP marks itself metered
+        // and Android reports no default network while joined).
+        val effectiveMetered = if (joinedHotspot) false else metered
+        return when {
+            !enabled -> "off"
+            capReached -> "today's data cap of ${mb(MessagingSettings.DAILY_CAP_BYTES)} is reached; it starts again tomorrow"
+            effectiveMetered == null -> "there is no network"
+            effectiveMetered && !allowMobile -> "the phone is on a metered network (mobile data); turn on \"Also use mobile data\" to run it there"
+            else -> null
+        }
     }
 
     fun mb(bytes: Long): String = if (bytes >= 1_000_000_000) "%.2f GB".format(bytes / 1e9) else "%.1f MB".format(bytes / 1e6)
@@ -380,8 +391,8 @@ class MessagingController(
     @Volatile var blocker: String? = "off"; private set
 
     @Synchronized
-    fun update(enabled: Boolean, metered: Boolean?, allowMobile: Boolean) {
-        val b = MessagingPolicy.blocker(enabled, metered, allowMobile, usage.capReached())
+    fun update(enabled: Boolean, metered: Boolean?, allowMobile: Boolean, joinedHotspot: Boolean = false) {
+        val b = MessagingPolicy.blocker(enabled, metered, allowMobile, usage.capReached(), joinedHotspot)
         blocker = b
         if (b == null) {
             if (!isRunning()) startRunner()
@@ -405,6 +416,7 @@ class MessagingSupervisor(
     private val random: SecureRandom = SecureRandom(),
     private val onStarted: (Process) -> Unit = {},
     private val meshGateConfig: () -> WakuStartGateConfig = { WakuStartGateConfig() },
+    private val onStopped: () -> Unit = {},
 ) {
     @Volatile var status = MessagingStatus(); private set
     /** "starting", "connected, N peers", "stopped: <reason>" ... for the screen. */
@@ -463,6 +475,7 @@ class MessagingSupervisor(
                 // never leave a runner behind that nothing watches or can stop
                 process?.let { p -> p.destroy(); if (!p.waitFor(MessagingSettings.STOP_GRACE_SECONDS, TimeUnit.SECONDS)) p.destroyForcibly() }
                 process = null
+                try { onStopped() } catch (_: Exception) {}
                 log("messaging: supervisor error: ${e.javaClass.simpleName}: ${e.message}")
                 setState("stopped: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -535,6 +548,7 @@ class MessagingSupervisor(
             val code = p.waitFor()
             watching = false
             process = null
+            try { onStopped() } catch (_: Exception) {}
             if (stopRequested) return
             if (System.currentTimeMillis() - started > 10 * 60_000) backoff = 10
             log("messaging: the runner exited (code $code); restarting in $backoff s")
