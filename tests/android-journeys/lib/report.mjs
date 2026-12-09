@@ -56,10 +56,10 @@ export function writeReport(run) {
   for (const j of run.journeys) for (const s of j.steps) if (s.status === "fail" || s.status === "error") {
     failures.push({ journey: j.name, step: s.n + ". " + s.name, status: s.status, expected: s.expected, got: s.got, error: s.error,
       shot: rel(s.shot), screen: s.screen, location: s.status === "fail" ? locate(repo, s.hints, s.got, "", pathsFor(s.screen)) : null, note: s.note, forced: s.forced });
+  }
   const blocked = [];
   for (const j of run.journeys) for (const s of j.steps) if (s.status === "blocked")
     blocked.push({ journey: j.name, step: s.n + ". " + s.name, got: s.got, note: s.note, shot: rel(s.shot), stoppedAt: j.stoppedAt });
-  }
   // audit findings, deduplicated by rule and text
   const byKey = new Map();
   for (const j of run.journeys) for (const s of j.steps) for (const f of s.findings || []) {
