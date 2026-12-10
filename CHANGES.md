@@ -1,5 +1,16 @@
 # Changes
 
+## 0.5.62 (web app 0.9.56)
+
+Paired phones find each other again after either one changes network (hotspot to home Wi-Fi and back).
+
+- Each phone announces itself on the local network (Android NSD, `_logosmesh._udp`) and looks for its paired
+  phones there, only on its own hotspot, a joined hotspot or a Wi-Fi marked private, and only in Mesh only or Bridge.
+- Dial order: addresses found on this network in the last 10 minutes, then the joined hotspot's gateway, then the
+  addresses from the pairing QR. Found addresses are saved next to the QR ones (old pairing files still load).
+- A paired phone that isn't connected is tried again every 60 s; Connections shows "Found <name> on this network".
+- Kotlin tests: 316 (10 new in MeshDiscoveryTest).
+
 ## 0.5.61 (web app 0.9.56)
 
 Emulator journey loop (tests/android-journeys, rounds 0–3): all seven journeys pass, plain-words audit 0 findings.
