@@ -113,6 +113,10 @@ data class PairedDevice(
      * Sent since 0.5.57 (the model only, until the name setting came).
      */
     val deviceName: String? = null,
+    /** Fresh addresses discovered on the current local network (kept apart from the QR addresses). */
+    val currentNodeAddrs: List<String> = emptyList(),
+    val currentWakuAddrs: List<String> = emptyList(),
+    val currentSeenMs: Long? = null,
 ) {
     /** Keyed by the two peer ids, never a MAC address. */
     val key: String get() = keyOf(nodeId, wakuId)
@@ -220,15 +224,22 @@ class PairedDeviceStore(private val file: File) {
                 device.wakuId != null -> device.wakuVerified || (device.wakuId == old.wakuId && old.wakuVerified)
                 else -> old.wakuVerified
             }
+            val nextNodeAddrs = device.nodeAddrs.ifEmpty { old.nodeAddrs }
+            val nextWakuAddrs = device.wakuAddrs.ifEmpty { old.wakuAddrs }
+            val qrChanged = nextNodeAddrs != old.nodeAddrs || nextWakuAddrs != old.wakuAddrs
+            val keepOldCurrent = device.currentSeenMs == null && !qrChanged
             current[idx] = device.copy(
                 label = keptLabel,
                 wakuId = nextWakuId,
-                nodeAddrs = device.nodeAddrs.ifEmpty { old.nodeAddrs },
-                wakuAddrs = device.wakuAddrs.ifEmpty { old.wakuAddrs },
+                nodeAddrs = nextNodeAddrs,
+                wakuAddrs = nextWakuAddrs,
                 pairedAtMs = if (old.pairedAtMs > 0L) old.pairedAtMs else device.pairedAtMs,
                 lastSeenMs = device.lastSeenMs ?: old.lastSeenMs,
                 wakuVerified = nextWakuVerified,
                 deviceName = device.deviceName ?: old.deviceName,
+                currentNodeAddrs = if (keepOldCurrent) old.currentNodeAddrs else device.currentNodeAddrs,
+                currentWakuAddrs = if (keepOldCurrent) old.currentWakuAddrs else device.currentWakuAddrs,
+                currentSeenMs = if (keepOldCurrent) old.currentSeenMs else device.currentSeenMs,
             )
         } else {
             val cleanVerified = device.wakuVerified && device.wakuId != null && MeshQr.isValidBase58PeerId(device.wakuId)
@@ -285,6 +296,42 @@ class PairedDeviceStore(private val file: File) {
         return current
     }
 
+    data class CurrentAddrUpdate(val device: PairedDevice, val changed: Boolean)
+
+    /**
+     * Saves fresh local-network addresses discovered for a paired device, keeping its QR addresses intact.
+     * Matches by [nodeId] first, else [wakuId]. Returns null if not paired or no valid addresses are given.
+     */
+    @Synchronized
+    fun updateCurrentAddrs(
+        nodeId: String,
+        wakuId: String? = null,
+        currentNodeAddrs: List<String>,
+        currentWakuAddrs: List<String>,
+        seenMs: Long,
+    ): CurrentAddrUpdate? {
+        val cleanNode = currentNodeAddrs.map { it.trim() }.filter { MeshQr.isValidMultiaddr(it) }.distinct()
+        val cleanWaku = currentWakuAddrs.map { it.trim() }.filter { MeshQr.isValidMultiaddr(it) }.distinct()
+        if (cleanNode.isEmpty() && cleanWaku.isEmpty()) return null
+        val current = list().toMutableList()
+        val idx = current.indexOfFirst { it.nodeId == nodeId }.takeIf { it >= 0 }
+            ?: wakuId?.let { w -> current.indexOfFirst { it.allowedWakuId == w } }?.takeIf { it >= 0 }
+            ?: return null
+        val old = current[idx]
+        val addrsChanged = cleanNode != old.currentNodeAddrs || cleanWaku != old.currentWakuAddrs
+        val prevSeen = old.currentSeenMs
+        val updated = old.copy(
+            currentNodeAddrs = cleanNode,
+            currentWakuAddrs = cleanWaku,
+            currentSeenMs = seenMs,
+        )
+        if (addrsChanged || prevSeen == null || seenMs - prevSeen >= 60_000L) {
+            current[idx] = updated
+            save(current)
+        }
+        return CurrentAddrUpdate(device = updated, changed = addrsChanged || prevSeen == null)
+    }
+
     private fun save(devices: List<PairedDevice>) {
         val arr = JSONArray()
         for (d in devices) arr.put(toJson(d))
@@ -307,6 +354,9 @@ class PairedDeviceStore(private val file: File) {
         d.lastSeenMs?.let { put("last_seen", it) }
         put("name_status", d.nameStatus.key)
         d.deviceName?.let { put("device", it) }
+        if (d.currentNodeAddrs.isNotEmpty()) put("current_node_addrs", JSONArray(d.currentNodeAddrs))
+        if (d.currentWakuAddrs.isNotEmpty()) put("current_waku_addrs", JSONArray(d.currentWakuAddrs))
+        d.currentSeenMs?.takeIf { it > 0L }?.let { put("current_seen", it) }
     }
 
     private fun fromJson(o: JSONObject): PairedDevice? {
@@ -321,6 +371,11 @@ class PairedDeviceStore(private val file: File) {
         val lastSeen = if (o.has("last_seen") && !o.isNull("last_seen")) o.optLong("last_seen", 0L).takeIf { it > 0L } else null
         val defaultStatus = if (claimedName != null) NameCheck.Status.NOT_CHECKED else NameCheck.Status.NONE
         val status = if (o.has("name_status")) NameCheck.Status.parse(o.opt("name_status") as? String) else defaultStatus
+        val currentNodeAddrs = readStringArray(o.opt("current_node_addrs")).filter { MeshQr.isValidMultiaddr(it) }
+        val currentWakuAddrs = readStringArray(o.opt("current_waku_addrs")).filter { MeshQr.isValidMultiaddr(it) }
+        val currentSeen = if (o.has("current_seen") && !o.isNull("current_seen")) {
+            o.optLong("current_seen", 0L).takeIf { it > 0L }
+        } else null
         return PairedDevice(
             nodeId = nodeId,
             wakuId = wakuId,
@@ -333,6 +388,9 @@ class PairedDeviceStore(private val file: File) {
             nameStatus = status,
             wakuVerified = wakuVerified,
             deviceName = (o.opt("device") as? String)?.let { MeshQr.cleanDevice(it) },
+            currentNodeAddrs = currentNodeAddrs,
+            currentWakuAddrs = currentWakuAddrs,
+            currentSeenMs = currentSeen,
         )
     }
 
