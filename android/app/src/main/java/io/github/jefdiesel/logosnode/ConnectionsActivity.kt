@@ -942,6 +942,7 @@ class ConnectionsActivity : Activity() {
         }
         statusView.put(MeshStatusText.statusLines(
             st, devices, restartMessage = restartMsg, storeError = pairedStore.lastError, resumeLine = resumeLine,
+            discoveryLine = mesh.discoveryLine(st),
         ).joinToString("\n"))
 
         renderDevices(devices, st)

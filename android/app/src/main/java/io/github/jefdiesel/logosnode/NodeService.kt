@@ -41,7 +41,9 @@ class NodeService : Service() {
             waku = meshWaku,
             log = { nodeLog.app(it) },
             onNodeRestartRequired = { reason -> requestNodeRestart(reason) },
+            gatewayIpv4 = { MeshWifi.joinedHotspotGatewayIpv4(appContext) },
         )
+        @Volatile private var lastSyncAtMs: Long = 0L
         private val syncExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
             Thread(r, "mesh-sync").apply { isDaemon = true }
         }
@@ -54,12 +56,37 @@ class NodeService : Service() {
                     privateWifiAllowed = privateAllowed,
                     wakuRunning = messaging?.running == true,
                 )
+                lastSyncAtMs = System.currentTimeMillis()
                 meshStatus = st
                 publishLive(st)
+                discovery.update("sync: $reason")
                 st
             },
             onNewRequestWhileRunning = { controller.interruptBackoff() },
             lastState = { controller.state },
+        )
+        val discovery = MeshDiscovery(
+            context = appContext,
+            modeStore = meshFiles,
+            pairedStore = pairedStore,
+            node = meshNode,
+            waku = meshWaku,
+            isWakuRunning = { messaging?.running == true },
+            isDeviceConnected = { d ->
+                val st = controller.state
+                MeshConnectionCheck.isConnected(
+                    nodeId = d.nodeId,
+                    wakuId = d.allowedWakuId,
+                    connectedNodePeers = st.connectedNodePeers,
+                    connectedWakuPeers = st.connectedWakuPeers,
+                    requireWaku = messaging?.running == true,
+                )
+            },
+            onPeerFound = { _, reason ->
+                nodeLog.app("mesh: $reason")
+                requestSync(reason)
+            },
+            log = { nodeLog.app(it) },
         )
 
         // ---- picking the mesh up again after the app restarts (MeshResume.kt) ----
@@ -83,12 +110,19 @@ class NodeService : Service() {
         }
 
         init {
+            MeshWifi.addStateListener {
+                discovery.update("wifi state changed")
+            }
             MeshWifi.addEventListener { ev ->
                 when (ev) {
-                    MeshWifi.WifiEvent.HotspotStopped -> keptHotspot.clear(hosted = true, joined = false)
+                    MeshWifi.WifiEvent.HotspotStopped -> {
+                        keptHotspot.clear(hosted = true, joined = false)
+                        discovery.update("hotspot stopped")
+                    }
                     MeshWifi.WifiEvent.JoinLost -> {
                         val wasKept = keptHotspot.isKept(hosted = false)
                         keptHotspot.clear(hosted = false, joined = true)
+                        discovery.update("joined hotspot lost")
                         // the kept hotspot went away without the person leaving it (leaving forgets the record first):
                         // try the saved details once more (the host may just have been out of reach)
                         if (wasKept) mainHandler.postDelayed({ resumeIfNeeded("joined hotspot lost") }, 5_000)
@@ -97,6 +131,7 @@ class NodeService : Service() {
                         // every hotspot start is the runtime's now (the switch or a resume; Connect to a phone never
                         // starts one): keep whatever came up
                         keepHostedNetwork()
+                        discovery.update("hotspot ready")
                         if (resumeInFlight == MeshResumeRecord.Role.HOST) {
                             resumeDone()
                             keptHotspot.adopt(hosted = true, joined = false)
@@ -122,13 +157,16 @@ class NodeService : Service() {
                             nodeLog.app("mesh: couldn't let nearby phones connect: ${ev.message}")
                         }
                     }
-                    is MeshWifi.WifiEvent.JoinReady -> if (resumeInFlight == MeshResumeRecord.Role.JOINER) {
-                        val rec = resumeStore.read()
-                        if (rec?.wifi?.ssid == ev.wifi.ssid) {
-                            resumeDone()
-                            keptHotspot.adopt(hosted = false, joined = true)
-                            nodeLog.app("mesh: joined the paired phone's hotspot again after a restart")
-                            requestSync("joined hotspot again")
+                    is MeshWifi.WifiEvent.JoinReady -> {
+                        discovery.update("joined hotspot ready")
+                        if (resumeInFlight == MeshResumeRecord.Role.JOINER) {
+                            val rec = resumeStore.read()
+                            if (rec?.wifi?.ssid == ev.wifi.ssid) {
+                                resumeDone()
+                                keptHotspot.adopt(hosted = false, joined = true)
+                                nodeLog.app("mesh: joined the paired phone's hotspot again after a restart")
+                                requestSync("joined hotspot again")
+                            }
                         }
                     }
                     is MeshWifi.WifiEvent.JoinError -> if (resumeInFlight == MeshResumeRecord.Role.JOINER) {
@@ -280,11 +318,38 @@ class NodeService : Service() {
             if (rec != null && rec.restarted && peerConnected(st)) saveResume(rec.copy(restarted = false))
         }
 
+        /** Plain one-line note for Connections when a paired phone was just found on this network, or null. */
+        fun discoveryLine(st: MeshSyncState): String? = discovery.foundLine(pairedStore.list(), st)
+
         /** Re-reads the connected peers and publishes them (the node's service, once a minute in a mesh mode). */
         fun refreshLive() {
             val st = controller.refreshConnected(messaging?.running == true)
             meshStatus = st
             publishLive(st)
+        }
+
+        /**
+         * Slow 60 s retry through the existing coalesced sync queue while a dialing mesh mode is on,
+         * private mesh is allowed, and a paired device isn't connected yet.
+         */
+        fun maybeSlowRetry(nowMs: Long = System.currentTimeMillis()) {
+            val mode = meshFiles.readMode()
+            val privateAllowed = MeshWifi.isPrivateMeshAllowed(appContext)
+            discovery.update("periodic check")
+            val st = controller.state
+            val devices = pairedStore.list()
+            val wakuUp = messaging?.running == true
+            if (!MeshDiscoveryLogic.shouldSlowRetry(
+                    mode = mode,
+                    privateMeshAllowed = privateAllowed,
+                    devices = devices,
+                    connectedNodePeers = st.connectedNodePeers,
+                    connectedWakuPeers = st.connectedWakuPeers,
+                    wakuRunning = wakuUp,
+                )
+            ) return
+            if (nowMs - lastSyncAtMs < MeshDiscoveryLogic.RETRY_INTERVAL_MS - 5_000L) return
+            requestSync("retry paired devices")
         }
 
         fun log(message: String) = nodeLog.app(message)
@@ -521,6 +586,7 @@ class NodeService : Service() {
         meshHandleListener = handleListener
         MeshWifi.addNetworkHandleListener(handleListener)
         watchMeshNetwork()
+        meshRuntime.discovery.setServiceActive(true, "service started")
     }
 
     private fun effectiveBindHandle(raw: Long? = MeshWifi.joinedNetworkHandle): Long? =
@@ -1010,14 +1076,18 @@ class NodeService : Service() {
                 val includeGate = MeshNetworkPolicy.writeWakuGateKeys(rt.controller.wakuGateDetected, BuildConfig.NODE_VARIANT)
                 WakuStartGateConfig(mode = mode, allowedPeers = peers, includePeerGate = includeGate)
             },
-            onStopped = { wakuBoundHandle = null })
+            onStopped = {
+                wakuBoundHandle = null
+                meshRuntime.discovery.update("messaging stopped")
+            })
         messaging = sup
         messagingUsage = usage
         messagingController = MessagingController(usage, { sup.running }, { sup.start() }, { sup.stop(it) })
         messagingWork.execute { killUnownedRunners() }               // nothing runs yet: anything found is an orphan
         guard = thread(name = "messaging-orphan-guard", isDaemon = true) {
-            while (true) {
+            while (!serviceDestroyed) {
                 try { Thread.sleep(60_000) } catch (_: InterruptedException) { return@thread }
+                if (serviceDestroyed) return@thread
                 // a stuck supervisor is restarted, orphans go, then the switches are checked again
                 messagingWork.execute {
                     try {
@@ -1027,6 +1097,17 @@ class NodeService : Service() {
                         log.app("messaging: guard: $e")
                     }
                     killUnownedRunners()
+                    if (!serviceDestroyed && supervisor?.isAlive != true) {
+                        try {
+                            if (meshRuntime.meshFiles.readMode().dialsMesh) {
+                                meshRuntime.refreshLive()
+                                meshRuntime.maybeSlowRetry()
+                            } else {
+                                meshRuntime.discovery.update("periodic check")
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
                 main.post { if (messaging != null) evaluateMessaging() }
             }
@@ -1045,7 +1126,12 @@ class NodeService : Service() {
     private fun evaluateMessaging() {
         setUpMessaging()
         val enabled = messagingEnabled()
-        if (enabled) watchNetwork() else unwatchNetwork()
+        if (enabled) {
+            watchNetwork()
+            meshRuntime.discovery.setServiceActive(true, "messaging enabled")
+        } else {
+            unwatchNetwork()
+        }
         val mobile = messagingPrefs(this).getBoolean("mobile", false)
         messagingWork.execute {
             try {
@@ -1142,6 +1228,7 @@ class NodeService : Service() {
         }
         active = false
         status = "stopped"
+        meshRuntime.discovery.setServiceActive(false, "service stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -1296,6 +1383,7 @@ class NodeService : Service() {
     private fun ensureSupervisor() = synchronized(startLock) {
         if (stopRequested || supervisor?.isAlive == true) return@synchronized
         active = true
+        meshRuntime.discovery.setServiceActive(true, "node starting")
         supervisor = thread(name = "node-supervisor") { supervise() }
         if (monitor?.isAlive != true) monitor = thread(name = "node-monitor", isDaemon = true) { monitorMemory() }
     }
@@ -1426,6 +1514,7 @@ class NodeService : Service() {
         meshRestartMessage = null
         nodeGateRetryThread?.interrupt()
         wakuGateRetryThread?.interrupt()
+        meshRuntime.discovery.setServiceActive(false, "service destroyed")
         meshRuntime.releaseKeptPairingNetworks("service destroyed")
         MeshWifi.stopHotspot()
         MeshWifi.leaveHotspot(this)
@@ -1808,7 +1897,12 @@ class NodeService : Service() {
             statsTick()
             try {
                 meshRuntime.checkKeptHotspotIdle()
-                if (meshRuntime.meshFiles.readMode().dialsMesh) meshRuntime.refreshLive()
+                if (meshRuntime.meshFiles.readMode().dialsMesh) {
+                    meshRuntime.refreshLive()
+                    meshRuntime.maybeSlowRetry()
+                } else {
+                    meshRuntime.discovery.update("periodic check")
+                }
             } catch (_: Exception) {
             }
         }

@@ -118,9 +118,10 @@ object MeshStatusText {
         restartMessage: String? = null,
         storeError: String? = null,
         resumeLine: String? = null,
+        discoveryLine: String? = null,
     ): List<String> {
         val out = mutableListOf(nodeLine(st, devices), messagesLine(st, devices))
-        listOfNotNull(resumeLine, st.nodeMessage, if (st.wakuRunning) st.wakuMessage else null, st.dialMessage, restartMessage, storeError)
+        listOfNotNull(resumeLine, discoveryLine, st.nodeMessage, if (st.wakuRunning) st.wakuMessage else null, st.dialMessage, restartMessage, storeError)
             .map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { out += it }
         return out
     }
