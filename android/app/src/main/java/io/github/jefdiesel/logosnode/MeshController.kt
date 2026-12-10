@@ -163,6 +163,7 @@ class MeshController(
     private val log: (String) -> Unit = {},
     private val dialRunner: (() -> Unit) -> Unit = DEFAULT_DIAL_RUNNER,
     private val onNodeRestartRequired: (String) -> Unit = {},
+    private val gatewayIpv4: () -> String? = { null },
 ) {
     private data class PendingPair(val nodeId: String, val wakuId: String?)
 
@@ -541,7 +542,16 @@ class MeshController(
 
                 // Launch at most ONE in-flight dial per peer; skip if a previous dial is still running.
                 if (attempt == 0 || attempt % 2 == 0) {
-                    val nodeAddrs = payload.nodeAddrs.map { MeshConnectionCheck.withPeerId(it, payload.nodeId) }
+                    val now = nowMs()
+                    val gw = gatewayIpv4()
+                    val existing = pairedStore.list().firstOrNull { it.nodeId == payload.nodeId }
+                    val nodeAddrs = MeshDiscoveryLogic.dialOrder(
+                        qrAddrs = payload.nodeAddrs,
+                        currentAddrs = existing?.currentNodeAddrs ?: emptyList(),
+                        currentSeenMs = existing?.currentSeenMs,
+                        nowMs = now,
+                        gatewayIpv4 = gw,
+                    ).map { MeshConnectionCheck.withPeerId(it, payload.nodeId) }.distinct()
                     if (nodeAddrs.isNotEmpty()) {
                         launchDial("node:${payload.nodeId}") {
                             for (addr in nodeAddrs) {
@@ -551,7 +561,13 @@ class MeshController(
                         }
                     }
                     if (requireWaku && validWakuId != null) {
-                        val wakuAddrs = payload.wakuAddrs.map { MeshConnectionCheck.withPeerId(it, validWakuId) }
+                        val wakuAddrs = MeshDiscoveryLogic.dialOrder(
+                            qrAddrs = payload.wakuAddrs,
+                            currentAddrs = existing?.currentWakuAddrs ?: emptyList(),
+                            currentSeenMs = existing?.currentSeenMs,
+                            nowMs = now,
+                            gatewayIpv4 = gw,
+                        ).map { MeshConnectionCheck.withPeerId(it, validWakuId) }.distinct()
                         if (wakuAddrs.isNotEmpty()) {
                             launchDial("waku:$validWakuId") {
                                 val r = waku.connect(wakuAddrs)
@@ -640,6 +656,8 @@ class MeshController(
 
             val connectedNode = readNodePeers()
             val connectedWaku = if (wakuRunning) readWakuPeers() else emptySet()
+            val now = nowMs()
+            val gw = gatewayIpv4()
             var needMore = false
             val tickError = AtomicReference<String?>(null)
             val launched = ArrayList<CountDownLatch>()
@@ -648,7 +666,9 @@ class MeshController(
             for (d in devices) {
                 if (d.nodeId !in connectedNode) {
                     needMore = true
-                    val addrs = d.nodeAddrs.map { MeshConnectionCheck.withPeerId(it, d.nodeId) }
+                    val addrs = MeshDiscoveryLogic.nodeDialAddrs(d, now, gw)
+                        .map { MeshConnectionCheck.withPeerId(it, d.nodeId) }
+                        .distinct()
                     if (addrs.isNotEmpty()) {
                         val key = "node:${d.nodeId}"
                         val latch = launchDial(key) {
@@ -674,7 +694,9 @@ class MeshController(
                 val allowedWaku = d.allowedWakuId
                 if (wakuRunning && allowedWaku != null && allowedWaku !in connectedWaku) {
                     needMore = true
-                    val addrs = d.wakuAddrs.map { MeshConnectionCheck.withPeerId(it, allowedWaku) }
+                    val addrs = MeshDiscoveryLogic.wakuDialAddrs(d, now, gw)
+                        .map { MeshConnectionCheck.withPeerId(it, allowedWaku) }
+                        .distinct()
                     if (addrs.isNotEmpty()) {
                         val key = "waku:$allowedWaku"
                         val latch = launchDial(key) {
