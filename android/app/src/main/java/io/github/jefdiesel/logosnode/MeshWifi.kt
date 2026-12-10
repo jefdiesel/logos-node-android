@@ -485,6 +485,7 @@ object MeshWifi {
     /** Marks or unmarks the current active Wi-Fi [Network] object as private. */
     fun setPrivateWifi(context: Context, isPrivate: Boolean) {
         privateWifiMark.mark(currentWifiNetwork(context), isPrivate)
+        notifyStateChanged()
     }
 
     /** True only when the current active Wi-Fi [Network] is the exact one the user marked private. */
@@ -517,6 +518,39 @@ object MeshWifi {
         val onWifi = joined || wifiNet != null
         val marked = wifiNet != null && privateWifiMark.isMarked(wifiNet)
         return MeshNetworkPolicy.isPrivateMeshAllowed(hosting, joined, onWifi, marked)
+    }
+
+    /**
+     * Gateway IPv4 of the currently joined peer hotspot (from its [Network]'s LinkProperties routes),
+     * or null when not joined or no private/link-local IPv4 gateway is reported.
+     */
+    fun joinedHotspotGatewayIpv4(context: Context): String? {
+        val net = joinedNetwork ?: return null
+        if (joinedWifi == null) return null
+        return try {
+            val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java) ?: return null
+            val lp = cm.getLinkProperties(net) ?: return null
+            var fallback: String? = null
+            for (route in lp.routes) {
+                val gw = route.gateway as? Inet4Address ?: continue
+                if (gw.isAnyLocalAddress || gw.isLoopbackAddress) continue
+                val ip = gw.hostAddress ?: continue
+                if (!MeshQr.isPrivateOrLinkLocalIpv4(ip)) continue
+                if (route.isDefaultRoute) return ip
+                if (fallback == null) fallback = ip
+            }
+            if (fallback != null) return fallback
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val dhcp = lp.dhcpServerAddress
+                val ip = dhcp?.hostAddress
+                if (ip != null && !dhcp.isAnyLocalAddress && !dhcp.isLoopbackAddress && MeshQr.isPrivateOrLinkLocalIpv4(ip)) {
+                    return ip
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
     }
 
     /** Private / link-local IPv4 addresses on this device, preferring hotspot interfaces when hosting. */
