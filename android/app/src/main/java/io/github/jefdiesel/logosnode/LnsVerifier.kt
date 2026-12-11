@@ -447,6 +447,7 @@ object LnsVerifier {
         private val lezSource: ByteSource? = null,
         private val gatewayOff: Boolean = false,
         private val cache: VerifiedCache = VerifiedCache(),
+        val allowedChunkPrograms: List<String> = emptyList(),
     ) {
         private val folderCache: MutableMap<String, LnsLinks.LinksList> =
             Collections.synchronizedMap(HashMap())
@@ -933,6 +934,7 @@ object LnsVerifier {
                     lezSource = lezSource,
                     gatewayOff = site.gatewayOff,
                     cache = cache,
+                    allowedChunkPrograms = site.chunkProgram?.let { listOf(it) } ?: defaultChunkPrograms,
                 )
                 return loadFromSession(parsed, session)
             }
@@ -952,7 +954,9 @@ object LnsVerifier {
                 rpcHost = found.rpcHost,
                 sourceLabel = "On chain (${found.rpcHost})",
                 onChainPage = page,
+                lezSource = lezSource,
                 cache = cache,
+                allowedChunkPrograms = site.chunkProgram?.let { listOf(it) } ?: defaultChunkPrograms,
             )
             return loadFromSession(parsed, session)
         }
@@ -1118,6 +1122,7 @@ object LnsVerifier {
             } catch (_: IllegalArgumentException) {
                 null
             }
+            val allowedChunkProgs = site.chunkProgram?.let { listOf(it) } ?: defaultChunkPrograms
             val isLinks = site.cidType == "links" || (site.cidType == null && headText != null && LnsLinks.isLinksListText(headText))
             if (isLinks) {
                 val links = LnsLinks.parseLinksList(rootBytes)
@@ -1134,6 +1139,7 @@ object LnsVerifier {
                     lezSource = lezSource,
                     gatewayOff = site.gatewayOff,
                     cache = cache,
+                    allowedChunkPrograms = allowedChunkProgs,
                 )
             }
 
@@ -1153,6 +1159,7 @@ object LnsVerifier {
                         lezSource = lezSource,
                         gatewayOff = site.gatewayOff,
                         cache = cache,
+                        allowedChunkPrograms = allowedChunkProgs,
                     )
                 }
                 if (site.cidType == "manifest") {
@@ -1179,6 +1186,7 @@ object LnsVerifier {
                 lezSource = lezSource,
                 gatewayOff = site.gatewayOff,
                 cache = cache,
+                allowedChunkPrograms = allowedChunkProgs,
             )
         }
     }

@@ -64,6 +64,14 @@ Open it from the **Browser** tab in the bottom navigation bar.
   recently played go first. Copies are deleted when you leave the page or close the browser, and are never put in the
   shared verified cache.
 
+## PDF documents
+
+`LnsPdf.kt` and `PdfViewerScreen.kt`, inside `BrowserActivity`:
+
+- **Frames stay stripped.** Same-site `<iframe>`, `<embed>`, and `<object>` tags pointing to `/.lez/<cid>` (a valid ChunkTech CID) or a same-site `.pdf` path are replaced by the sanitizer with a plain card (title, size once known, and an **Open PDF** button); all other frames stay stripped. A page whose only content is such a frame (like `lns://lan-03`) opens the viewer at once, with Back returning to the card. Direct links (`<a href="/.lez/<cid>">` or `…/file.pdf`) open the viewer too.
+- **Streamed verification and 64 MiB cap.** In-page files stay capped at 8 MiB / 128 pieces; PDFs opened in the viewer allow up to 64 MiB and `LezChunk.MAX_PIECES` (4096 pieces). Pieces are written straight to a temporary file in `cache/lns-pdf/` as they arrive (never held in memory), verified against the Merkle root, pinned SHA-256, and `%PDF-` header, and only then cached by SHA-256 (oldest cached PDFs evicted beyond 200 MB). On mobile data the browser asks before fetching more than 10 MB, and shows progress with a Cancel button.
+- **Native `PdfRenderer` viewer.** Opens only the verified cache file via `ParcelFileDescriptor` (never a URL), renders pages lazily as bitmaps into a bounded in-memory LRU cache while scrolling vertically, supports pinch zoom and a live page counter (`3 / 40`), and draws in `BrowserPalette` (light and dark).
+
 ## WebView lock-down
 
 Verified pages are rendered in a locked-down Android `WebView`, in the browser's own process (`:browser`) with its own WebView folder, apart from the wallet (`:wallet`: keys, server, app key cookie):
