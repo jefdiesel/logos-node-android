@@ -1,5 +1,15 @@
 # Changes
 
+## 0.5.64 (web app 0.9.56)
+
+The LNS Browser opens PDFs stored on LEZ (lns://lan-03, a 26.6 MB issue, was refused at the 8 MB cap and WebView has no PDF viewer).
+
+- A PDF frame or link in a page becomes an "Open PDF" card; a page that is only a PDF opens the viewer at once.
+- The viewer is Android's own PdfRenderer: pages drawn as they scroll into view, pinch zoom, a page counter, the app's look.
+- PDFs up to 64 MiB are written to a cache file piece by piece and checked against the file's hash before they open
+  (things shown inside a page keep the 8 MiB cap); on mobile data it asks before more than 10 MB; progress and Cancel.
+- Kotlin tests: 338 (16 new).
+
 ## 0.5.63 (web app 0.9.56)
 
 Messaging reconnects as fast as the node after a network change (seen on the 4a: about 5 minutes before).
