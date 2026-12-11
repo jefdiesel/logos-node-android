@@ -1027,6 +1027,8 @@ class NodeService : Service() {
     private var messagingController: MessagingController? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
     @Volatile private var metered: Boolean? = null
+    @Volatile private var currentDefaultNetworkHandle: Long? = null
+    @Volatile private var wakuDefaultNetworkHandle: Long? = null
 
     private fun messagingEnabled() = messagingPrefs(this).getBoolean("enabled", false)
 
@@ -1047,6 +1049,7 @@ class NodeService : Service() {
                 // the wallet's calls on a Unix socket in a 0700 folder; the library's REST API is off
                 mf.privateApiDir()
                 val bindHandle = effectiveBindHandle()
+                val defaultNetHandle = if (bindHandle == null) currentDefaultNetworkHandle else null
                 val bindEnv = MeshBindEnv.build(bindHandle, libDir, File(libDir, MeshBindEnv.LIB_NAME).isFile)
                 if (bindEnv.isNotEmpty()) {
                     log.app("messaging: binding runner to network handle ${bindEnv[MeshBindEnv.ENV_BIND_NETWORK]}")
@@ -1065,11 +1068,27 @@ class NodeService : Service() {
                     }
                     .start().also {
                         wakuBoundHandle = bindHandle
+                        wakuDefaultNetworkHandle = defaultNetHandle
                     }
             },
             log = { log.app(it) },
             onChange = { updateNotification() },
-            onStarted = { p -> applyMeshAfterWakuStart(mf, p) },
+            onStarted = { p ->
+                val restartReason = MessagingPolicy.networkRestartReason(
+                    running = true,
+                    blocker = null,
+                    startedBindHandle = wakuBoundHandle,
+                    currentBindHandle = effectiveBindHandle(),
+                    meshMode = meshRuntime.meshFiles.readMode(),
+                    startedDefaultNetwork = wakuDefaultNetworkHandle,
+                    currentDefaultNetwork = currentDefaultNetworkHandle,
+                )
+                if (restartReason != null) {
+                    main.post { updateMessagingForBindingChange() }
+                } else {
+                    applyMeshAfterWakuStart(mf, p)
+                }
+            },
             meshGateConfig = {
                 val rt = Companion.mesh(this)
                 val mode = rt.meshFiles.readMode()
@@ -1079,6 +1098,7 @@ class NodeService : Service() {
             },
             onStopped = {
                 wakuBoundHandle = null
+                wakuDefaultNetworkHandle = null
                 meshRuntime.discovery.update("messaging stopped")
             })
         messaging = sup
@@ -1123,7 +1143,7 @@ class NodeService : Service() {
             if (argv0.endsWith("/libwakurunner.so")) dir.name.toInt() else null
         }
 
-    /** Re-checks the switches, the network and the day's data use; starts or stops the messaging node. */
+    /** Re-checks the switches, the network and the day's data use; starts, stops, or restarts the messaging node. */
     private fun evaluateMessaging() {
         setUpMessaging()
         val enabled = messagingEnabled()
@@ -1133,37 +1153,46 @@ class NodeService : Service() {
         } else {
             unwatchNetwork()
         }
-        val mobile = messagingPrefs(this).getBoolean("mobile", false)
-        messagingWork.execute {
-            try {
-                messagingController?.update(enabled, metered, mobile, MeshWifi.isJoinedHotspot)
-                messagingBlocker = messagingController?.blocker
-            } catch (e: Exception) {
-                log.app("messaging: $e")
-            }
-            killUnownedRunners()
-            main.post { stopIfIdle() }
-        }
+        runMessagingEvaluation(enabled, messagingPrefs(this).getBoolean("mobile", false))
     }
 
-    /** Restarts a running messaging runner when the joined-hotspot binding changes, or re-evaluates policy. */
+    /** Restarts a running messaging runner when the joined-hotspot binding or network changes, or re-evaluates policy. */
     private fun updateMessagingForBindingChange() {
         val enabled = messagingEnabled()
         if (!enabled && !messagingRunning()) return
         setUpMessaging()
         if (enabled) watchNetwork() else unwatchNetwork()
-        val mobile = messagingPrefs(this).getBoolean("mobile", false)
+        runMessagingEvaluation(enabled, messagingPrefs(this).getBoolean("mobile", false))
+    }
+
+    private fun runMessagingEvaluation(enabled: Boolean, mobile: Boolean) {
         messagingWork.execute {
             try {
                 val sup = messaging
                 val joined = MeshWifi.isJoinedHotspot
                 val currentHandle = effectiveBindHandle()
                 val blocker = MessagingPolicy.blocker(enabled, metered, mobile, messagingUsage?.capReached() == true, joined)
-                if (sup != null && sup.running && blocker == null && wakuBoundHandle != currentHandle) {
-                    val prevStr = wakuBoundHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
-                    val nextStr = currentHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
-                    log.app("messaging: restarting runner (${MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED}: $prevStr -> $nextStr)")
-                    sup.stop(MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED)
+                val restartReason = MessagingPolicy.networkRestartReason(
+                    running = sup?.running == true,
+                    blocker = blocker,
+                    startedBindHandle = wakuBoundHandle,
+                    currentBindHandle = currentHandle,
+                    meshMode = meshRuntime.meshFiles.readMode(),
+                    startedDefaultNetwork = wakuDefaultNetworkHandle,
+                    currentDefaultNetwork = currentDefaultNetworkHandle,
+                )
+                if (sup != null && restartReason != null) {
+                    val detail = if (restartReason == MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED) {
+                        val prevStr = wakuBoundHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                        val nextStr = currentHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                        "$prevStr -> $nextStr"
+                    } else {
+                        val prevStr = wakuDefaultNetworkHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                        val nextStr = currentDefaultNetworkHandle?.let { java.lang.Long.toUnsignedString(it) } ?: "none"
+                        "$prevStr -> $nextStr"
+                    }
+                    log.app("messaging: restarting runner ($restartReason: $detail)")
+                    sup.stop(restartReason)
                 }
                 messagingController?.update(enabled, metered, mobile, joined)
                 messagingBlocker = messagingController?.blocker
@@ -1196,18 +1225,36 @@ class NodeService : Service() {
         if (networkCallback != null) return
         val cm = getSystemService(android.net.ConnectivityManager::class.java)
         val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                val h = network.networkHandle
+                if (h != currentDefaultNetworkHandle) {
+                    currentDefaultNetworkHandle = h
+                    main.post { evaluateMessaging() }
+                }
+            }
+
             override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                val h = network.networkHandle
                 val m = !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                if (m != metered) { metered = m; main.post { evaluateMessaging() } }
+                if (m != metered || h != currentDefaultNetworkHandle) {
+                    metered = m
+                    currentDefaultNetworkHandle = h
+                    main.post { evaluateMessaging() }
+                }
             }
 
             override fun onLost(network: android.net.Network) {
-                metered = null
-                main.post { evaluateMessaging() }
+                if (currentDefaultNetworkHandle == null || currentDefaultNetworkHandle == network.networkHandle) {
+                    metered = null
+                    currentDefaultNetworkHandle = null
+                    main.post { evaluateMessaging() }
+                }
             }
         }
         // the current state first, then changes
-        metered = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val activeNet = cm.activeNetwork
+        currentDefaultNetworkHandle = activeNet?.networkHandle
+        metered = activeNet?.let { cm.getNetworkCapabilities(it) }
             ?.let { !it.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) }
         cm.registerDefaultNetworkCallback(cb)
         networkCallback = cb
@@ -1217,6 +1264,7 @@ class NodeService : Service() {
         val cb = networkCallback ?: return
         try { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(cb) } catch (_: Exception) {}
         networkCallback = null
+        currentDefaultNetworkHandle = null
     }
 
     private fun messagingRunning() = messaging?.running == true
@@ -1525,6 +1573,7 @@ class NodeService : Service() {
         messaging?.let { m -> if (m.running) thread(name = "messaging-stop-on-destroy") { m.stop("the app's service stopped") } }
         messaging = null
         wakuBoundHandle = null
+        wakuDefaultNetworkHandle = null
         active = false
         status = "stopped"
         super.onDestroy()

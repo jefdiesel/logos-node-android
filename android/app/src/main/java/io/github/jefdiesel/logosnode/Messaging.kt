@@ -350,6 +350,53 @@ object MessagingPolicy {
     }
 
     fun mb(bytes: Long): String = if (bytes >= 1_000_000_000) "%.2f GB".format(bytes / 1e9) else "%.1f MB".format(bytes / 1e6)
+
+    /**
+     * Whether a running messaging runner must restart because its hotspot binding or underlying
+     * default network changed (so sockets bound to a dead network and stale startup multiaddrs clear).
+     * Returns a plain log reason, or null when no restart is needed.
+     */
+    fun networkRestartReason(
+        running: Boolean,
+        blocker: String?,
+        startedBindHandle: Long?,
+        currentBindHandle: Long?,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        startedDefaultNetwork: Long? = null,
+        currentDefaultNetwork: Long? = null,
+    ): String? {
+        if (!running || blocker != null) return null
+        if (startedBindHandle != currentBindHandle) {
+            return MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED
+        }
+        if (currentBindHandle == null &&
+            meshMode.dialsMesh &&
+            startedDefaultNetwork != null &&
+            currentDefaultNetwork != null &&
+            startedDefaultNetwork != currentDefaultNetwork
+        ) {
+            return "default network changed"
+        }
+        return null
+    }
+
+    /**
+     * Plain status line for the notification and Node screen from the runner's connection status and
+     * connected-peer count. Always starts with "running" once the runner reports a status so
+     * files/waku/state.txt records "running". On liblogosdelivery v0.40, connectionStatus reflects the
+     * thinnest gossipsub shard mesh and can report "Disconnected" or "PartiallyConnected" while a
+     * paired phone is connected (peers >= 1); never show "Disconnected" while peers are connected.
+     */
+    fun stateLine(connection: String?, peers: Int?): String {
+        if (connection == null) return "starting"
+        val n = peers ?: 0
+        val unit = if (n == 1) "peer" else "peers"
+        return when {
+            connection == "Connected" -> "running: Connected, $n $unit"
+            n > 0 -> "running: $n $unit"
+            else -> "running: no peers yet"
+        }
+    }
 }
 
 /**
@@ -527,11 +574,26 @@ class MessagingSupervisor(
             status = MessagingStatus()
             setState("starting")
             val started = System.currentTimeMillis()
+            if (stopRequested) {
+                launching = false
+                return
+            }
             launching = true
             val p = try { launch(files.config) } catch (e: Exception) {
                 launching = false
                 log("messaging: couldn't start the runner: $e")
                 setState("stopped: couldn't start the runner")
+                return
+            }
+            if (stopRequested) {
+                launching = false
+                Thread.interrupted()
+                p.destroy()
+                if (!p.waitFor(MessagingSettings.STOP_GRACE_SECONDS, TimeUnit.SECONDS)) {
+                    p.destroyForcibly()
+                    p.waitFor(5, TimeUnit.SECONDS)
+                }
+                try { onStopped() } catch (_: Exception) {}
                 return
             }
             process = p
@@ -576,10 +638,9 @@ class MessagingSupervisor(
         next = withRates(status, next, System.currentTimeMillis())
         status = next
         if (next.bytesIn != null || next.bytesOut != null) usage.record(next.bytesIn, next.bytesOut)
-        // the status as the node reports it: on v0.40 connectionStatus is the thinnest mesh among the subscribed
-        // shards, so "PartiallyConnected" or even "Disconnected" can show while messages flow; never "no network"
-        val c = next.connection
-        setState(if (c != null) "running: $c, ${next.peers ?: 0} peers" else "starting")
+        // on v0.40 connectionStatus is the thinnest mesh among subscribed shards, so it can report
+        // "Disconnected" or "PartiallyConnected" while connected to a paired peer (MessagingPolicy.stateLine)
+        setState(MessagingPolicy.stateLine(next.connection, next.peers))
         if (usage.capReached() && !stopRequested) {
             // stop from another thread: this one is reading the runner's output
             thread(name = "messaging-cap") { stop("today's data cap of ${MessagingPolicy.mb(MessagingSettings.DAILY_CAP_BYTES)} is reached") }
