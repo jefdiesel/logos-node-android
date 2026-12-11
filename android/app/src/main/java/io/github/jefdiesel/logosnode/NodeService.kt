@@ -82,8 +82,9 @@ class NodeService : Service() {
                     requireWaku = messaging?.running == true,
                 )
             },
-            onPeerFound = { _, reason ->
+            onPeerFound = { device, reason ->
                 nodeLog.app("mesh: $reason")
+                controller.noteDiscovered(device.nodeId)
                 requestSync(reason)
             },
             log = { nodeLog.app(it) },

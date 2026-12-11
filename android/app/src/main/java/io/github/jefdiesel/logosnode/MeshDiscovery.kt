@@ -247,6 +247,29 @@ object MeshDiscoveryLogic {
     }
 
     /**
+     * Returns trimmed, deduplicated [currentAddrs] when [currentSeenMs] is within the last [ttlMs]
+     * (10 minutes) of [nowMs], or an empty list when stale or absent.
+     */
+    fun freshCurrentAddrs(
+        currentAddrs: List<String>,
+        currentSeenMs: Long?,
+        nowMs: Long,
+        ttlMs: Long = CURRENT_ADDR_TTL_MS,
+    ): List<String> {
+        val fresh = currentSeenMs != null &&
+            currentSeenMs > 0L &&
+            nowMs >= currentSeenMs &&
+            nowMs - currentSeenMs <= ttlMs
+        if (!fresh) return emptyList()
+        val out = LinkedHashSet<String>()
+        for (a in currentAddrs) {
+            val t = a.trim()
+            if (t.isNotEmpty()) out += t
+        }
+        return out.toList()
+    }
+
+    /**
      * Builds the ordered, deduplicated multiaddrs to dial:
      * 1. [currentAddrs] when [currentSeenMs] is within the last [ttlMs] (10 minutes) of [nowMs],
      * 2. gateway candidates ([qrAddrs] with their IPv4 swapped for [gatewayIpv4]) if joined to a hotspot,
@@ -261,15 +284,8 @@ object MeshDiscoveryLogic {
         ttlMs: Long = CURRENT_ADDR_TTL_MS,
     ): List<String> {
         val out = LinkedHashSet<String>()
-        val fresh = currentSeenMs != null &&
-            currentSeenMs > 0L &&
-            nowMs >= currentSeenMs &&
-            nowMs - currentSeenMs <= ttlMs
-        if (fresh) {
-            for (a in currentAddrs) {
-                val t = a.trim()
-                if (t.isNotEmpty()) out += t
-            }
+        for (a in freshCurrentAddrs(currentAddrs, currentSeenMs, nowMs, ttlMs)) {
+            out += a
         }
         if (!gatewayIpv4.isNullOrBlank()) {
             for (a in swapIpv4(qrAddrs, gatewayIpv4)) {

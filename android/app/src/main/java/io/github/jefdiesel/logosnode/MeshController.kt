@@ -173,8 +173,11 @@ class MeshController(
     /** Serialises node and Waku gate POSTs so every POST reads the current paired + pending sets at send time. */
     private val nodeGateLock = Object()
     private val wakuGateLock = Object()
-    /** Per-peer in-flight dial keys ("node:<id>" / "waku:<id>"): at most one in-flight dial per peer. */
+    /** Per-(peer, target-addrs) in-flight dial keys so duplicate ticks dedupe while fresh addresses never wait behind stale dials. */
     private val inFlightDials = ConcurrentHashMap.newKeySet<String>()
+    /** Devices whose current local addresses were just saved by discovery: dial those fresh addresses alone on the next tick. */
+    private val freshlyDiscoveredNode = ConcurrentHashMap.newKeySet<String>()
+    private val freshlyDiscoveredWaku = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile var state: MeshSyncState = MeshSyncState(mode = modeStore.readMode())
         private set
@@ -187,6 +190,18 @@ class MeshController(
     fun interruptBackoff() {
         syncGen.incrementAndGet()
     }
+
+    /** Marks [nodeId] as freshly discovered so the next dial tick tries its fresh current addresses alone first. */
+    fun noteDiscovered(nodeId: String) {
+        val id = nodeId.trim()
+        if (id.isNotEmpty()) {
+            freshlyDiscoveredNode.add(id)
+            freshlyDiscoveredWaku.add(id)
+        }
+    }
+
+    private fun dialKey(prefix: String, peerId: String, addrs: List<String>): String =
+        "$prefix:$peerId|${addrs.joinToString(",")}"
 
     private fun effectiveAllowedNodeIds(devices: List<PairedDevice>): List<String> {
         val pending = synchronized(pendingLock) { pendingPairs.map { it.nodeId } }
@@ -540,7 +555,7 @@ class MeshController(
                     return PairConnectResult.Cancelled
                 }
 
-                // Launch at most ONE in-flight dial per peer; skip if a previous dial is still running.
+                // Launch at most ONE in-flight dial per (peer, target-addrs); fresh addresses never wait behind stale dials.
                 if (attempt == 0 || attempt % 2 == 0) {
                     val now = nowMs()
                     val gw = gatewayIpv4()
@@ -553,7 +568,7 @@ class MeshController(
                         gatewayIpv4 = gw,
                     ).map { MeshConnectionCheck.withPeerId(it, payload.nodeId) }.distinct()
                     if (nodeAddrs.isNotEmpty()) {
-                        launchDial("node:${payload.nodeId}") {
+                        launchDial(dialKey("node", payload.nodeId, nodeAddrs)) {
                             for (addr in nodeAddrs) {
                                 val r = node.dialPeer(addr)
                                 if (r is DialResult.Failed) lastDialError.set(r.message)
@@ -569,7 +584,7 @@ class MeshController(
                             gatewayIpv4 = gw,
                         ).map { MeshConnectionCheck.withPeerId(it, validWakuId) }.distinct()
                         if (wakuAddrs.isNotEmpty()) {
-                            launchDial("waku:$validWakuId") {
+                            launchDial(dialKey("waku", validWakuId, wakuAddrs)) {
                                 val r = waku.connect(wakuAddrs)
                                 if (r is DialResult.Failed) lastDialError.set(r.message)
                             }
@@ -643,7 +658,7 @@ class MeshController(
     ): String? {
         val unsupportedError = AtomicReference<String?>(null)
         var finalMessage: String? = null
-        for (delay in backoffMs) {
+        for ((tick, delay) in backoffMs.withIndex()) {
             if (syncGen.get() != gen) return null
             if (delay > 0L) {
                 if (sleep != null) {
@@ -656,6 +671,7 @@ class MeshController(
 
             val connectedNode = readNodePeers()
             val connectedWaku = if (wakuRunning) readWakuPeers() else emptySet()
+            val currentDevices = if (tick == 0) devices else pairedStore.list()
             val now = nowMs()
             val gw = gatewayIpv4()
             var needMore = false
@@ -663,14 +679,22 @@ class MeshController(
             val launched = ArrayList<CountDownLatch>()
             var anyInFlight = false
 
-            for (d in devices) {
-                if (d.nodeId !in connectedNode) {
+            for (d in currentDevices) {
+                if (d.nodeId in connectedNode) {
+                    freshlyDiscoveredNode.remove(d.nodeId)
+                } else {
                     needMore = true
-                    val addrs = MeshDiscoveryLogic.nodeDialAddrs(d, now, gw)
+                    val rawNodeAddrs = if (freshlyDiscoveredNode.remove(d.nodeId)) {
+                        MeshDiscoveryLogic.freshCurrentAddrs(d.currentNodeAddrs, d.currentSeenMs, now)
+                            .ifEmpty { MeshDiscoveryLogic.nodeDialAddrs(d, now, gw) }
+                    } else {
+                        MeshDiscoveryLogic.nodeDialAddrs(d, now, gw)
+                    }
+                    val addrs = rawNodeAddrs
                         .map { MeshConnectionCheck.withPeerId(it, d.nodeId) }
                         .distinct()
                     if (addrs.isNotEmpty()) {
-                        val key = "node:${d.nodeId}"
+                        val key = dialKey("node", d.nodeId, addrs)
                         val latch = launchDial(key) {
                             for (addr in addrs) {
                                 when (val r = node.dialPeer(addr)) {
@@ -692,25 +716,35 @@ class MeshController(
                     }
                 }
                 val allowedWaku = d.allowedWakuId
-                if (wakuRunning && allowedWaku != null && allowedWaku !in connectedWaku) {
-                    needMore = true
-                    val addrs = MeshDiscoveryLogic.wakuDialAddrs(d, now, gw)
-                        .map { MeshConnectionCheck.withPeerId(it, allowedWaku) }
-                        .distinct()
-                    if (addrs.isNotEmpty()) {
-                        val key = "waku:$allowedWaku"
-                        val latch = launchDial(key) {
-                            when (val r = waku.connect(addrs)) {
-                                is DialResult.Failed -> tickError.set(r.message)
-                                is DialResult.Unsupported -> tickError.set(r.message)
-                                else -> {}
-                            }
+                if (wakuRunning && allowedWaku != null) {
+                    if (allowedWaku in connectedWaku) {
+                        freshlyDiscoveredWaku.remove(d.nodeId)
+                    } else {
+                        needMore = true
+                        val rawWakuAddrs = if (freshlyDiscoveredWaku.remove(d.nodeId)) {
+                            MeshDiscoveryLogic.freshCurrentAddrs(d.currentWakuAddrs, d.currentSeenMs, now)
+                                .ifEmpty { MeshDiscoveryLogic.wakuDialAddrs(d, now, gw) }
+                        } else {
+                            MeshDiscoveryLogic.wakuDialAddrs(d, now, gw)
                         }
-                        if (latch != null) {
-                            launched += latch
-                            anyInFlight = true
-                        } else if (key in inFlightDials) {
-                            anyInFlight = true
+                        val addrs = rawWakuAddrs
+                            .map { MeshConnectionCheck.withPeerId(it, allowedWaku) }
+                            .distinct()
+                        if (addrs.isNotEmpty()) {
+                            val key = dialKey("waku", allowedWaku, addrs)
+                            val latch = launchDial(key) {
+                                when (val r = waku.connect(addrs)) {
+                                    is DialResult.Failed -> tickError.set(r.message)
+                                    is DialResult.Unsupported -> tickError.set(r.message)
+                                    else -> {}
+                                }
+                            }
+                            if (latch != null) {
+                                launched += latch
+                                anyInFlight = true
+                            } else if (key in inFlightDials) {
+                                anyInFlight = true
+                            }
                         }
                     }
                 }
