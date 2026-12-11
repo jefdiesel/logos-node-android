@@ -925,6 +925,19 @@ class BrowserActivity : Activity() {
                 showError("Unverified file refused", outcome.message, LnsVerifier.VerificationStatus.UNVERIFIED, showRetry = true)
                 announce("Unverified file refused. ${outcome.message}")
             }
+            is LnsVerifier.SiteLoadOutcome.LargePdf -> {
+                activeSession = null
+                activeSiteName = (outcome.url as? LnsUrl.ParsedUrl.Lns)?.name.orEmpty()
+                activeSitePath = "/"
+                activeCanonicalUrl = outcome.url.canonical
+                activeFile = null
+                outcome.rpcHost?.let { activeRpcHost = it }
+                lastErrorMessage = null
+                addressBar.setText(outcome.url.canonical)
+                largePdfPrograms = outcome.allowedChunkPrograms
+                announce("Opening PDF ${outcome.title ?: outcome.url.canonical}")
+                openPdf(LnsPdf.PdfTarget.LezCid(outcome.cid), outcome.title, outcome.sizeBytes)
+            }
             is LnsVerifier.SiteLoadOutcome.LoadError -> {
                 activeSession = null
                 activeFile = null
@@ -1619,6 +1632,9 @@ class BrowserActivity : Activity() {
         return PreparedPdfs(plans, titles, sizes)
     }
 
+    /** The chunk programs of the name whose root is one big PDF (SiteLoadOutcome.LargePdf); empty otherwise. */
+    private var largePdfPrograms: List<String> = emptyList()
+
     private fun openPdf(
         target: LnsPdf.PdfTarget,
         titleHint: String? = null,
@@ -1630,7 +1646,9 @@ class BrowserActivity : Activity() {
         val session = activeSession
         val fetchLoad = activeFetchLoad
         val config = activeLezConfig ?: currentLezConfig()
-        val allowedPrograms = session?.allowedChunkPrograms?.takeIf { it.isNotEmpty() } ?: config.lezChunkPrograms
+        val allowedPrograms = session?.allowedChunkPrograms?.takeIf { it.isNotEmpty() }
+            ?: largePdfPrograms.takeIf { it.isNotEmpty() }
+            ?: config.lezChunkPrograms
         val title = titleHint ?: pdfTitles[target] ?: LnsPdf.fallbackTitleFor(target)
         val knownSize = sizeHint ?: pdfSizes[target]
 

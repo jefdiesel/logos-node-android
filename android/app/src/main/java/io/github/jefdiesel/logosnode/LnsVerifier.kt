@@ -117,6 +117,10 @@ object LnsVerifier {
         /** The stored size of [cid] without downloading it, or null when this source can't say. A hint, never checked. */
         @Throws(IOException::class)
         fun probeSize(name: String, cid: String): Long? = null
+
+        /** A verified `lez-chunk` manifest for [cid] (no pieces fetched), or null when this source has none. */
+        @Throws(IOException::class)
+        fun probeManifest(name: String, cid: String): LezChunk.Manifest? = null
     }
 
     /** An open download: [length] is the size the source declared, if any. Closing it closes the connection. */
@@ -182,6 +186,12 @@ object LnsVerifier {
         override fun probeSize(name: String, cid: String): Long? {
             val manifestHashHex = LezChunk.hashFromCid(cid) ?: return null
             return LezChunk.probeManifestSize(manifestHashHex, fetcher, allowedProgramIds)
+        }
+
+        override fun probeManifest(name: String, cid: String): LezChunk.Manifest? {
+            val manifestHashHex = LezChunk.hashFromCid(cid) ?: return null
+            return (LezChunk.fetchManifest(manifestHashHex, fetcher, allowedProgramIds) as? LezChunk.ManifestResult.Ok)
+                ?.info?.manifest
         }
     }
 
@@ -805,6 +815,19 @@ object LnsVerifier {
 
         data class Unverified(val message: String, val rpcHost: String? = null) : SiteLoadOutcome()
 
+        /**
+         * The address is one `lez-chunk` PDF too big for the in-page cap: open it in the PDF viewer (streamed to disk
+         * and verified there, up to [LezChunk.PDF_MAX_FILE_BYTES]).
+         */
+        data class LargePdf(
+            val url: LnsUrl.ParsedUrl.Address,
+            val cid: String,
+            val title: String?,
+            val sizeBytes: Long,
+            val allowedChunkPrograms: List<String>,
+            val rpcHost: String? = null,
+        ) : SiteLoadOutcome()
+
         data class LoadError(val message: String, val rpcHost: String? = null) : SiteLoadOutcome()
     }
 
@@ -984,6 +1007,31 @@ object LnsVerifier {
 
             if (!isLezChunk && storage == null && site.gatewayOff) {
                 return SiteLoadOutcome.NoSite(site.name, LnsUrl.formatNoSiteMessage(site.name))
+            }
+
+            if (isLezChunk && lezSource != null) {
+                val manifest = try {
+                    lezSource.probeManifest(site.name, cid)
+                } catch (_: IOException) {
+                    null
+                }
+                if (manifest != null) {
+                    val size = maxOf(manifest.totalSize, manifest.originalSize)
+                    val isPdf = manifest.mime.equals("application/pdf", ignoreCase = true) ||
+                        manifest.filename.endsWith(".pdf", ignoreCase = true)
+                    if (isPdf && size > LezChunk.BROWSER_MAX_FILE_BYTES && size <= LezChunk.PDF_MAX_FILE_BYTES &&
+                        manifest.total <= LezChunk.PDF_MAX_PIECES
+                    ) {
+                        return SiteLoadOutcome.LargePdf(
+                            url = parsed,
+                            cid = cid,
+                            title = manifest.filename.takeIf { it.isNotBlank() },
+                            sizeBytes = size,
+                            allowedChunkPrograms = site.chunkProgram?.let { listOf(it) } ?: defaultChunkPrograms,
+                            rpcHost = rpcHost,
+                        )
+                    }
+                }
             }
 
             val rootFetch = fetchRootBytes(

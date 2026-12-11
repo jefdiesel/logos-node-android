@@ -69,6 +69,7 @@ object LnsFetchPath {
 
         @Throws(IOException::class)
         override fun probeSize(name: String, cid: String): Long? = inner.probeSize(name, cid)
+        override fun probeManifest(name: String, cid: String): LezChunk.Manifest? = inner.probeManifest(name, cid)
     }
 
     fun wrap(source: LnsVerifier.ByteSource?, path: Path, load: Load): LnsVerifier.ByteSource? =

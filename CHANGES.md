@@ -1,5 +1,9 @@
 # Changes
 
+## 0.5.65 (web app 0.9.56)
+
+A name whose record points straight at one big PDF (lns://lan-03) now opens in the PDF viewer. 0.5.64 still loaded it as a page and refused it at the 8 MiB page cap; the Browser now reads the file's manifest first and sends a PDF over 8 MiB (up to 64 MiB) to the viewer.
+
 ## 0.5.64 (web app 0.9.56)
 
 The LNS Browser opens PDFs stored on LEZ (lns://lan-03, a 26.6 MB issue, was refused at the 8 MB cap and WebView has no PDF viewer).
