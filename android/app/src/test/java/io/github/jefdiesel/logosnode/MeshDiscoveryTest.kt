@@ -12,6 +12,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class MeshDiscoveryTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -563,5 +569,256 @@ class MeshDiscoveryTest {
         assertNull(MeshDiscoveryLogic.foundLine(NODE_A, 1_000L, 1_000L + MeshDiscoveryLogic.FOUND_NOTE_TTL_MS + 1L, devices, linking))
         // Gone in Online mode
         assertNull(MeshDiscoveryLogic.foundLine(NODE_A, 1_000L, 10_000L, devices, linking.copy(mode = MeshMode.ONLINE)))
+    }
+
+    // ---- Fresh discovered dials never wait behind hung stale Waku dials ----
+
+    @Test fun hungStaleWakuDialDoesNotBlockFreshDiscoveredDial() {
+        val files = MeshFiles(tmp.newFolder("mesh-stale-waku"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        store.addOrUpdate(
+            PairedDevice(
+                nodeId = NODE_A,
+                wakuId = WAKU_A,
+                label = "Pixel8",
+                nodeAddrs = listOf(QR_NODE_ADDR),
+                wakuAddrs = listOf(QR_WAKU_ADDR),
+                wakuVerified = true,
+            )
+        )
+
+        var now = 3_000_000L
+        val connectedNodes = ConcurrentHashMap.newKeySet<String>()
+        val connectedWaku = ConcurrentHashMap.newKeySet<String>()
+        val staleDialStarted = CountDownLatch(1)
+        val releaseStaleDial = CountDownLatch(1)
+        val freshDialed = CountDownLatch(1)
+        val freshDialBodies = Collections.synchronizedList(mutableListOf<List<String>>())
+        val dialPool = Executors.newCachedThreadPool()
+
+        try {
+            val node = MeshNode(
+                get = {
+                    val items = connectedNodes.joinToString(",") { "\"$it\"" }
+                    200 to """{"connected_peers":[$items]}"""
+                },
+                post = { _, _ -> 200 to """{"mode":"all","peers":["$NODE_A"],"disconnected":[]}""" },
+            )
+            val waku = MeshWaku(
+                get = {
+                    val items = connectedWaku.joinToString(",") { """{"peerId":"$it","connected":"Connected"}""" }
+                    200 to "[$items]"
+                },
+                post = { path, body ->
+                    if (path == MeshWaku.PATH_PEERS) {
+                        val arr = JSONArray(body)
+                        val addrs = (0 until arr.length()).map { arr.getString(it) }
+                        if (addrs.any { it.contains(QR_WAKU_ADDR) } && addrs.none { it.contains(HOME_WAKU_ADDR) }) {
+                            // Simulates waku_connect hanging for 30+ s on the dead hotspot/QR address
+                            staleDialStarted.countDown()
+                            releaseStaleDial.await(10, TimeUnit.SECONDS)
+                        } else if (addrs.any { it.contains(HOME_WAKU_ADDR) }) {
+                            freshDialBodies += addrs
+                            connectedWaku += WAKU_A
+                            freshDialed.countDown()
+                        }
+                    }
+                    200 to ""
+                },
+            )
+
+            val ctrl = MeshController(
+                modeStore = files,
+                pairedStore = store,
+                node = node,
+                waku = waku,
+                nowMs = { now },
+                dialRunner = { dialPool.execute(it) },
+            )
+
+            // Sync 1: starts a stale dial to QR_WAKU_ADDR that hangs in flight
+            ctrl.sync("private wifi changed", privateWifiAllowed = true, wakuRunning = true, backoffMs = listOf(0L), dialWaitMs = 50L)
+            assertTrue("stale dial must be in flight", staleDialStarted.await(5, TimeUnit.SECONDS))
+
+            // Discovery finds Pixel 8 on home Wi-Fi while the stale dial is still hung
+            now += 2_000L
+            store.updateCurrentAddrs(
+                nodeId = NODE_A,
+                wakuId = WAKU_A,
+                currentNodeAddrs = listOf(HOME_NODE_ADDR),
+                currentWakuAddrs = listOf(HOME_WAKU_ADDR),
+                seenMs = now,
+            )
+            ctrl.noteDiscovered(NODE_A)
+
+            // Sync 2: dials the fresh address alone immediately without waiting for the hung stale dial
+            val st = ctrl.sync("found Pixel8", privateWifiAllowed = true, wakuRunning = true, backoffMs = listOf(0L, 50L), dialWaitMs = 500L)
+            assertTrue("fresh dial must start without waiting for hung stale dial", freshDialed.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf("$HOME_WAKU_ADDR/p2p/$WAKU_A"), freshDialBodies.single())
+            assertTrue("Waku peer must be connected after fresh dial", WAKU_A in st.connectedWakuPeers)
+        } finally {
+            releaseStaleDial.countDown()
+            dialPool.shutdownNow()
+        }
+    }
+
+    @Test fun midBackoffDiscoveredAddressStartsWithinOneRetryTickDespiteHungStaleDial() {
+        val files = MeshFiles(tmp.newFolder("mesh-mid-backoff"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        store.addOrUpdate(
+            PairedDevice(
+                nodeId = NODE_A,
+                wakuId = WAKU_A,
+                label = "Pixel8",
+                nodeAddrs = listOf(QR_NODE_ADDR),
+                wakuAddrs = listOf(QR_WAKU_ADDR),
+                wakuVerified = true,
+            )
+        )
+
+        var now = 4_000_000L
+        val staleStarted = CountDownLatch(1)
+        val releaseStale = CountDownLatch(1)
+        val freshStarted = CountDownLatch(1)
+        val staleCount = AtomicInteger(0)
+        val freshBodies = Collections.synchronizedList(mutableListOf<List<String>>())
+        val dialPool = Executors.newCachedThreadPool()
+
+        try {
+            val node = MeshNode(
+                get = { 200 to """{"connected_peers":["$NODE_A"]}""" },
+                post = { _, _ -> 200 to """{"mode":"all","peers":["$NODE_A"],"disconnected":[]}""" },
+            )
+            val waku = MeshWaku(
+                get = { 200 to "[]" },
+                post = { path, body ->
+                    if (path == MeshWaku.PATH_PEERS) {
+                        val arr = JSONArray(body)
+                        val addrs = (0 until arr.length()).map { arr.getString(it) }
+                        if (addrs.none { it.contains(HOME_WAKU_ADDR) }) {
+                            staleCount.incrementAndGet()
+                            staleStarted.countDown()
+                            releaseStale.await(10, TimeUnit.SECONDS)
+                        } else {
+                            freshBodies += addrs
+                            freshStarted.countDown()
+                        }
+                    }
+                    200 to ""
+                },
+            )
+
+            val ctrl = MeshController(
+                modeStore = files,
+                pairedStore = store,
+                node = node,
+                waku = waku,
+                nowMs = { now },
+                dialRunner = { dialPool.execute(it) },
+            )
+
+            // Tick 0: stale dial hangs. Tick 1: unchanged addresses stay deduplicated (still 1 stale dial).
+            // Before Tick 2: discovery saves HOME_WAKU_ADDR -> Tick 2 immediately dials fresh address.
+            var sleepCall = 0
+            ctrl.sync(
+                reason = "backoff-discovery",
+                privateWifiAllowed = true,
+                wakuRunning = true,
+                backoffMs = listOf(0L, 10L, 10L),
+                sleep = {
+                    sleepCall++
+                    assertTrue(staleStarted.await(5, TimeUnit.SECONDS))
+                    if (sleepCall == 2) {
+                        now += 1_000L
+                        store.updateCurrentAddrs(
+                            nodeId = NODE_A,
+                            wakuId = WAKU_A,
+                            currentNodeAddrs = listOf(HOME_NODE_ADDR),
+                            currentWakuAddrs = listOf(HOME_WAKU_ADDR),
+                            seenMs = now,
+                        )
+                    }
+                },
+                dialWaitMs = 50L,
+            )
+
+            assertTrue("fresh dial must launch on next retry tick", freshStarted.await(5, TimeUnit.SECONDS))
+            assertEquals("unchanged stale dial must not duplicate on tick 1", 1, staleCount.get())
+            assertEquals("$HOME_WAKU_ADDR/p2p/$WAKU_A", freshBodies.single().first())
+        } finally {
+            releaseStale.countDown()
+            dialPool.shutdownNow()
+        }
+    }
+
+    @Test fun noteDiscoveredTriesFreshAloneFirstThenFallsBackAndWaitsForWaku() {
+        val files = MeshFiles(tmp.newFolder("mesh-fresh-only"))
+        files.writeMode(MeshMode.MESH_ONLY)
+        val store = PairedDeviceStore(files.pairedFile)
+        val seenAt = 5_000_000L
+        store.addOrUpdate(
+            PairedDevice(
+                nodeId = NODE_A,
+                wakuId = WAKU_A,
+                label = "Pixel8",
+                nodeAddrs = listOf(QR_NODE_ADDR),
+                wakuAddrs = listOf(QR_WAKU_ADDR),
+                currentNodeAddrs = listOf(HOME_NODE_ADDR),
+                currentWakuAddrs = listOf(HOME_WAKU_ADDR),
+                currentSeenMs = seenAt,
+                wakuVerified = true,
+            )
+        )
+
+        val now = seenAt + 5_000L
+        val nodeDials = mutableListOf<String>()
+        val wakuDials = mutableListOf<List<String>>()
+        val node = MeshNode(
+            get = { 200 to """{"connected_peers":[]}""" },
+            post = { path, body ->
+                if (path == MeshNode.PATH_DIAL_PEER) nodeDials += JSONObject(body).getString("addr")
+                200 to """{"mode":"all","peers":["$NODE_A"],"disconnected":[]}"""
+            },
+        )
+        val waku = MeshWaku(
+            get = { 200 to "[]" },
+            post = { path, body ->
+                if (path == MeshWaku.PATH_PEERS) {
+                    val arr = JSONArray(body)
+                    wakuDials += (0 until arr.length()).map { arr.getString(it) }
+                }
+                200 to ""
+            },
+        )
+        val ctrl = MeshController(
+            modeStore = files,
+            pairedStore = store,
+            node = node,
+            waku = waku,
+            nowMs = { now },
+            dialRunner = { it() },
+            gatewayIpv4 = { "10.1.2.1" },
+        )
+
+        // Sync while Waku is still restarting: node dials fresh alone; Waku fresh-only flag stays pending
+        ctrl.noteDiscovered(NODE_A)
+        ctrl.sync("found while waku restarting", privateWifiAllowed = true, wakuRunning = false, backoffMs = listOf(0L))
+        assertEquals(listOf("$HOME_NODE_ADDR/p2p/$NODE_A"), nodeDials)
+        assertTrue(wakuDials.isEmpty())
+
+        // Once Waku starts: tick 0 dials ONLY fresh HOME_WAKU_ADDR; tick 1 falls back to current -> gateway -> QR
+        ctrl.sync("messaging started", privateWifiAllowed = true, wakuRunning = true, backoffMs = listOf(0L, 10L), sleep = {})
+        assertEquals(2, wakuDials.size)
+        assertEquals(listOf("$HOME_WAKU_ADDR/p2p/$WAKU_A"), wakuDials[0])
+        assertEquals(
+            listOf(
+                "$HOME_WAKU_ADDR/p2p/$WAKU_A",
+                "/ip4/10.1.2.1/tcp/60000/p2p/$WAKU_A",
+                "$QR_WAKU_ADDR/p2p/$WAKU_A",
+            ),
+            wakuDials[1],
+        )
     }
 }

@@ -13,6 +13,10 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class MessagingTest {
     @get:Rule val tmp = TemporaryFolder()
@@ -301,5 +305,188 @@ class MessagingTest {
         assertTrue(s.state.startsWith("stopped"))
         assertTrue("the other process is untouched", node.isAlive)
         node.destroy()
+    }
+
+    @Test fun networkRestartReasonCatchesBindingAndMeshDefaultNetworkChanges() {
+        // Hotspot binding changes always restart a running unblocked runner
+        assertEquals(
+            MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = 1001L,
+                currentBindHandle = null,
+                meshMode = MeshMode.MESH_ONLY,
+            ),
+        )
+        assertEquals(
+            MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = null,
+                currentBindHandle = 1001L,
+                meshMode = MeshMode.ONLINE,
+            ),
+        )
+        assertEquals(
+            MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED,
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = 1001L,
+                currentBindHandle = 2002L,
+                meshMode = MeshMode.BRIDGE,
+            ),
+        )
+        assertNull(
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = 1001L,
+                currentBindHandle = 1001L,
+                meshMode = MeshMode.MESH_ONLY,
+            ),
+        )
+
+        // Unbound runner switching default network in Mesh only or Bridge restarts so dead-IP sockets clear
+        assertEquals(
+            "default network changed",
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = null,
+                currentBindHandle = null,
+                meshMode = MeshMode.MESH_ONLY,
+                startedDefaultNetwork = 10L,
+                currentDefaultNetwork = 20L,
+            ),
+        )
+        assertEquals(
+            "default network changed",
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = null,
+                currentBindHandle = null,
+                meshMode = MeshMode.BRIDGE,
+                startedDefaultNetwork = 10L,
+                currentDefaultNetwork = 20L,
+            ),
+        )
+
+        // Same default network, Online mode, stopped runner, or blocked runner -> no restart
+        assertNull(
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = null,
+                currentBindHandle = null,
+                meshMode = MeshMode.MESH_ONLY,
+                startedDefaultNetwork = 10L,
+                currentDefaultNetwork = 10L,
+            ),
+        )
+        assertNull(
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = null,
+                startedBindHandle = null,
+                currentBindHandle = null,
+                meshMode = MeshMode.ONLINE,
+                startedDefaultNetwork = 10L,
+                currentDefaultNetwork = 20L,
+            ),
+        )
+        assertNull(
+            MessagingPolicy.networkRestartReason(
+                running = false,
+                blocker = null,
+                startedBindHandle = 1001L,
+                currentBindHandle = null,
+                meshMode = MeshMode.MESH_ONLY,
+            ),
+        )
+        assertNull(
+            MessagingPolicy.networkRestartReason(
+                running = true,
+                blocker = "there is no network",
+                startedBindHandle = 1001L,
+                currentBindHandle = null,
+                meshMode = MeshMode.MESH_ONLY,
+            ),
+        )
+    }
+
+    @Test fun stateLineUsesPlainWordsAndNeverSaysDisconnectedWithPeers() {
+        assertEquals("starting", MessagingPolicy.stateLine(null, null))
+        assertEquals("running: Connected, 3 peers", MessagingPolicy.stateLine("Connected", 3))
+        assertEquals("running: Connected, 1 peer", MessagingPolicy.stateLine("Connected", 1))
+        assertEquals("running: 1 peer", MessagingPolicy.stateLine("Disconnected", 1))
+        assertEquals("running: 1 peer", MessagingPolicy.stateLine("PartiallyConnected", 1))
+        assertEquals("running: 2 peers", MessagingPolicy.stateLine("Disconnected", 2))
+        assertEquals("running: no peers yet", MessagingPolicy.stateLine("Disconnected", 0))
+        assertEquals("running: no peers yet", MessagingPolicy.stateLine("Disconnected", null))
+
+        // End-to-end with MessagingSupervisor: runner reports Disconnected with 1 connected peer
+        val f = files()
+        val s = MessagingSupervisor(
+            f,
+            DataUsage(File(tmp.root, "u9.txt")),
+            runner("echo '2026-12-11T08:30:00Z [runner] status connection=Disconnected connected_peers=1 rss_kb=1000'; exec sleep 30"),
+            log = {},
+        )
+        s.start()
+        waitFor("1 peer state") { s.state == "running: 1 peer" }
+        assertFalse(s.state.contains("Disconnected"))
+        assertEquals("running", f.state.readText().trim())
+        s.stop("test over")
+    }
+
+    @Test fun stopDuringLaunchDestroysJustStartedRunnerAndCallsOnStopped() {
+        val f = files()
+        val launchEntered = CountDownLatch(1)
+        val allowLaunchReturn = CountDownLatch(1)
+        val stopFinished = CountDownLatch(1)
+        val proc = AtomicReference<Process?>()
+        val stoppedCalled = AtomicBoolean(false)
+
+        val s = MessagingSupervisor(
+            f,
+            DataUsage(File(tmp.root, "u10.txt")),
+            launch = {
+                launchEntered.countDown()
+                val deadline = System.currentTimeMillis() + 5_000L
+                while (allowLaunchReturn.count > 0L && System.currentTimeMillis() < deadline) {
+                    try {
+                        allowLaunchReturn.await(50, TimeUnit.MILLISECONDS)
+                    } catch (_: InterruptedException) {
+                        // Simulates non-interruptible ProcessBuilder.start() finishing after stop() interrupts worker.
+                    }
+                }
+                ProcessBuilder("sh", "-c", "exec sleep 30").redirectErrorStream(true).start().also { proc.set(it) }
+            },
+            log = {},
+            onStopped = { stoppedCalled.set(true) },
+        )
+        s.start()
+        assertTrue(launchEntered.await(5, TimeUnit.SECONDS))
+
+        // stop() is called while launch() is still running (before process is recorded)
+        val stopThread = Thread {
+            s.stop(MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED)
+            stopFinished.countDown()
+        }.apply { isDaemon = true; start() }
+        Thread.sleep(100)
+        allowLaunchReturn.countDown()
+
+        assertTrue("stop must finish cleanly", stopFinished.await(15, TimeUnit.SECONDS))
+        stopThread.join(2_000)
+        val p = proc.get()
+        assertNotNull(p)
+        assertFalse("process launched during stop must be destroyed", p!!.isAlive)
+        assertTrue("onStopped must run to clear bound handle", stoppedCalled.get())
+        assertFalse(s.running)
+        assertFalse(s.ownsRunner)
     }
 }
