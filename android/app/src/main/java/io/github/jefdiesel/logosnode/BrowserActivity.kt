@@ -583,6 +583,9 @@ class BrowserActivity : Activity() {
                     main.post { navigate(decision.target.canonical, pushHistory = true) }
                     true
                 }
+                is LnsLinkPolicy.NavDecision.OpenPdf -> {
+                    true
+                }
                 is LnsLinkPolicy.NavDecision.SamePageAnchor -> {
                     // Allow in-page #section scrolling on the currently loaded verified page.
                     false

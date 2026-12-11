@@ -1412,6 +1412,7 @@ object LnsHtmlSanitizer {
     data class PreparedHtml(
         val html: String,
         val title: String?,
+        val autoOpenPdf: LnsPdf.PdfFrame? = null,
     )
 
     const val SINGLE_ASSET_PATH = "/.lns-file"
@@ -1440,16 +1441,38 @@ object LnsHtmlSanitizer {
         file: LnsVerifier.VerifiedFile,
         darkTheme: Boolean,
         mediaPlans: Map<String, LnsMedia.Plan> = emptyMap(),
+        pdfPlans: Map<LnsPdf.PdfTarget, LnsPdf.PdfPlan> = emptyMap(),
     ): PreparedHtml {
         if (file.mime == "text/html") {
             val rawText = String(file.bytes, StandardCharsets.UTF_8)
-            return sanitizeHtml(rawText, file.titleHint, file.canonicalPath, mediaPlans)
+            return sanitizeHtml(rawText, file.titleHint, file.canonicalPath, mediaPlans, pdfPlans, darkTheme)
         }
         val bg = if (darkTheme) "#11110F" else "#F4F2EC"
         val fg = if (darkTheme) "#EDEAE2" else "#1B1A17"
         val dim = if (darkTheme) "#A29D91" else "#6D6960"
         val card = if (darkTheme) "#201F1B" else "#FFFEFB"
         val line = if (darkTheme) "#3A3832" else "#D6D1C4"
+
+        if (file.mime == "application/pdf") {
+            val title = file.titleHint?.takeIf { it.isNotBlank() } ?: "PDF"
+            val href = when {
+                file.cid != null && LezChunk.hashFromCid(file.cid) != null -> "/${LnsPdf.LEZ_MOUNT_SEGMENT}/${file.cid}"
+                LnsPdf.isPdfPath(file.canonicalPath) -> file.canonicalPath
+                else -> "${LnsPdf.PATH_PREFIX}current"
+            }
+            val cardHtml = LnsPdf.renderCard(
+                title = title,
+                hrefPath = href,
+                plan = LnsPdf.PdfPlan.Openable(file.bytes.size.toLong()),
+                darkTheme = darkTheme,
+            )
+            val body = """<!doctype html><html><head><meta charset="utf-8">""" +
+                """<meta http-equiv="Content-Security-Policy" content="$STRICT_CSP">""" +
+                """<meta name="viewport" content="width=device-width, initial-scale=1">""" +
+                """<style>html,body{margin:0;padding:16px;min-height:100%;background:$bg;color:$fg;font-family:sans-serif;box-sizing:border-box;}</style>""" +
+                """</head><body>$cardHtml</body></html>"""
+            return PreparedHtml(body, title)
+        }
 
         if (isDisplayImageMime(file.mime)) {
             val alt = escapeHtml(file.titleHint ?: "Image")
@@ -1507,12 +1530,16 @@ object LnsHtmlSanitizer {
     /**
      * [mediaPlans] says, for each video and audio file of the page (by site path), whether it gets a tap-to-play player
      * (LnsMedia); every `<video>`/`<audio>` element is rebuilt, and without a plan its file is not loaded.
+     * [pdfPlans] provides known sizes or refusals for same-site PDF `<iframe>`/`<embed>`/`<object>` tags, which are
+     * replaced with a plain card while all other frames remain stripped.
      */
     fun sanitizeHtml(
         rawHtml: String,
         titleFallback: String? = null,
         pageSitePath: String = "/",
         mediaPlans: Map<String, LnsMedia.Plan> = emptyMap(),
+        pdfPlans: Map<LnsPdf.PdfTarget, LnsPdf.PdfPlan> = emptyMap(),
+        darkTheme: Boolean = false,
     ): PreparedHtml {
         val extractedTitle = TITLE_REGEX.find(rawHtml)?.groupValues?.getOrNull(1)
             ?.let { decodeBasicEntities(it) }
@@ -1521,6 +1548,18 @@ object LnsHtmlSanitizer {
             ?: titleFallback
 
         var clean = rawHtml
+        // Strip script/noscript/applet before scanning for PDF embeds so script strings can't fake a frame.
+        for (tag in listOf("script", "noscript", "applet")) {
+            val blockRx = Regex(
+                """<\s*$tag\b[^>]*>.*?<\s*/\s*$tag\s*>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+            )
+            clean = blockRx.replace(clean, "")
+            val openRx = Regex("""<\s*/?\s*$tag\b[^>]*>""", setOf(RegexOption.IGNORE_CASE))
+            clean = openRx.replace(clean, "")
+        }
+        val pdfRewrite = LnsPdf.rewrite(clean, pageSitePath, pdfPlans, darkTheme)
+        clean = pdfRewrite.html
         for (tag in STRIP_BLOCK_TAGS) {
             val blockRx = Regex(
                 """<\s*$tag\b[^>]*>.*?<\s*/\s*$tag\s*>""",
@@ -1547,11 +1586,16 @@ object LnsHtmlSanitizer {
         val headMatch = HEAD_OPEN_REGEX.find(clean)
         clean = if (headMatch != null) {
             clean.substring(0, headMatch.range.last + 1) + injection + clean.substring(headMatch.range.last + 1)
+        } else if (pdfRewrite.autoOpen != null) {
+            val bg = if (darkTheme) "#11110F" else "#F4F2EC"
+            val fg = if (darkTheme) "#EDEAE2" else "#1B1A17"
+            """<!doctype html><html><head><meta charset="utf-8">$injection<style>html,body{margin:0;padding:16px;min-height:100%;background:$bg;color:$fg;font-family:sans-serif;box-sizing:border-box;}</style></head><body>$clean</body></html>"""
         } else {
             """<!doctype html><html><head><meta charset="utf-8">$injection</head><body>$clean</body></html>"""
         }
 
-        return PreparedHtml(clean, extractedTitle)
+        val finalTitle = extractedTitle ?: pdfRewrite.autoOpen?.title?.takeIf { it != "PDF" }
+        return PreparedHtml(clean, finalTitle, pdfRewrite.autoOpen)
     }
 
     fun escapeHtml(text: String): String = buildString(text.length + 16) {
