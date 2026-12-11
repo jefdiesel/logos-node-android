@@ -5,7 +5,11 @@ import org.json.JSONObject
 import com.github.luben.zstd.ZstdInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -16,6 +20,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * ChunkTech (`lez-chunk` format versions 1 and 2) CID detection, Borsh codec, Merkle verification, and LEZ JSON-RPC reader.
@@ -51,9 +56,13 @@ object LezChunk {
     const val MAX_FILENAME = 256
     const val MAX_MIME = 128
 
-    /** Browser caps matching the Basecamp LNS browser. */
+    /** Browser caps matching the Basecamp LNS browser (files shown inside a page). */
     const val BROWSER_MAX_FILE_BYTES = 8 * 1024 * 1024 // 8 MiB
     const val BROWSER_MAX_PIECES = 128
+
+    /** Higher cap for PDF documents opened in the native viewer (streamed to disk, never held in memory). */
+    const val PDF_MAX_FILE_BYTES = 64L * 1024L * 1024L // 64 MiB
+    const val PDF_MAX_PIECES = MAX_PIECES
     const val FETCH_PARALLELISM = 4
 
     /**
@@ -107,6 +116,7 @@ object LezChunk {
         "application/json",
         "application/xml",
         "text/xml",
+        "application/pdf",
         "image/png",
         "image/jpeg",
         "image/gif",
@@ -267,6 +277,33 @@ object LezChunk {
         data class NotFound(val message: String) : FetchResult()
         data class Unverified(val message: String) : FetchResult()
         data class Error(val message: String) : FetchResult()
+    }
+
+    data class ManifestInfo(
+        val manifest: Manifest,
+        val programAccountId: ByteArray,
+    )
+
+    sealed class ManifestResult {
+        data class Ok(val info: ManifestInfo) : ManifestResult()
+        data class NotFound(val message: String) : ManifestResult()
+        data class Unverified(val message: String) : ManifestResult()
+        data class Error(val message: String) : ManifestResult()
+    }
+
+    data class VerifiedChunkDiskFile(
+        val manifest: Manifest,
+        val file: File,
+        val programAccountId: ByteArray,
+        val fromCache: Boolean,
+    )
+
+    sealed class FileFetchResult {
+        data class Ok(val result: VerifiedChunkDiskFile) : FileFetchResult()
+        data class NotFound(val message: String) : FileFetchResult()
+        data class Unverified(val message: String) : FileFetchResult()
+        data class Error(val message: String) : FileFetchResult()
+        object Cancelled : FileFetchResult()
     }
 
     /** Abstraction over LEZ `getTransaction` RPC so fetching & verification are unit-testable without network I/O. */
@@ -1013,6 +1050,53 @@ object LezChunk {
         allowed.isEmpty() || allowed.any { MessageDigest.isEqual(it, program) }
 
     /**
+     * Fetches and verifies ONLY the manifest transaction for [manifestHashHex] (tx hash, program ID, Borsh layout,
+     * and manifest invariants), without fetching any piece transactions.
+     */
+    fun fetchManifest(
+        manifestHashHex: String,
+        fetcher: TransactionFetcher,
+        allowedProgramIds: List<String> = emptyList(),
+    ): ManifestResult {
+        val manifestHash = hexDecode32(manifestHashHex)
+            ?: return ManifestResult.Unverified("Invalid ChunkTech manifest hash.")
+        val normalizedManifestHex = hexEncode(manifestHash)
+
+        val allowedProgBytes = decodeProgramIds(allowedProgramIds)
+            ?: return ManifestResult.Unverified("Invalid ChunkTech program ID.")
+
+        val manifestTxBytes = try {
+            fetcher.fetchTransaction(normalizedManifestHex)
+        } catch (e: IOException) {
+            return ManifestResult.Error(e.message ?: "Can't reach the LEZ RPC.")
+        } ?: return ManifestResult.NotFound("This file isn't on LEZ.")
+
+        if (!txHashMatches(manifestTxBytes, manifestHash)) {
+            return ManifestResult.Unverified("This file's manifest doesn't match its CID hash.")
+        }
+
+        val decodedManifestTx = try {
+            decodePublicTransaction(manifestTxBytes)
+        } catch (_: IllegalArgumentException) {
+            return ManifestResult.Unverified("This transaction on LEZ is not a valid ChunkTech manifest.")
+        }
+
+        if (!programAllowed(decodedManifestTx.programAccountId, allowedProgBytes)) {
+            return ManifestResult.Unverified("This file's manifest was sent to a different LEZ program.")
+        }
+
+        val manifestIx = try {
+            decodeInstruction(decodedManifestTx.rootMessage)
+        } catch (_: IllegalArgumentException) {
+            return ManifestResult.Unverified("This transaction on LEZ does not carry a valid ChunkTech manifest.")
+        }
+        val manifest = (manifestIx as? Instruction.ManifestIx)?.manifest
+            ?: return ManifestResult.Unverified("This transaction on LEZ is a piece, not a manifest.")
+
+        return ManifestResult.Ok(ManifestInfo(manifest, decodedManifestTx.programAccountId))
+    }
+
+    /**
      * Fetches the manifest transaction [manifestHashHex] and all its piece transactions from LEZ via [fetcher],
      * verifies every hash, program ID (the manifest's must be one of [allowedProgramIds]; every piece's must be the
      * manifest's), piece metadata, Merkle root, `total_size`, (version 2) the capped zstd decode and `original_size`,
@@ -1027,40 +1111,13 @@ object LezChunk {
         maxPieces: Int = BROWSER_MAX_PIECES,
         parallelism: Int = FETCH_PARALLELISM,
     ): FetchResult {
-        val manifestHash = hexDecode32(manifestHashHex)
-            ?: return FetchResult.Unverified("Invalid ChunkTech manifest hash.")
-        val normalizedManifestHex = hexEncode(manifestHash)
-
-        val allowedProgBytes = decodeProgramIds(allowedProgramIds)
-            ?: return FetchResult.Unverified("Invalid ChunkTech program ID.")
-
-        val manifestTxBytes = try {
-            fetcher.fetchTransaction(normalizedManifestHex)
-        } catch (e: IOException) {
-            return FetchResult.Error(e.message ?: "Can't reach the LEZ RPC.")
-        } ?: return FetchResult.NotFound("This file isn't on LEZ.")
-
-        if (!txHashMatches(manifestTxBytes, manifestHash)) {
-            return FetchResult.Unverified("This file's manifest doesn't match its CID hash.")
+        val manifestInfo = when (val mRes = fetchManifest(manifestHashHex, fetcher, allowedProgramIds)) {
+            is ManifestResult.Ok -> mRes.info
+            is ManifestResult.NotFound -> return FetchResult.NotFound(mRes.message)
+            is ManifestResult.Unverified -> return FetchResult.Unverified(mRes.message)
+            is ManifestResult.Error -> return FetchResult.Error(mRes.message)
         }
-
-        val decodedManifestTx = try {
-            decodePublicTransaction(manifestTxBytes)
-        } catch (_: IllegalArgumentException) {
-            return FetchResult.Unverified("This transaction on LEZ is not a valid ChunkTech manifest.")
-        }
-
-        if (!programAllowed(decodedManifestTx.programAccountId, allowedProgBytes)) {
-            return FetchResult.Unverified("This file's manifest was sent to a different LEZ program.")
-        }
-
-        val manifestIx = try {
-            decodeInstruction(decodedManifestTx.rootMessage)
-        } catch (_: IllegalArgumentException) {
-            return FetchResult.Unverified("This transaction on LEZ does not carry a valid ChunkTech manifest.")
-        }
-        val manifest = (manifestIx as? Instruction.ManifestIx)?.manifest
-            ?: return FetchResult.Unverified("This transaction on LEZ is a piece, not a manifest.")
+        val manifest = manifestInfo.manifest
 
         // The cap applies to the stored bytes AND the decoded file (version 2 may declare up to 4 GiB), before any
         // piece is fetched.
@@ -1084,7 +1141,7 @@ object LezChunk {
                     VerifiedChunkFile(
                         manifest = manifest,
                         bytes = cached,
-                        programAccountId = decodedManifestTx.programAccountId,
+                        programAccountId = manifestInfo.programAccountId,
                         fromCache = true,
                     )
                 )
@@ -1093,7 +1150,7 @@ object LezChunk {
 
         val pieces = fetchAllPieces(
             manifest = manifest,
-            manifestProgramId = decodedManifestTx.programAccountId,
+            manifestProgramId = manifestInfo.programAccountId,
             fetcher = fetcher,
             parallelism = parallelism,
         )
@@ -1115,23 +1172,361 @@ object LezChunk {
             VerifiedChunkFile(
                 manifest = manifest,
                 bytes = assembled,
-                programAccountId = decodedManifestTx.programAccountId,
+                programAccountId = manifestInfo.programAccountId,
                 fromCache = false,
             )
         )
     }
 
     /**
-     * Fetches and validates ONLY the manifest transaction for [manifestHashHex] and returns the size of the file
-     * it describes, the ORIGINAL size (`original_size`; for version 1 that is `total_size`), without downloading
-     * piece transactions, or null if the manifest is missing or invalid. Throws [IOException] on RPC/network error.
+     * Fetches and verifies a ChunkTech file (versions 1 and 2, raw or zstd) directly to [destFile] on disk without
+     * holding the whole file in memory. Each verified piece is written to its offset in a temporary file as it arrives,
+     * its Merkle leaf is recorded, then the Merkle root is verified, and finally the whole-file SHA-256 (and capped
+     * streaming zstd decode for version 2) is verified from disk before moving the file to [destFile].
+     *
+     * On any verification failure, error, or cancellation, temporary files are deleted and [destFile] is never written.
+     */
+    fun fetchAndVerifyToFile(
+        manifestHashHex: String,
+        fetcher: TransactionFetcher,
+        destFile: File,
+        allowedProgramIds: List<String> = emptyList(),
+        maxFileBytes: Long = PDF_MAX_FILE_BYTES,
+        maxPieces: Int = PDF_MAX_PIECES,
+        parallelism: Int = FETCH_PARALLELISM,
+        preVerifiedManifest: ManifestInfo? = null,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ): FileFetchResult {
+        if (cancelled()) return FileFetchResult.Cancelled
+
+        val manifestInfo = if (preVerifiedManifest != null) {
+            try {
+                validateManifest(preVerifiedManifest.manifest)
+            } catch (_: IllegalArgumentException) {
+                return FileFetchResult.Unverified("This file's record is not valid.")
+            }
+            preVerifiedManifest
+        } else {
+            when (val mRes = fetchManifest(manifestHashHex, fetcher, allowedProgramIds)) {
+                is ManifestResult.Ok -> mRes.info
+                is ManifestResult.NotFound -> return FileFetchResult.NotFound(mRes.message)
+                is ManifestResult.Unverified -> return FileFetchResult.Unverified(mRes.message)
+                is ManifestResult.Error -> return FileFetchResult.Error(mRes.message)
+            }
+        }
+        val manifest = manifestInfo.manifest
+
+        if (manifest.totalSize > maxFileBytes || manifest.originalSize > maxFileBytes || manifest.total > maxPieces) {
+            val limitText = if (maxFileBytes >= 1024L * 1024L) {
+                "${maxFileBytes / (1024L * 1024L)} MiB"
+            } else {
+                "$maxFileBytes bytes"
+            }
+            return FileFetchResult.Unverified("This file is too large to open (limit $limitText).")
+        }
+
+        if (cancelled()) return FileFetchResult.Cancelled
+
+        val parentDir = destFile.parentFile ?: File(".")
+        parentDir.mkdirs()
+        val nonce = System.nanoTime()
+        val storedPart = File(parentDir, "${destFile.name}.$nonce.stored.part")
+        val decodedPart = File(parentDir, "${destFile.name}.$nonce.decoded.part")
+        var succeeded = false
+        try {
+            val leaves = arrayOfNulls<ByteArray>(manifest.total)
+            val streamErr = streamPiecesToFile(
+                manifest = manifest,
+                manifestProgramId = manifestInfo.programAccountId,
+                fetcher = fetcher,
+                storedPart = storedPart,
+                leaves = leaves,
+                parallelism = parallelism,
+                onProgress = onProgress,
+                cancelled = cancelled,
+            )
+            if (streamErr != null) return streamErr
+            if (cancelled()) return FileFetchResult.Cancelled
+
+            if (storedPart.length() != manifest.totalSize) {
+                return FileFetchResult.Unverified("This file's size does not match its record.")
+            }
+            val leafList = ArrayList<ByteArray>(manifest.total)
+            for (leaf in leaves) {
+                if (leaf == null) return FileFetchResult.Unverified("A piece of this file is missing.")
+                leafList.add(leaf)
+            }
+            val computedRoot = merkleRootFromLeaves(leafList)
+            if (!MessageDigest.isEqual(computedRoot, manifest.root)) {
+                return FileFetchResult.Unverified("A piece of this file doesn't match its record.")
+            }
+
+            val verifiedTemp = when (manifest.encoding) {
+                ENCODING_NONE -> {
+                    val checkErr = verifyFileSha256(storedPart, manifest.originalSize, manifest.fileSha256, cancelled)
+                    if (checkErr != null) return checkErr
+                    storedPart
+                }
+                ENCODING_ZSTD -> {
+                    val decodeErr = decompressAndVerifyFile(
+                        storedPart = storedPart,
+                        decodedPart = decodedPart,
+                        expectedSize = manifest.originalSize,
+                        expectedSha256 = manifest.fileSha256,
+                        cancelled = cancelled,
+                    )
+                    storedPart.delete()
+                    if (decodeErr != null) return decodeErr
+                    decodedPart
+                }
+                else -> return FileFetchResult.Unverified("This file uses an unsupported format.")
+            }
+
+            if (cancelled()) return FileFetchResult.Cancelled
+            try {
+                moveAtomically(verifiedTemp, destFile)
+            } catch (e: IOException) {
+                return FileFetchResult.Error(e.message ?: "Could not save the checked file.")
+            }
+            succeeded = true
+            return FileFetchResult.Ok(
+                VerifiedChunkDiskFile(
+                    manifest = manifest,
+                    file = destFile,
+                    programAccountId = manifestInfo.programAccountId,
+                    fromCache = false,
+                )
+            )
+        } finally {
+            if (!succeeded) {
+                storedPart.delete()
+                decodedPart.delete()
+            } else {
+                if (storedPart.exists()) storedPart.delete()
+                if (decodedPart.exists()) decodedPart.delete()
+            }
+        }
+    }
+
+    private fun streamPiecesToFile(
+        manifest: Manifest,
+        manifestProgramId: ByteArray,
+        fetcher: TransactionFetcher,
+        storedPart: File,
+        leaves: Array<ByteArray?>,
+        parallelism: Int,
+        onProgress: (Long, Long) -> Unit,
+        cancelled: () -> Boolean,
+    ): FileFetchResult? {
+        val total = manifest.total
+        val pieceSize = manifest.pieceSize
+        val lastIdx = total - 1
+        val expectedLastLen = (manifest.totalSize - lastIdx.toLong() * pieceSize.toLong()).toInt()
+        val bytesDone = AtomicLong(0L)
+        val writeLock = Any()
+
+        fun processPiece(index: Int, raf: RandomAccessFile): FetchResult? {
+            if (cancelled()) return CANCELLED
+            val res = fetchOnePiece(index, manifest, manifestProgramId, fetcher)
+            if (res is SinglePieceOutcome.Failed) return res.result
+            val piece = (res as SinglePieceOutcome.Ok).piece
+            val expectedLen = if (index == lastIdx) expectedLastLen else pieceSize
+            if (piece.data.size != expectedLen) {
+                return FetchResult.Unverified("A piece of this file has the wrong size.")
+            }
+            val leaf = leafHash(index, piece.data)
+            val offset = index.toLong() * pieceSize.toLong()
+            try {
+                synchronized(writeLock) {
+                    if (cancelled()) return CANCELLED
+                    raf.seek(offset)
+                    raf.write(piece.data)
+                    leaves[index] = leaf
+                }
+            } catch (e: IOException) {
+                return FetchResult.Error(e.message ?: "Could not write the file to cache.")
+            }
+            val done = bytesDone.addAndGet(piece.data.size.toLong())
+            onProgress(done, manifest.totalSize)
+            return null
+        }
+
+        fun mapFailure(r: FetchResult): FileFetchResult = when (r) {
+            is FetchResult.NotFound -> FileFetchResult.NotFound(r.message)
+            is FetchResult.Unverified -> FileFetchResult.Unverified(r.message)
+            is FetchResult.Error -> FileFetchResult.Error(r.message)
+            is FetchResult.Ok -> FileFetchResult.Error("Unexpected result.")
+        }
+
+        return try {
+            RandomAccessFile(storedPart, "rw").use { raf ->
+                if (total == 1 || parallelism <= 1) {
+                    for (i in 0 until total) {
+                        if (cancelled()) return FileFetchResult.Cancelled
+                        val err = processPiece(i, raf)
+                        if (err != null) {
+                            return if (err === CANCELLED || cancelled()) FileFetchResult.Cancelled else mapFailure(err)
+                        }
+                    }
+                    return null
+                }
+
+                val workers = minOf(parallelism.coerceAtLeast(1), total)
+                val pool = Executors.newFixedThreadPool(workers)
+                val aborted = AtomicBoolean(false)
+                try {
+                    val futures = (0 until total).map { i ->
+                        pool.submit(Callable<FetchResult?> {
+                            if (aborted.get() || cancelled()) {
+                                CANCELLED
+                            } else {
+                                val err = processPiece(i, raf)
+                                if (err != null) aborted.set(true)
+                                err
+                            }
+                        })
+                    }
+                    var firstFailure: FetchResult? = null
+                    var sawCancel = false
+                    for (f in futures) {
+                        val err = try {
+                            f.get()
+                        } catch (e: ExecutionException) {
+                            aborted.set(true)
+                            FetchResult.Error(e.cause?.message ?: "Can't reach the LEZ RPC.")
+                        } catch (_: InterruptedException) {
+                            aborted.set(true)
+                            Thread.currentThread().interrupt()
+                            return FileFetchResult.Cancelled
+                        }
+                        if (err != null) {
+                            aborted.set(true)
+                            if (err === CANCELLED) {
+                                sawCancel = true
+                            } else if (firstFailure == null) {
+                                firstFailure = err
+                            }
+                        }
+                    }
+                    if (cancelled()) return FileFetchResult.Cancelled
+                    firstFailure?.let { return mapFailure(it) }
+                    if (sawCancel) return FileFetchResult.Cancelled
+                    null
+                } finally {
+                    pool.shutdownNow()
+                }
+            }
+        } catch (e: IOException) {
+            FileFetchResult.Error(e.message ?: "Could not open the cache file.")
+        }
+    }
+
+    private fun verifyFileSha256(
+        file: File,
+        expectedSize: Long,
+        expectedSha256: ByteArray,
+        cancelled: () -> Boolean,
+    ): FileFetchResult? {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        try {
+            FileInputStream(file).use { input ->
+                while (true) {
+                    if (cancelled()) return FileFetchResult.Cancelled
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    digest.update(buf, 0, n)
+                }
+            }
+        } catch (e: IOException) {
+            return FileFetchResult.Error(e.message ?: "Could not check the downloaded file.")
+        }
+        if (total != expectedSize) {
+            return FileFetchResult.Unverified("This file's size doesn't match its record.")
+        }
+        val actual = digest.digest()
+        if (!MessageDigest.isEqual(actual, expectedSha256)) {
+            return FileFetchResult.Unverified("This file doesn't match the hash in its record.")
+        }
+        return null
+    }
+
+    private fun decompressAndVerifyFile(
+        storedPart: File,
+        decodedPart: File,
+        expectedSize: Long,
+        expectedSha256: ByteArray,
+        cancelled: () -> Boolean,
+    ): FileFetchResult? {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        var produced = 0L
+        try {
+            FileInputStream(storedPart).use { rawIn ->
+                ZstdInputStream(rawIn).use { zin ->
+                    zin.setLongMax(ZSTD_WINDOW_LOG_MAX)
+                    FileOutputStream(decodedPart).use { out ->
+                        while (true) {
+                            if (cancelled()) return FileFetchResult.Cancelled
+                            val n = zin.read(buf, 0, buf.size)
+                            if (n < 0) break
+                            produced += n
+                            if (produced > expectedSize) {
+                                return FileFetchResult.Unverified("This file's compressed data doesn't match its record.")
+                            }
+                            digest.update(buf, 0, n)
+                            out.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            return FileFetchResult.Unverified("This file's compressed data doesn't match its record.")
+        } catch (_: RuntimeException) {
+            return FileFetchResult.Unverified("This file's compressed data doesn't match its record.")
+        } catch (_: LinkageError) {
+            return FileFetchResult.Unverified("This compressed file can't be opened on this phone.")
+        }
+        if (produced != expectedSize) {
+            return FileFetchResult.Unverified("This file's decoded size doesn't match its record.")
+        }
+        val actual = digest.digest()
+        if (!MessageDigest.isEqual(actual, expectedSha256)) {
+            return FileFetchResult.Unverified("This file doesn't match the hash in its record.")
+        }
+        return null
+    }
+
+    private fun moveAtomically(src: File, dst: File) {
+        if (dst.exists()) dst.delete()
+        if (src.renameTo(dst)) return
+        FileInputStream(src).use { input ->
+            FileOutputStream(dst).use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        src.delete()
+    }
+
+    /**
+     * Fetches and validates ONLY the manifest transaction for [manifestHashHex] and returns the decoded [Manifest]
+     * without downloading piece transactions, or null if the manifest is missing or invalid. Throws [IOException] on
+     * RPC/network error.
      */
     @Throws(IOException::class)
-    fun probeManifestSize(
+    fun probeManifest(
         manifestHashHex: String,
         fetcher: TransactionFetcher,
         allowedProgramIds: List<String> = emptyList(),
-    ): Long? {
+    ): Manifest? {
         val manifestHash = hexDecode32(manifestHashHex) ?: return null
         val normalizedManifestHex = hexEncode(manifestHash)
         val allowedProgBytes = decodeProgramIds(allowedProgramIds) ?: return null
@@ -1150,9 +1545,20 @@ object LezChunk {
         } catch (_: IllegalArgumentException) {
             return null
         }
-        val manifest = (manifestIx as? Instruction.ManifestIx)?.manifest ?: return null
-        return manifest.originalSize
+        return (manifestIx as? Instruction.ManifestIx)?.manifest
     }
+
+    /**
+     * Fetches and validates ONLY the manifest transaction for [manifestHashHex] and returns the size of the file
+     * it describes, the ORIGINAL size (`original_size`; for version 1 that is `total_size`), without downloading
+     * piece transactions, or null if the manifest is missing or invalid. Throws [IOException] on RPC/network error.
+     */
+    @Throws(IOException::class)
+    fun probeManifestSize(
+        manifestHashHex: String,
+        fetcher: TransactionFetcher,
+        allowedProgramIds: List<String> = emptyList(),
+    ): Long? = probeManifest(manifestHashHex, fetcher, allowedProgramIds)?.originalSize
 
     private sealed class PiecesOutcome {
         data class Ok(val pieces: List<PieceData>) : PiecesOutcome()
