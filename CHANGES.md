@@ -1,5 +1,17 @@
 # Changes
 
+## 0.5.63 (web app 0.9.56)
+
+Messaging reconnects as fast as the node after a network change (seen on the 4a: about 5 minutes before).
+
+- A paired phone's newly found address is dialed at once and alone: a slow dial to its old address (up to 35 s)
+  no longer holds it back, and old addresses aren't sent in the same request.
+- The messaging node restarts when the phone moves to another network (a hotspot to home Wi-Fi), so it doesn't
+  keep using the network it left; a stop during start-up no longer leaves the old runner going.
+- The notification and Node screen say "running: 1 peer" instead of the messaging library's health word
+  ("Disconnected") while a paired phone is connected.
+- Kotlin tests: 322 (6 new).
+
 ## 0.5.62 (web app 0.9.56)
 
 Paired phones find each other again after either one changes network (hotspot to home Wi-Fi and back).
