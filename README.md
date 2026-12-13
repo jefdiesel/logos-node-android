@@ -11,6 +11,15 @@ Nothing is cross-compiled: what runs on the phone is the unmodified `linux-aarch
 
 Unofficial community work. Testnet only (the *testnet* is the public test network; its coins have no value).
 
+## The Android app (Names Wallet)
+
+This page is about the Linux Terminal and Termux install. The same repository also holds a native Android app, **Names Wallet**: the node, a LEZ wallet, LNS names, the LNS Browser and encrypted messages in one APK. It is developed on the `android-app` line of branches, not on this default branch.
+
+- **Get it:** [nameswallet.app/android](https://nameswallet.app/android/), or this repository's [releases](https://github.com/jefdiesel/logos-node-android/releases). The newest build is the release candidate **0.5.65** (13 December 2026), signed with the project's release key.
+- **Local mesh, from 0.5.65:** Settings > Connections pairs phones by QR code and lets them keep messaging and syncing blocks with each other over Wi-Fi with no internet (modes: Online, Mesh only, Bridge). Earlier public builds (0.5.52 and before) have no mesh.
+- **Tried on two phones**, a Pixel 8 and a Pixel 4a: a message over one phone's hotspot to a phone with no internet, that phone's node syncing blocks from the other phone alone, and paired phones finding each other again after a network change. Sending coins through a paired phone has not been tested.
+- The design and its status: the [Names Mesh litepaper](https://nameswallet.app/meshlitepaper/). The code: branch [`mesh-app`](https://github.com/jefdiesel/logos-node-android/tree/mesh-app) (the app) and [`mesh-gate`](https://github.com/jefdiesel/logos-node-android/tree/mesh-gate) (the node and messaging builds with the optional peer gate).
+
 [![install-test](https://github.com/jefdiesel/logos-node-android/actions/workflows/install-test.yml/badge.svg)](https://github.com/jefdiesel/logos-node-android/actions/workflows/install-test.yml)
 
 ## What works today
