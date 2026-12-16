@@ -11,9 +11,15 @@ transactions from the phone's own node. Nothing is sent anywhere; the Watch scre
   (basic auth), so other apps on the phone can't use it to reach the node.
 - Reads 500 slots of Logos chain at a time: the indexer gives up on a node request after 30 s.
 - The LEZ channel id comes from the network profile (`lez_channel_id` in `app/lez04.json`).
-- Known limits: the indexer's own RPC is on 127.0.0.1, so other apps could query it (public chain data); its port is
-  picked by bind-and-close. Both are fixed before Watch shows balances from it.
-- Kotlin tests: 353 (15 new).
+- The indexer picks its own RPC port (`--port 0`) and the app reads it from the indexer's log: no bind-and-close race.
+- Known limit: the indexer's RPC is on 127.0.0.1, so other apps on the phone could query it (public chain data only).
+
+Watch (Settings, next to Connections; wallet unlocked only): type an LNS name or a LEZ address and see its LEZ
+balance, tokens, how many times it was used and its recent activity, with the LEZ block the reader has reached. Every
+answer comes from the phone's own LEZ reader; the screen says "Nothing was sent anywhere." The last 10 lookups stay on
+this phone only (never in the wallet backup).
+
+- Kotlin tests: 365 (27 new).
 
 ## 0.5.65 (web app 0.9.56)
 
