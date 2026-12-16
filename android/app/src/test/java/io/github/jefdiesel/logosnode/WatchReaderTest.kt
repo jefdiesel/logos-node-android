@@ -583,6 +583,37 @@ class WatchReaderTest {
         }
     }
 
+    @Test
+    fun savedWalletsToggleKeepOrderAndStayValid() {
+        var saved = emptyList<String>()
+        saved = WatchBookmarks.toggle(saved, "alice")
+        saved = WatchBookmarks.toggle(saved, " $aliceAddr ")
+        assertEquals(listOf(aliceAddr, "alice"), saved)
+        assertTrue(WatchBookmarks.contains(saved, "alice"))
+        assertTrue(WatchBookmarks.contains(saved, "  alice "))
+        saved = WatchBookmarks.toggle(saved, "alice")
+        assertEquals(listOf(aliceAddr), saved)
+        assertFalse(WatchBookmarks.contains(saved, "alice"))
+        assertEquals(saved, WatchBookmarks.toggle(saved, "   "))
+        assertEquals(saved, WatchBookmarks.toggle(saved, "a".repeat(65)))
+        assertEquals(saved, WatchBookmarks.toggle(saved, "bad\u202Ename"))
+        assertEquals(emptyList<String>(), WatchBookmarks.remove(saved, aliceAddr))
+    }
+
+    @Test
+    fun savedWalletsAreCappedAndParsedFailClosed() {
+        var saved = emptyList<String>()
+        for (i in 0 until WatchBookmarks.MAX_ITEMS) saved = WatchBookmarks.toggle(saved, "name$i")
+        assertEquals(WatchBookmarks.MAX_ITEMS, saved.size)
+        assertEquals("full list: unchanged", saved, WatchBookmarks.toggle(saved, "onemore"))
+        assertEquals("removing still works when full", WatchBookmarks.MAX_ITEMS - 1, WatchBookmarks.toggle(saved, "name3").size)
+
+        assertEquals(saved, WatchBookmarks.parse(WatchBookmarks.serialize(saved)))
+        assertEquals(emptyList<String>(), WatchBookmarks.parse(null))
+        assertEquals(emptyList<String>(), WatchBookmarks.parse("not json"))
+        assertEquals(listOf("alice", "bob"), WatchBookmarks.parse("""["alice", 7, "", "alice", "bob", null, "${"x".repeat(80)}"]"""))
+    }
+
     // ---- 5. Text & History helpers ----
 
     @Test

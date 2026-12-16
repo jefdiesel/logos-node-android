@@ -1,5 +1,13 @@
 # Changes
 
+## 0.5.68 (web app 0.9.56): trial build, not released
+
+Watch:
+- Saved wallets: **Save** on a result keeps that name (or address) in a **Saved** list at the top of Watch; tap one to
+  look it up, ✕ to remove it. Up to 50, on this phone only (never in the wallet backup).
+- A transaction the watched wallet signed now says "Signed by this wallet" (was "You signed": it's usually not yours).
+- Kotlin tests: 370.
+
 ## 0.5.67 (web app 0.9.56): trial build, not released
 
 Watch: an account with file-storage transactions (about 300 KB each, with their data) said "Can't read this answer":

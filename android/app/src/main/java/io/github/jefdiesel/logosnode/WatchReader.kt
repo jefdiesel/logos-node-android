@@ -938,3 +938,49 @@ object WatchHistory {
         return arr.toString()
     }
 }
+
+/** Saved lookups (bookmarks): names or addresses kept on this phone only, newest first, at most [MAX_ITEMS]. */
+object WatchBookmarks {
+    const val KEY_SAVED = "saved"
+    const val MAX_ITEMS = 50
+
+    private fun clean(entry: String): String? {
+        val c = entry.trim()
+        if (c.isEmpty() || c.length > 64 || LnsUrl.hasControlOrBidi(c)) return null
+        return c
+    }
+
+    fun parse(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val out = ArrayList<String>(minOf(arr.length(), MAX_ITEMS))
+            for (i in 0 until arr.length()) {
+                if (out.size >= MAX_ITEMS) break
+                val c = clean(arr.opt(i) as? String ?: continue) ?: continue
+                if (c !in out) out += c
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun contains(current: List<String>, entry: String): Boolean = clean(entry)?.let { it in current } ?: false
+
+    /** Saves [entry] at the top, or removes it if it's already saved. Full list: unchanged. */
+    fun toggle(current: List<String>, entry: String): List<String> {
+        val c = clean(entry) ?: return current
+        if (c in current) return current.filter { it != c }
+        if (current.size >= MAX_ITEMS) return current
+        return listOf(c) + current
+    }
+
+    fun remove(current: List<String>, entry: String): List<String> = current.filter { it != entry }
+
+    fun serialize(items: List<String>): String {
+        val arr = JSONArray()
+        for (item in items.take(MAX_ITEMS)) arr.put(item)
+        return arr.toString()
+    }
+}

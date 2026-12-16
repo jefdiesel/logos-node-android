@@ -50,6 +50,8 @@ class WatchActivity : Activity() {
     private lateinit var lookupButton: Button
     private lateinit var pasteButton: Button
     private lateinit var historySection: LinearLayout
+    private lateinit var savedCard: LinearLayout
+    private lateinit var savedList: LinearLayout
     private lateinit var historyChips: ChipFlowLayout
     private lateinit var readerNoticeCard: LinearLayout
     private lateinit var readerNoticeText: TextView
@@ -73,6 +75,8 @@ class WatchActivity : Activity() {
     private var activityNextBefore = 0L
     private var activityError: String? = null
     private var history: List<String> = emptyList()
+    private var saved: List<String> = emptyList()
+    private var currentSaveButton: Button? = null
 
     private val refresh = object : Runnable {
         override fun run() {
@@ -113,6 +117,7 @@ class WatchActivity : Activity() {
         nodeFiles = NodeFiles(this)
         look = AppLook(this)
         history = loadHistory()
+        saved = loadSaved()
 
         val root = layout()
         Insets.pad(root)
@@ -120,6 +125,7 @@ class WatchActivity : Activity() {
         content.visibility = View.INVISIBLE
         setContentView(root)
         renderHistory()
+        renderSaved()
 
         runAction {
             val screen = gate.enter()
@@ -268,7 +274,13 @@ class WatchActivity : Activity() {
             setOnClickListener { openNodeScreen() }
         }.also { readerNoticeCard.addView(it, look.buttonParams(10)) }
 
-        // 2. Top input + Look up / Paste + recent chips
+        // 2. Saved wallets (bookmarks, on this phone only): tap one to look it up
+        savedCard = look.card().apply { visibility = View.GONE }.also { content.addView(it, look.cardParams()) }
+        savedCard.addView(look.heading("Saved"))
+        savedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            .also { savedCard.addView(it, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP)) }
+
+        // 3. Top input + Look up / Paste + recent chips
         val searchCard = look.card().also { content.addView(it, look.cardParams()) }
         inputField = look.field("LNS name or LEZ address").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -581,7 +593,15 @@ class WatchActivity : Activity() {
         val copyAddrBtn = compactCopyButton("Copy", "Copy address") { btn ->
             copyToClipboard("LEZ address", data.address, btn)
         }
+        // Save / Saved: the name when one was typed (its address can change), else the address
+        val saveEntry = data.name ?: data.address
+        val saveBtn = compactCopyButton(
+            if (WatchBookmarks.contains(saved, saveEntry)) "Saved" else "Save",
+            "Save this wallet",
+        ) { btn -> toggleSaved(saveEntry, btn) }
+        currentSaveButton = saveBtn
         addrRow.addView(addrText, LinearLayout.LayoutParams(0, AppLook.WRAP, 1f))
+        addrRow.addView(saveBtn, LinearLayout.LayoutParams(AppLook.WRAP, AppLook.WRAP).apply { marginEnd = look.dp(8) })
         addrRow.addView(copyAddrBtn, LinearLayout.LayoutParams(AppLook.WRAP, AppLook.WRAP))
         resultCard.addView(addrRow, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
 
@@ -689,7 +709,7 @@ class WatchActivity : Activity() {
                 top.addView(labelView, LinearLayout.LayoutParams(0, AppLook.WRAP, 1f))
                 if (item.signedByWatched) {
                     top.addView(TextView(this).apply {
-                        text = "You signed"
+                        text = "Signed by this wallet"
                         setTextColor(look.p.accentText)
                         setTypeface(typeface, Typeface.BOLD)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -801,6 +821,78 @@ class WatchActivity : Activity() {
 
     private fun clearHistory() {
         saveHistory(emptyList())
+    }
+
+    private fun loadSaved(): List<String> =
+        WatchBookmarks.parse(watchPrefs().getString(WatchBookmarks.KEY_SAVED, null))
+
+    private fun storeSaved(items: List<String>) {
+        saved = items
+        watchPrefs().edit().putString(WatchBookmarks.KEY_SAVED, WatchBookmarks.serialize(items)).apply()
+        renderSaved()
+    }
+
+    private fun toggleSaved(entry: String, button: Button) {
+        val before = saved
+        val after = WatchBookmarks.toggle(before, entry)
+        if (after == before) {
+            showFeedback("You can save up to ${WatchBookmarks.MAX_ITEMS} wallets. Remove one first.")
+            return
+        }
+        storeSaved(after)
+        val nowSaved = WatchBookmarks.contains(after, entry)
+        button.text = if (nowSaved) "Saved" else "Save"
+        showFeedback(if (nowSaved) "Saved. It's at the top of Watch." else "Removed from Saved.")
+    }
+
+    private fun renderSaved() {
+        savedList.removeAllViews()
+        savedCard.visibility = if (saved.isEmpty()) View.GONE else View.VISIBLE
+        for ((index, entry) in saved.withIndex()) {
+            if (index > 0) savedList.addView(look.divider(), look.dividerParams())
+            val isAddress = WatchReader.parseAccountAddress(entry) != null
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = look.dp(48)
+            }
+            val label = TextView(this).apply {
+                text = if (isAddress) WatchText.shortId(entry) else entry
+                setTextColor(look.p.ink)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                if (isAddress) typeface = Typeface.MONOSPACE else setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, look.dp(10), look.dp(8), look.dp(10))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "Look up $entry"
+                setOnClickListener {
+                    inputField.setText(entry)
+                    inputField.setSelection(entry.length)
+                    startLookup(entry)
+                }
+            }
+            val removeBtn = TextView(this).apply {
+                text = "✕"
+                contentDescription = "Remove $entry from Saved"
+                setTextColor(look.p.dim)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                gravity = Gravity.CENTER
+                minWidth = look.dp(44)
+                minHeight = look.dp(44)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    storeSaved(WatchBookmarks.remove(saved, entry))
+                    showFeedback("Removed from Saved.")
+                    currentLookup?.let { d ->
+                        if ((d.name ?: d.address) == entry) currentSaveButton?.text = "Save"
+                    }
+                }
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, AppLook.WRAP, 1f))
+            row.addView(removeBtn, LinearLayout.LayoutParams(AppLook.WRAP, AppLook.WRAP))
+            savedList.addView(row, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+        }
     }
 
     private fun renderHistory() {
