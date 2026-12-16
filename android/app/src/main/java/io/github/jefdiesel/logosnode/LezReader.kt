@@ -349,7 +349,8 @@ object LezReaderRpc {
             .toByteArray(StandardCharsets.UTF_8)
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("http://127.0.0.1:$port").openConnection() as HttpURLConnection).apply {
+            // Proxy.NO_PROXY: a proxy set on the phone must never see these local reads.
+            conn = (URL("http://127.0.0.1:$port").openConnection(java.net.Proxy.NO_PROXY) as HttpURLConnection).apply {
                 requestMethod = "POST"
                 instanceFollowRedirects = false
                 doOutput = true
