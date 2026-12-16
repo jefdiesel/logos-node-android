@@ -70,6 +70,8 @@ class WatchActivity : Activity() {
     private var currentLookup: WatchReader.LookupData? = null
     private val loadedActivity = mutableListOf<WatchReader.ActivityItem>()
     private var hasMoreActivity = false
+    private var activityNextBefore = 0L
+    private var activityError: String? = null
     private var history: List<String> = emptyList()
 
     private val refresh = object : Runnable {
@@ -486,7 +488,7 @@ class WatchActivity : Activity() {
                 showMoreButton.text = "Show more"
             },
         ) {
-            val offset = loadedActivity.size
+            val before = activityNextBefore
             val address = current.address
             val tokenProgram = current.tokenProgram
             runAction {
@@ -507,7 +509,7 @@ class WatchActivity : Activity() {
                     rpc = LezReaderRpc.watchCaller(state.port),
                     profile = profile,
                 )
-                val res = reader.loadActivityPage(address, offset, tokenProgram)
+                val res = reader.loadActivityPage(address, before, tokenProgram)
                 main.post {
                     if (isFinishing || isDestroyed) return@post
                     busyMore = false
@@ -520,6 +522,7 @@ class WatchActivity : Activity() {
                             hideFeedback()
                             loadedActivity.addAll(res.page.items)
                             hasMoreActivity = res.page.hasMore
+                            activityNextBefore = res.page.nextBefore
                             renderActivityRows()
                         }
                     }
@@ -540,6 +543,8 @@ class WatchActivity : Activity() {
         loadedActivity.clear()
         loadedActivity.addAll(data.activity)
         hasMoreActivity = data.hasMoreActivity
+        activityNextBefore = data.activityNextBefore
+        activityError = data.activityError
 
         val catchingUp = WatchText.catchingUpLine(data.indexerState, data.lezBlock)
         if (catchingUp != null) {
@@ -660,7 +665,8 @@ class WatchActivity : Activity() {
     private fun renderActivityRows() {
         activityList.removeAllViews()
         if (loadedActivity.isEmpty()) {
-            activityList.addView(look.body("No transactions yet.", dim = true, size = 14f))
+            val empty = if (activityError != null) "Couldn't read recent activity." else "No transactions yet."
+            activityList.addView(look.body(empty, dim = true, size = 14f))
         } else {
             for ((index, item) in loadedActivity.withIndex()) {
                 if (index > 0) {
@@ -708,7 +714,8 @@ class WatchActivity : Activity() {
                 }
                 bottom.addView(hashView, LinearLayout.LayoutParams(0, AppLook.WRAP, 1f))
                 bottom.addView(copyHashBtn, LinearLayout.LayoutParams(AppLook.WRAP, AppLook.WRAP))
-                row.addView(bottom, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
+                // an item too big to read here has no hash to show or copy
+                if (item.hash.isNotBlank()) row.addView(bottom, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
 
                 activityList.addView(row, LinearLayout.LayoutParams(AppLook.MATCH, AppLook.WRAP))
             }
@@ -747,6 +754,8 @@ class WatchActivity : Activity() {
         currentLookup = null
         loadedActivity.clear()
         hasMoreActivity = false
+        activityNextBefore = 0L
+        activityError = null
         catchingUpView.visibility = View.GONE
         resultCard.visibility = View.GONE
         activityCard.visibility = View.GONE

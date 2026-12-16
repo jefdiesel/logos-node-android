@@ -434,41 +434,99 @@ class WatchReaderTest {
         }
     }
 
-    @Test
-    fun activityPagingRequestsOffsetsBy20AndStopsWhenPageIsShort() {
-        val seenCalls = mutableListOf<Triple<String, Int, Int>>()
-        val rpc = object : WatchRpcCaller {
-            override fun call(method: String, params: JSONArray, maxReplyBytes: Int): Any? {
-                if (method == "getTransactionsByAccount") {
-                    assertEquals(WatchReader.MAX_TX_PAGE_REPLY_BYTES, maxReplyBytes)
-                    val addr = params.getString(0)
-                    val off = params.getInt(1)
-                    val lim = params.getInt(2)
-                    seenCalls += Triple(addr, off, lim)
-                    val arr = JSONArray()
-                    val count = if (off == 0) 20 else 3
-                    for (i in 0 until count) {
-                        arr.put(publicTx("tx_${off + i}", nativeId, aliceAddr, listOf(aliceAddr)))
-                    }
-                    return arr
-                }
-                return null
+    /** A fake indexer holding [count] transactions for alice, oldest first (as the real one keeps them). */
+    private class FakeTxList(
+        val count: Int,
+        val aliceAddr: String,
+        val tx: (Int) -> JSONObject,
+        val tooBig: Set<Int> = emptySet(),
+        val failAt: Int? = null,
+    ) : WatchRpcCaller {
+        val calls = mutableListOf<Pair<Long, Int>>()
+        override fun call(method: String, params: JSONArray, maxReplyBytes: Int): Any? {
+            if (method != "getTransactionsByAccount") return null
+            assertEquals(WatchReader.MAX_ONE_TX_REPLY_BYTES, maxReplyBytes)
+            assertEquals(aliceAddr, params.getString(0))
+            val off = params.getLong(1)
+            val lim = params.getInt(2)
+            assertEquals(1, lim)
+            calls += off to lim
+            if (failAt != null && off == failAt.toLong()) {
+                throw WatchRpcException(WatchRpcException.Kind.RPC_ERROR, "boom")
             }
+            if (off in 0 until count && off.toInt() in tooBig) {
+                throw WatchRpcException(WatchRpcException.Kind.TOO_LARGE, "too large")
+            }
+            val arr = JSONArray()
+            if (off in 0 until count) arr.put(tx(off.toInt()))
+            return arr
         }
-        val reader = WatchReader(rpc, testProfile())
-        val p1 = (reader.loadActivityPage(aliceAddr, 0) as WatchReader.ActivityResult.Ok).page
-        assertEquals(20, p1.items.size)
-        assertTrue(p1.hasMore)
-
-        val p2 = (reader.loadActivityPage(aliceAddr, 20) as WatchReader.ActivityResult.Ok).page
-        assertEquals(3, p2.items.size)
-        assertFalse(p2.hasMore)
-
-        assertEquals(listOf(Triple(aliceAddr, 0, 20), Triple(aliceAddr, 20, 20)), seenCalls)
     }
 
     @Test
-    fun activityReplyOver256KiBCapReturnsCantReadOverLoopbackRpc() {
+    fun activityIsNewestFirstOneAtATimeAndPagesDownToTheOldest() {
+        val rpc = FakeTxList(45, aliceAddr, { publicTx("tx_$it", nativeId, aliceAddr, listOf(aliceAddr)) })
+        val reader = WatchReader(rpc, testProfile())
+
+        val p1 = (reader.loadActivityPage(aliceAddr, before = null, nonceHint = 40) as WatchReader.ActivityResult.Ok).page
+        assertEquals((44 downTo 25).map { "tx_$it" }, p1.items.map { it.hash })
+        assertEquals(25L, p1.nextBefore)
+        assertTrue(p1.hasMore)
+
+        val p2 = (reader.loadActivityPage(aliceAddr, before = 25) as WatchReader.ActivityResult.Ok).page
+        assertEquals((24 downTo 5).map { "tx_$it" }, p2.items.map { it.hash })
+        assertEquals(5L, p2.nextBefore)
+
+        val p3 = (reader.loadActivityPage(aliceAddr, before = 5) as WatchReader.ActivityResult.Ok).page
+        assertEquals((4 downTo 0).map { "tx_$it" }, p3.items.map { it.hash })
+        assertEquals(0L, p3.nextBefore)
+        assertFalse(p3.hasMore)
+        assertTrue("every call reads one item", rpc.calls.all { it.second == 1 })
+    }
+
+    @Test
+    fun activityCountIsRightWhateverTheNonceHint() {
+        for (count in listOf(0, 1, 2, 3, 20, 21, 279, 1000)) {
+            for (hint in listOf(0L, 1L, count.toLong() / 2, count.toLong(), count.toLong() + 7)) {
+                val rpc = FakeTxList(count, aliceAddr, { publicTx("tx_$it", nativeId, aliceAddr, emptyList()) })
+                assertEquals("count $count hint $hint", count.toLong(), WatchReader(rpc, testProfile()).countTransactions(aliceAddr, hint))
+                assertTrue("count $count hint $hint took ${rpc.calls.size} calls", rpc.calls.size <= 2 * 11 + 2)
+            }
+        }
+    }
+
+    @Test
+    fun anItemOverTheCapShowsAsTooBigInsteadOfFailingThePage() {
+        val rpc = FakeTxList(4, aliceAddr, { publicTx("tx_$it", nativeId, aliceAddr, emptyList()) }, tooBig = setOf(3, 1))
+        val page = (WatchReader(rpc, testProfile()).loadActivityPage(aliceAddr, before = null, nonceHint = 0) as WatchReader.ActivityResult.Ok).page
+        assertEquals(listOf("", "tx_2", "", "tx_0"), page.items.map { it.hash })
+        assertEquals("Too big to show here", page.items[0].label)
+        assertFalse(page.hasMore)
+    }
+
+    @Test
+    fun theBalanceStillShowsWhenTheActivityCantBeRead() {
+        val txs = FakeTxList(3, aliceAddr, { publicTx("tx_$it", nativeId, aliceAddr, emptyList()) }, failAt = 2)
+        val rpc = object : WatchRpcCaller {
+            override fun call(method: String, params: JSONArray, maxReplyBytes: Int): Any? = when (method) {
+                "getStatus" -> JSONObject().put("state", "CaughtUp").put("indexed_block_id", 10).put("last_error", JSONObject.NULL)
+                    .put("stall_reason", JSONObject.NULL)
+                "getAccount" -> if (params.getString(0) == aliceAddr) JSONObject().put("nonce", 3).put(
+                    "data", JSONObject().put("actor_states", JSONObject().put(nativeId, "OAGTAAAAAAAAAAAAAAAAAA==")),
+                ) else null
+                else -> txs.call(method, params, maxReplyBytes)
+            }
+        }
+        val ok = WatchReader(rpc, testProfile()).lookup(aliceAddr) as WatchReader.LookupResult.Ok
+        val acct = ok.data.account as WatchReader.AccountState.Active
+        assertEquals("9,634,104", acct.nativeFormatted)
+        assertTrue(ok.data.activity.isEmpty())
+        assertEquals(WatchReader.ERR_BAD_REPLY, ok.data.activityError)
+        assertFalse(ok.data.hasMoreActivity)
+    }
+
+    @Test
+    fun aReplyOverTheCapIsRefusedOverLoopbackRpc() {
         val srv = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val t = thread(name = "test-oversize-rpc", isDaemon = true) {
             try {
@@ -496,23 +554,29 @@ class WatchReaderTest {
                         if (n < 0) break
                         got += n
                     }
-                    // Stream without Content-Length so readCapped itself enforces the 256 KiB cap.
-                    val hugeBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[\"" + "a".repeat(WatchReader.MAX_TX_PAGE_REPLY_BYTES + 1024) + "\"]}"
+                    // Stream without Content-Length so readCapped itself enforces the cap.
+                    val hugeBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[\"" + "a".repeat(WatchReader.MAX_ONE_TX_REPLY_BYTES + 1024) + "\"]}"
                     val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n$hugeBody"
                     try {
                         sock.getOutputStream().write(resp.toByteArray(StandardCharsets.UTF_8))
                         sock.getOutputStream().flush()
                     } catch (_: Exception) {
-                        // Client closes as soon as readCapped hits the 256 KiB cap.
+                        // Client closes as soon as readCapped hits the cap.
                     }
                 }
             } catch (_: Exception) {
             }
         }
         try {
-            val reader = WatchReader(LezReaderRpc.watchCaller(srv.localPort), testProfile())
-            val res = reader.loadActivityPage(aliceAddr, 0) as WatchReader.ActivityResult.Error
-            assertEquals(WatchReader.ERR_BAD_REPLY, res.message)
+            val e = try {
+                LezReaderRpc.watchCaller(srv.localPort).call(
+                    "getTransactionsByAccount", JSONArray().put(aliceAddr).put(0).put(1), WatchReader.MAX_ONE_TX_REPLY_BYTES,
+                )
+                null
+            } catch (x: WatchRpcException) {
+                x
+            }
+            assertEquals(WatchRpcException.Kind.TOO_LARGE, e?.kind)
             t.join(5_000)
         } finally {
             srv.close()

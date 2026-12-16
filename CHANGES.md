@@ -1,5 +1,16 @@
 # Changes
 
+## 0.5.67 (web app 0.9.56): trial build, not released
+
+Watch: an account with file-storage transactions (about 300 KB each, with their data) said "Can't read this answer":
+20 at once came to 4 MB, over the reply cap.
+
+- Recent activity is now newest first (the indexer keeps an account's list oldest first) and read one transaction at a
+  time, each capped at 2 MiB; one over the cap shows as "Too big to show here". The end of the list is found from the
+  account's nonce. "Show more" goes on to older ones.
+- If the activity can't be read, the balance still shows, with "Couldn't read recent activity."
+- Kotlin tests: 368.
+
 ## 0.5.66 (web app 0.9.56): trial build, not released
 
 LEZ reader (Node screen, off by default): LEZ's own indexer runs on the phone and rebuilds every LEZ account and its

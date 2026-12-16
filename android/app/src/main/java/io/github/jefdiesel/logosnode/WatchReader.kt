@@ -102,6 +102,10 @@ class WatchReader(
         val lezBlock: Long?,
         val indexerState: String?,
         val logosHeight: Long?,
+        /** Where "Show more" goes on from (see [ActivityPage.nextBefore]). */
+        val activityNextBefore: Long = 0L,
+        /** Set when the balance read but the activity didn't: the screen still shows the balance. */
+        val activityError: String? = null,
     )
 
     sealed class LookupResult {
@@ -109,10 +113,13 @@ class WatchReader(
         data class Error(val message: String) : LookupResult()
     }
 
+    /** Newest first. [nextBefore]: the next older page reads the items below this index; 0 = nothing older. */
     data class ActivityPage(
         val items: List<ActivityItem>,
-        val hasMore: Boolean,
-    )
+        val nextBefore: Long,
+    ) {
+        val hasMore: Boolean get() = nextBefore > 0
+    }
 
     sealed class ActivityResult {
         data class Ok(val page: ActivityPage) : ActivityResult()
@@ -207,11 +214,11 @@ class WatchReader(
             }
         }
 
-        val activityRes = loadActivityPage(address, offset = 0, tokenProgram = tokenProgram)
-        val firstPage = when (activityRes) {
-            is ActivityResult.Ok -> activityRes.page
-            is ActivityResult.Error -> return LookupResult.Error(activityRes.message)
-        }
+        // The account's nonce counts the transactions it signed, all of which are in its list: a floor for the count.
+        val nonceHint = (accountState as? AccountState.Active)?.nonce ?: 0L
+        val activityRes = loadActivityPage(address, before = null, tokenProgram = tokenProgram, nonceHint = nonceHint)
+        val firstPage = (activityRes as? ActivityResult.Ok)?.page
+        val activityError = (activityRes as? ActivityResult.Error)?.message
 
         return LookupResult.Ok(
             LookupData(
@@ -219,32 +226,109 @@ class WatchReader(
                 name = resolvedName,
                 address = address,
                 account = accountState,
-                activity = firstPage.items,
-                hasMoreActivity = firstPage.hasMore,
+                activity = firstPage?.items.orEmpty(),
+                hasMoreActivity = firstPage?.hasMore ?: false,
                 tokenProgram = tokenProgram,
                 lezBlock = status.indexedBlockId,
                 indexerState = status.state,
                 logosHeight = logosHeight,
+                activityNextBefore = firstPage?.nextBefore ?: 0L,
+                activityError = activityError,
             )
         )
     }
 
-    /** Reads one page (up to [PAGE_SIZE] items) of activity for [address] starting at [offset]. */
-    fun loadActivityPage(address: String, offset: Int, tokenProgram: String? = null): ActivityResult {
-        if (offset < 0) return ActivityResult.Error(ERR_BAD_REPLY)
-        val params = JSONArray().put(address).put(offset).put(PAGE_SIZE)
-        val raw = try {
-            rpc.call("getTransactionsByAccount", params, MAX_TX_PAGE_REPLY_BYTES)
-        } catch (e: WatchRpcException) {
-            return ActivityResult.Error(errorMessageFor(e))
-        }
+    /**
+     * Reads one page of [address]'s activity, newest first: up to [PAGE_SIZE] items below index [before] of the
+     * indexer's list, or below the end of the list when [before] is null.
+     *
+     * The indexer keeps an account's transactions oldest first and returns whole transactions; a file-storage one
+     * carries its data (about 300 KB each), so 20 at once came to 4 MB. Items are read one per call, each capped at
+     * [MAX_ONE_TX_REPLY_BYTES]; one over the cap shows as "Too big to show here" instead of failing the page. The end
+     * of the list is found by probing from [nonceHint] (the account's nonce: a floor for the count).
+     */
+    fun loadActivityPage(
+        address: String,
+        before: Long?,
+        tokenProgram: String? = null,
+        nonceHint: Long = 0L,
+    ): ActivityResult {
+        if (before != null && before < 0) return ActivityResult.Error(ERR_BAD_REPLY)
         return try {
-            val items = parseActivityPage(raw, address, profile, tokenProgram)
-            ActivityResult.Ok(ActivityPage(items = items, hasMore = items.size >= PAGE_SIZE))
+            val end = before ?: countTransactions(address, nonceHint)
+            val items = ArrayList<ActivityItem>(PAGE_SIZE)
+            var i = end - 1
+            while (i >= 0 && items.size < PAGE_SIZE) {
+                items += fetchOne(address, i, tokenProgram) ?: break
+                i--
+            }
+            ActivityResult.Ok(ActivityPage(items = items, nextBefore = maxOf(0L, i + 1)))
+        } catch (e: WatchRpcException) {
+            ActivityResult.Error(errorMessageFor(e))
         } catch (_: WatchParseException) {
             ActivityResult.Error(ERR_BAD_REPLY)
         }
     }
+
+    /** The item at [index] of [address]'s list, a placeholder when it's over the cap, or null past the end. */
+    private fun fetchOne(address: String, index: Long, tokenProgram: String?): ActivityItem? {
+        val params = JSONArray().put(address).put(index).put(1)
+        val raw = try {
+            rpc.call("getTransactionsByAccount", params, MAX_ONE_TX_REPLY_BYTES)
+        } catch (e: WatchRpcException) {
+            if (e.kind == WatchRpcException.Kind.TOO_LARGE) return tooBigItem()
+            throw e
+        }
+        return parseActivityPage(raw, address, profile, tokenProgram).firstOrNull()
+    }
+
+    /** Whether [address]'s list has an item at [index] (an item over the cap still counts). */
+    private fun hasItem(address: String, index: Long): Boolean {
+        val params = JSONArray().put(address).put(index).put(1)
+        val raw = try {
+            rpc.call("getTransactionsByAccount", params, MAX_ONE_TX_REPLY_BYTES)
+        } catch (e: WatchRpcException) {
+            if (e.kind == WatchRpcException.Kind.TOO_LARGE) return true
+            throw e
+        }
+        val arr = raw as? JSONArray ?: throw WatchParseException(ERR_BAD_REPLY)
+        return arr.length() > 0
+    }
+
+    /** How many items [address]'s list has: gallop up from [nonceHint], then halve the gap. */
+    internal fun countTransactions(address: String, nonceHint: Long): Long {
+        var good = -1L // highest index known to exist
+        if (nonceHint > 0 && hasItem(address, nonceHint - 1)) good = nonceHint - 1
+        var step = 1L
+        var bad: Long
+        var probes = 0
+        while (true) {
+            if (++probes > MAX_COUNT_PROBES) throw WatchParseException(ERR_BAD_REPLY)
+            val probe = good + step
+            if (hasItem(address, probe)) {
+                good = probe
+                step *= 2
+            } else {
+                bad = probe
+                break
+            }
+        }
+        while (bad - good > 1) {
+            if (++probes > MAX_COUNT_PROBES) throw WatchParseException(ERR_BAD_REPLY)
+            val mid = good + (bad - good) / 2
+            if (hasItem(address, mid)) good = mid else bad = mid
+        }
+        return good + 1
+    }
+
+    private fun tooBigItem() = ActivityItem(
+        hash = "",
+        label = "Too big to show here",
+        programId = null,
+        feePayer = null,
+        signedByWatched = false,
+        isPrivate = false,
+    )
 
     private fun resolveBridgeInfo(): BridgeConfig? {
         val bridge = profile.bridgeProgram?.takeIf { it.isNotBlank() } ?: return null
@@ -343,7 +427,10 @@ class WatchReader(
 
     companion object {
         const val MAX_REPLY_BYTES = LezReaderSettings.MAX_RPC_REPLY_BYTES // 64 KiB
-        const val MAX_TX_PAGE_REPLY_BYTES = 256 * 1024                    // 256 KiB
+        /** One transaction per call; a file-storage transaction is about 300 KB. */
+        const val MAX_ONE_TX_REPLY_BYTES = 2 * 1024 * 1024                // 2 MiB
+        /** Calls allowed to find the end of an account's list (enough for billions of items). */
+        const val MAX_COUNT_PROBES = 80
         const val STATE_CAP = 64 * 1024                                   // matches lez04.STATE_CAP
         const val MAX_STATES = 64                                         // matches lez04.MAX_STATES
         const val MAX_TOKENS = 32                                         // matches lez04.MAX_TOKENS
