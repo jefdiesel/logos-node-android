@@ -99,6 +99,12 @@
             android:name=".ConnectionsActivity"
             android:exported="false"
             android:launchMode="singleTop" />
+        <!-- Watch: look up any LNS name or LEZ address using the phone's own local LEZ reader (unlocked only) -->
+        <activity
+            android:name=".WatchActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MeshPairActivity"
             android:exported="false"

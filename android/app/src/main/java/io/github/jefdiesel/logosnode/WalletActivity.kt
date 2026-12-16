@@ -245,6 +245,15 @@ class WalletActivity : Activity() {
         }
     }
 
+    /** Settings > Watch: look up any LNS name or LEZ address through this phone's local LEZ reader, only while unlocked. */
+    private fun openWatchScreen() = io.execute {
+        val unlocked = WalletLock.inProcess()
+        main.post {
+            if (unlocked) startActivity(Intent(this, WatchActivity::class.java))
+            else Log.i(TAG, "Watch screen not opened: the wallet is locked")
+        }
+    }
+
     /** The Browser. Its gear and its Browser settings' "All settings" come back here as a result: main Settings. */
     private fun openBrowserScreen(initialUrl: String? = null) {
         val intent = Intent(this, BrowserActivity::class.java)
@@ -586,6 +595,12 @@ class WalletActivity : Activity() {
         @JavascriptInterface
         fun openConnections() {
             main.post { if (FingerprintUnlock.isOwnPage(web.url)) openConnectionsScreen() }
+        }
+
+        /** Settings > Watch: opens the app's Watch screen, nothing else. */
+        @JavascriptInterface
+        fun openWatch() {
+            main.post { if (FingerprintUnlock.isOwnPage(web.url)) openWatchScreen() }
         }
 
         /**

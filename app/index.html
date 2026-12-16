@@ -833,6 +833,10 @@ const ST_GROUPS = [
   { id: "conn", label: "Connections", sections: [], avail: () => !$("v-open").hidden && bridgeHas("openConnections"), state: connState1,
     act: g => { g.opening = Date.now(); stRows(); try { window.LogosAndroid.openConnections(); } catch (e) {} },
     icon: GI('<circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 11l7.6-3.9M8.2 13l7.6 3.9"/>') },
+  // Watch: look up any LNS name or LEZ address using the phone's own local LEZ reader (Android app only, unlocked)
+  { id: "watch", label: "Watch", sections: [], avail: () => !$("v-open").hidden && bridgeHas("openWatch"), state: watchState1,
+    act: g => { g.opening = Date.now(); stRows(); try { window.LogosAndroid.openWatch(); } catch (e) {} },
+    icon: GI('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>') },
   // the Android app: the native Node screen at once (its "Mobile mode" button comes back to this page); elsewhere this page
   { id: "node", label: "Node", sections: ["s-nodec"], state: nodeState1,
     act: g => { if (!nativeNode()) return openSettings("s-nodec"); g.opening = Date.now(); try { window.LogosAndroid.openNode(); } catch (e) {} },
@@ -913,6 +917,11 @@ function connState1() {
   if (typeof st.line === "string" && st.line) return st.line.slice(0, 120);   // "Mesh only · Pixel8 connected" (app 0.5.57+)
   const n = Number(st.paired) || 0;
   return st.mode + " · " + (n ? n + " paired device" + (n === 1 ? "" : "s") : "no paired devices");
+}
+function watchState1() {
+  const g = ST_GROUPS.find(x => x.id === "watch");
+  if (g.opening && Date.now() - g.opening < 2500) return "Opening…";
+  return "Look up any LNS name or LEZ address";
 }
 // Where Settings stands: "home" (main Settings' list), "wallet" (Wallet settings' list) or a group's id. stTrail is
 // the way it came, one entry per history step (opened at a group from elsewhere, e.g. a notice: just that group), so
