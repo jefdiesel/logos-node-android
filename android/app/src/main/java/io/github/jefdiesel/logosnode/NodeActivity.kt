@@ -35,6 +35,8 @@ class NodeActivity : Activity() {
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var files: NodeFiles
     private lateinit var log: NodeLog
+    private lateinit var lezReaderFiles: LezReaderFiles
+    private lateinit var lezReaderDisk: LezReaderDiskTracker
     private lateinit var look: AppLook
 
     private lateinit var heightView: TextView
@@ -53,6 +55,11 @@ class NodeActivity : Activity() {
     private lateinit var messagingSwitch: Switch
     private lateinit var mobileSwitch: Switch
     private lateinit var messagingView: TextView
+    private lateinit var lezReaderSwitch: Switch
+    private lateinit var lezReaderStatusView: TextView
+    private lateinit var lezReaderDiskView: TextView
+    private lateinit var lezReaderDeleteButton: Button
+    private lateinit var lezReaderLogView: TextView
     private lateinit var detailsButton: Button
     private lateinit var detailsBody: LinearLayout
     private var detailsOpen = false
@@ -83,7 +90,9 @@ class NodeActivity : Activity() {
                 dialog?.dismiss(); dialog = null
                 controls.forEach { it.visibility = View.GONE }
                 revertButton.visibility = View.GONE
+                lezReaderDeleteButton.visibility = View.GONE
                 logView.text = ""
+                lezReaderLogView.text = ""
                 lockedNote.visibility = View.VISIBLE
                 content.visibility = View.VISIBLE
             }
@@ -93,6 +102,7 @@ class NodeActivity : Activity() {
                 syncing = true
                 messagingSwitch.isChecked = prefs.getBoolean("enabled", false)
                 mobileSwitch.isChecked = prefs.getBoolean("mobile", false)
+                lezReaderSwitch.isChecked = lezReaderSwitch.isEnabled && NodeService.lezReaderEnabled(this)
                 syncing = false
                 controls.forEach { it.visibility = View.VISIBLE }
                 lockedNote.visibility = View.GONE
@@ -121,6 +131,15 @@ class NodeActivity : Activity() {
         // the service re-checks the switches; it starts itself if needed (it stops again when nothing runs)
         if (NodeService.messagingPrefs(this).getBoolean("enabled", false) || NodeService.messaging?.running == true) {
             startForegroundService(Intent(this, NodeService::class.java).setAction(NodeService.ACTION_MESSAGING))
+        }
+        io.execute { update() }
+    }
+
+    private fun setLezReader(on: Boolean) = guarded {
+        NodeService.lezReaderPrefs(this).edit().putBoolean(LezReaderSettings.PREF_ENABLED, on).apply()
+        // the reader runs only while the node runs; wake the service only if the node or reader is active
+        if (NodeService.active || NodeService.lezReader?.running == true) {
+            startForegroundService(Intent(this, NodeService::class.java).setAction(NodeService.ACTION_LEZ_READER))
         }
         io.execute { update() }
     }
@@ -178,6 +197,8 @@ class NodeActivity : Activity() {
         val rt = NodeService.mesh(this)
         files = rt.nodeFiles
         log = rt.nodeLog
+        lezReaderFiles = LezReaderFiles(LezReaderFiles.defaultDir(filesDir))
+        lezReaderDisk = LezReaderDiskTracker(lezReaderFiles)
         look = AppLook(this)
         root = layout()
         Insets.pad(root)
@@ -374,7 +395,25 @@ class NodeActivity : Activity() {
             .also { messagingCard.addView(it, look.buttonParams(2)) }
         messagingView = look.body(size = 14f).apply { setTextIsSelectable(true) }.also { messagingCard.addView(it) }
 
-        // 7. Details, closed: about the node, its process, the last start, the log, the build
+        // 7. LEZ reader: rebuilds LEZ balances on this phone from its own node (LezReader.kt)
+        control(look.section("LEZ reader"))
+        val lezReaderCard = look.card().also { control(it, look.cardParams()) }
+        lezReaderCard.addView(look.body(
+            "Rebuilds LEZ balances on this phone from your own node. Nothing is sent anywhere.",
+            dim = true, size = 14f,
+        ))
+        lezReaderSwitch = switchView("LEZ reader", NodeService.lezReaderEnabled(this)) { setLezReader(it) }
+            .also { lezReaderCard.addView(it, look.buttonParams(6)) }
+        lezReaderStatusView = look.body(size = 14f).apply { setTextIsSelectable(true) }
+            .also { lezReaderCard.addView(it) }
+        lezReaderDiskView = look.body(size = 14f, dim = true).apply { setTextIsSelectable(true) }
+            .also { lezReaderCard.addView(it) }
+        lezReaderDeleteButton = look.secondary("Delete LEZ reader data").apply {
+            visibility = View.GONE
+            setOnClickListener { guarded { confirmDeleteLezReaderData() } }
+        }.also { lezReaderCard.addView(it, look.buttonParams(10)) }
+
+        // 8. Details, closed: about the node, its process, the last start, the logs, the build
         detailsButton = look.secondary("Details").apply {
             setOnClickListener {
                 detailsOpen = !detailsOpen
@@ -417,6 +456,20 @@ class NodeActivity : Activity() {
         }
         detailsBody.addView(logView, look.buttonParams(6))
         controls += logView
+        val lezLogHeading = look.heading("LEZ reader log").apply { setPadding(0, look.dp(12), 0, look.dp(2)) }
+        detailsBody.addView(lezLogHeading)
+        controls += lezLogHeading
+        val lezLogNote = look.body("The last 40 lines. Full log: files/lez-reader/indexer.log", dim = true, size = 13f)
+        detailsBody.addView(lezLogNote)
+        controls += lezLogNote
+        lezReaderLogView = look.body(size = 12f).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(look.dp(10), look.dp(8), look.dp(10), look.dp(8))
+            background = look.shape(p.field, p.line, 8f)
+        }
+        detailsBody.addView(lezReaderLogView, look.buttonParams(6))
+        controls += lezReaderLogView
         detailsBody.addView(look.body(
             "Node binary: ${BuildConfig.NODE_VERSION} (${BuildConfig.NODE_VARIANT}), sha256 ${BuildConfig.NODE_SHA256}\n" +
                 "App ${BuildConfig.VERSION_NAME}, wallet ${BuildConfig.WEB_APP_VERSION}. Node API " +
@@ -494,8 +547,33 @@ class NodeActivity : Activity() {
         val walletText = WalletServer.describe(this)
         val full = gate.screen == NodeGate.Screen.FULL
         val logText = if (full) log.tail(40) else ""             // never the log while locked
+        val lezLogText = if (full) lezReaderFiles.tailLog(40) else ""
         val snapshotText = snapshotText()
         val messagingText = messagingText()
+        val lezEnabled = NodeService.lezReaderEnabled(this)
+        val lezSup = NodeService.lezReader
+        val lezSnap = if (lezSup != null) {
+            lezSup.snapshot(lezEnabled)
+        } else {
+            val reason = LezReaderConfig.unavailableReason(
+                binaryPresent = LezReaderFiles.binary(applicationInfo.nativeLibraryDir).isFile,
+                hasPrivateSocket = NodeApi.onSocket,
+                channelId = LezReaderSupervisor.loadProfile(this).lezChannelId,
+            )
+            val (diskBytes, hasData) = lezReaderDisk.measure()
+            LezReaderSnapshot(
+                enabled = lezEnabled,
+                unavailableReason = reason,
+                nodeRunning = pids.isNotEmpty(),
+                diskBytes = diskBytes,
+                hasData = hasData,
+            )
+        }
+        val lezStatusText = LezReaderStatusText.statusLine(lezSnap)
+        val lezDiskText = LezReaderStatusText.diskLine(lezSnap.diskBytes)
+        val lezDetailLine = LezReaderStatusText.detailsLine(lezSnap)
+        val lezAvailable = lezSnap.unavailableReason == null
+        val lezCanDelete = !lezEnabled && !lezSnap.processRunning && lezSnap.hasData
         val previous = files.previousState
         val previousLabel = if (previous.isDirectory && !NodeService.importRunning) {
             "Go back to the previous state (from " +
@@ -514,13 +592,23 @@ class NodeActivity : Activity() {
             peersValue.text = cards.peers
             rateValue.text = cards.rate
             processView.text = processText + phase +
-                (if (NodeService.mobileSummary.isEmpty()) "" else "\n" + NodeService.mobileSummary) + "\n" + walletText
+                (if (NodeService.mobileSummary.isEmpty()) "" else "\n" + NodeService.mobileSummary) +
+                (if (lezDetailLine == null) "" else "\n" + lezDetailLine) + "\n" + walletText
             lastStartView.text = lastStart
             lastStartView.visibility = if (lastStart.isEmpty()) View.GONE else View.VISIBLE
             val fullNow = gate.screen == NodeGate.Screen.FULL
             logView.text = if (fullNow) logText else ""
+            lezReaderLogView.text = if (fullNow) lezLogText else ""
             snapshotView.text = snapshotText
             messagingView.text = messagingText
+            syncing = true
+            lezReaderSwitch.isEnabled = lezAvailable
+            lezReaderSwitch.alpha = if (lezAvailable) 1f else 0.5f
+            lezReaderSwitch.isChecked = lezAvailable && lezEnabled
+            syncing = false
+            lezReaderStatusView.text = lezStatusText
+            lezReaderDiskView.text = lezDiskText
+            lezReaderDeleteButton.visibility = if (lezCanDelete && fullNow) View.VISIBLE else View.GONE
             revertButton.visibility = if (previousLabel != null && fullNow) View.VISIBLE else View.GONE
             if (previousLabel != null) revertButton.text = previousLabel
             if (fullNow) renderStartStop()
@@ -597,6 +685,28 @@ class NodeActivity : Activity() {
                 guarded {
                     startForegroundService(Intent(this, NodeService::class.java).setAction(NodeService.ACTION_REVERT))
                     io.execute { update() }
+                }
+            }
+            .create())
+    }
+
+    private fun confirmDeleteLezReaderData() {
+        dialog?.dismiss()
+        dialog = look.show(AlertDialog.Builder(this)
+            .setCustomTitle(look.dialogTitle("Delete LEZ reader data?"))
+            .setMessage(
+                "This deletes the LEZ index stored on this phone. Turn the reader on again to rebuild it from your node."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                guarded {
+                    io.execute {
+                        NodeService.lezReader?.stop("data deleted")
+                        lezReaderFiles.deleteData()
+                        NodeService.lezReader?.invalidateDiskCache()
+                        lezReaderDisk.invalidate()
+                        update()
+                    }
                 }
             }
             .create())
