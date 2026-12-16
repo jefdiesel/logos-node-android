@@ -468,6 +468,17 @@ class NodeService : Service() {
         fun messagingPrefs(context: android.content.Context) =
             context.getSharedPreferences("messaging", android.content.Context.MODE_PRIVATE)
 
+        /** The local LEZ reader switch changed (or the screen wants it re-checked). */
+        const val ACTION_LEZ_READER = "io.github.jefdiesel.logosnode.LEZ_READER"
+        /** The local LEZ reader supervisor, for the Node screen; null until first configured. */
+        @Volatile var lezReader: LezReaderSupervisor? = null
+
+        fun lezReaderPrefs(context: android.content.Context) =
+            context.getSharedPreferences(LezReaderSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+
+        fun lezReaderEnabled(context: android.content.Context): Boolean =
+            lezReaderPrefs(context).getBoolean(LezReaderSettings.PREF_ENABLED, false)
+
         /**
          * Mobile mode (android/BATTERY.md): --es mode on|off sets it (the wallet page's Settings > Node does the
          * same), --ez restart true is "Restart node now" (refused while the wallet is busy), and --ez reset true
@@ -1269,6 +1280,71 @@ class NodeService : Service() {
 
     private fun messagingRunning() = messaging?.running == true
 
+    // ---- the local LEZ reader: runs liblezindexer.so while switched on and the node answers (LezReader.kt) ----
+
+    private val lezReaderWork = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun setUpLezReader(): LezReaderSupervisor {
+        lezReader?.let { return it }
+        val lf = LezReaderFiles(LezReaderFiles.defaultDir(filesDir))
+        val sup = LezReaderSupervisor(
+            files = lf,
+            channelIdProvider = { LezReaderSupervisor.loadProfile(this).lezChannelId },
+            binaryPresent = { LezReaderFiles.binary(applicationInfo.nativeLibraryDir).isFile },
+            hasPrivateSocket = { NodeApi.onSocket },
+            nodeRunning = { process?.isAlive == true && !stopRequested && !hold && !serviceDestroyed },
+            nodeApiAnswers = { NodeApi.onSocket && NodeApi.getUnix(files.apiSocket, "/cryptarchia/info", 3000) != null },
+            nodeLogosHeight = {
+                chainInfo()?.opt("height")?.let { h ->
+                    (h as? Number)?.toLong() ?: h.toString().toLongOrNull()
+                }
+            },
+            createRelay = { relayLog -> LezReaderRelay.forNodeSocket(files.apiSocket, relayLog) },
+            launch = { cfg, rpcPort, dataDir ->
+                val libDir = applicationInfo.nativeLibraryDir
+                val bin = LezReaderFiles.binary(libDir)
+                ProcessBuilder(bin.path, cfg.path, "--port", rpcPort.toString(), "--data-dir", dataDir.path)
+                    .directory(lf.dir)
+                    .redirectErrorStream(true)
+                    .apply {
+                        environment()["RUST_LOG"] = "info"
+                        environment()["HOME"] = lf.dir.path
+                        environment()["TMPDIR"] = lf.tmp.apply { mkdirs() }.path
+                        environment()["LD_LIBRARY_PATH"] = libDir
+                    }
+                    .start()
+            },
+            killOrphans = { LezReaderSupervisor.indexerPids().forEach { android.os.Process.sendSignal(it, 9) } },
+            log = { log.app(it) },
+        )
+        lezReader = sup
+        return sup
+    }
+
+    private fun evaluateLezReader() {
+        lezReaderWork.execute {
+            try {
+                val want = lezReaderEnabled(this) && process?.isAlive == true && !stopRequested && !hold && !serviceDestroyed
+                if (want) {
+                    setUpLezReader().start()
+                } else {
+                    lezReader?.stop(if (!lezReaderEnabled(this)) "off" else "node stopped")
+                }
+            } catch (e: Exception) {
+                log.app("lez-reader: $e")
+            }
+        }
+    }
+
+    private fun stopLezReader(reason: String) {
+        lezReaderWork.execute {
+            try {
+                lezReader?.stop(reason)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** The service stays up while the blockchain node or the messaging node is wanted. */
     private fun stopIfIdle() {
         if (supervisor?.isAlive == true || importRunning || stopping || messagingEnabled() || messagingRunning()) {
@@ -1356,6 +1432,17 @@ class NodeService : Service() {
                 }
                 goForeground(if (supervisor?.isAlive == true) status else "Messaging node")
                 evaluateMessaging()
+                return START_STICKY
+            }
+            ACTION_LEZ_READER -> {
+                if (BuildConfig.DEBUG && intent.hasExtra(LezReaderSettings.PREF_ENABLED)) {
+                    lezReaderPrefs(this).edit()
+                        .putBoolean(LezReaderSettings.PREF_ENABLED, intent.getBooleanExtra(LezReaderSettings.PREF_ENABLED, false))
+                        .commit()
+                }
+                goForeground(if (supervisor?.isAlive == true) status else "LEZ reader")
+                evaluateLezReader()
+                main.post { stopIfIdle() }
                 return START_STICKY
             }
             ACTION_MOBILE_MODE -> {
@@ -1572,6 +1659,8 @@ class NodeService : Service() {
         unwatchMeshNetwork()
         messaging?.let { m -> if (m.running) thread(name = "messaging-stop-on-destroy") { m.stop("the app's service stopped") } }
         messaging = null
+        lezReader?.let { r -> if (r.running) thread(name = "lez-reader-stop-on-destroy") { r.stop("the app's service stopped") } }
+        lezReader = null
         wakuBoundHandle = null
         wakuDefaultNetworkHandle = null
         active = false
@@ -1845,6 +1934,7 @@ class NodeService : Service() {
             servicesStarted = false
             if (NodeApi.onSocket) watchTcp(p)
             applyMeshAfterNodeStart(p)
+            evaluateLezReader()
             runningProfile = startingProfile
             lastRunProfile = startingProfile
             nodeStartedAt = System.currentTimeMillis()
@@ -1868,6 +1958,7 @@ class NodeService : Service() {
             process = null
             return code
         } finally {
+            stopLezReader("node stopped")
             process = null
             nodeBoundHandle = null
             runningProfile = null
@@ -1923,6 +2014,7 @@ class NodeService : Service() {
     }
 
     private fun killNode() {
+        stopLezReader("node stopped")
         val p = process ?: return
         log.app("stopping the node (SIGTERM)")
         p.destroy()
