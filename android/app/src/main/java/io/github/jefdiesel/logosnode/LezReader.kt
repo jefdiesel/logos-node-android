@@ -6,22 +6,20 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 // Local LEZ reader: runs the bundled LEZ indexer (liblezindexer.so) as a child process of
 // NodeService, fed strictly by this phone's own blockchain node through LezReaderRelay.
 // No outside network, no wallet keys, no PIN, no wallet endpoints.
 //
-// Known limits (fixed before the Watch screen uses this):
-// - The indexer's own JSON-RPC listens on 127.0.0.1, so other apps on the phone could query it
-//   (public chain data only, though they could also make it do work).
-// - The RPC port is chosen by bind-and-close on 127.0.0.1, leaving a brief race window where
-//   another app could take the port in between. A later job moves it to a private socket or adds a check.
+// Known limit:
+// - Other apps on the phone can still query the indexer's JSON-RPC on 127.0.0.1, which serves only
+//   public chain data (though they could also make it do work).
 
 /** Constants for the local LEZ reader process, polling, backoff and caps. */
 object LezReaderSettings {
@@ -31,6 +29,8 @@ object LezReaderSettings {
 
     /** Stop: destroy(), wait 10 s, then destroyForcibly(). */
     const val STOP_GRACE_SECONDS = 10L
+    /** Restart with backoff if the indexer does not log its bound 127.0.0.1 RPC port within 60 s. */
+    const val PORT_BIND_TIMEOUT_MS = 60_000L
     /** Status polling interval while the indexer runs. */
     const val POLL_INTERVAL_MS = 10_000L
     /** Per-call HTTP timeout for local 127.0.0.1 JSON-RPC status reads. */
@@ -310,13 +310,41 @@ object LezReaderRpc {
         else -> null
     }
 
-    internal fun rpcCall(port: Int, method: String, timeoutMs: Int = LezReaderSettings.RPC_TIMEOUT_MS): Any? {
-        if (port !in 1..65535) return null
+    /** Returns a [WatchRpcCaller] bound strictly to this phone's local indexer on `127.0.0.1:<port>`. */
+    fun watchCaller(port: Int, timeoutMs: Int = LezReaderSettings.RPC_TIMEOUT_MS): WatchRpcCaller =
+        object : WatchRpcCaller {
+            override fun call(method: String, params: JSONArray, maxReplyBytes: Int): Any? =
+                rpcCallStrict(port, method, params, maxReplyBytes, timeoutMs)
+        }
+
+    internal fun rpcCall(port: Int, method: String, timeoutMs: Int = LezReaderSettings.RPC_TIMEOUT_MS): Any? = try {
+        rpcCallStrict(port, method, JSONArray(), LezReaderSettings.MAX_RPC_REPLY_BYTES, timeoutMs)
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Strict local JSON-RPC call to `http://127.0.0.1:<port>` (no redirects, bounded read).
+     * Returns `null` only when the JSON-RPC reply explicitly has `"result": null`; throws
+     * [WatchRpcException] on bad port, transport error, non-200 status, oversize reply, invalid JSON,
+     * or a JSON-RPC error object.
+     */
+    @Throws(WatchRpcException::class)
+    internal fun rpcCallStrict(
+        port: Int,
+        method: String,
+        params: JSONArray,
+        maxReplyBytes: Int = LezReaderSettings.MAX_RPC_REPLY_BYTES,
+        timeoutMs: Int = LezReaderSettings.RPC_TIMEOUT_MS,
+    ): Any? {
+        if (port !in 1..65535) {
+            throw WatchRpcException(WatchRpcException.Kind.UNREACHABLE, WatchReader.ERR_UNREACHABLE)
+        }
         val reqBody = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
             .put("method", method)
-            .put("params", JSONArray())
+            .put("params", params)
             .toString()
             .toByteArray(StandardCharsets.UTF_8)
         var conn: HttpURLConnection? = null
@@ -331,20 +359,39 @@ object LezReaderRpc {
                 setRequestProperty("Accept", "application/json")
             }
             conn.outputStream.use { it.write(reqBody) }
-            if (conn.responseCode != 200) return null
-            val raw = readCapped(conn.inputStream, LezReaderSettings.MAX_RPC_REPLY_BYTES)
-            val reply = JSONObject(String(raw, StandardCharsets.UTF_8))
-            if (reply.has("error") && !reply.isNull("error")) return null
-            if (!reply.has("result") || reply.isNull("result")) return null
-            reply.get("result")
-        } catch (_: IOException) {
-            null
-        } catch (_: Exception) {
-            null
+            if (conn.responseCode != 200) {
+                throw WatchRpcException(WatchRpcException.Kind.UNREACHABLE, WatchReader.ERR_UNREACHABLE)
+            }
+            if (conn.contentLengthLong > maxReplyBytes.toLong()) {
+                throw WatchRpcException(WatchRpcException.Kind.TOO_LARGE, WatchReader.ERR_BAD_REPLY)
+            }
+            val raw = readCapped(conn.inputStream, maxReplyBytes)
+            val reply = try {
+                JSONObject(String(raw, StandardCharsets.UTF_8))
+            } catch (e: Exception) {
+                throw WatchRpcException(WatchRpcException.Kind.BAD_REPLY, WatchReader.ERR_BAD_REPLY, e)
+            }
+            if (reply.has("error") && !reply.isNull("error")) {
+                throw WatchRpcException(WatchRpcException.Kind.RPC_ERROR, WatchReader.ERR_BAD_REPLY)
+            }
+            if (!reply.has("result")) {
+                throw WatchRpcException(WatchRpcException.Kind.BAD_REPLY, WatchReader.ERR_BAD_REPLY)
+            }
+            if (reply.isNull("result")) null else reply.get("result")
+        } catch (e: WatchRpcException) {
+            throw e
+        } catch (e: ReplyTooLargeException) {
+            throw WatchRpcException(WatchRpcException.Kind.TOO_LARGE, WatchReader.ERR_BAD_REPLY, e)
+        } catch (e: IOException) {
+            throw WatchRpcException(WatchRpcException.Kind.UNREACHABLE, WatchReader.ERR_UNREACHABLE, e)
+        } catch (e: Exception) {
+            throw WatchRpcException(WatchRpcException.Kind.BAD_REPLY, WatchReader.ERR_BAD_REPLY, e)
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
         }
     }
+
+    private class ReplyTooLargeException(message: String) : IOException(message)
 
     private fun readCapped(stream: java.io.InputStream, maxBytes: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
@@ -355,7 +402,7 @@ object LezReaderRpc {
                 val n = input.read(buf)
                 if (n < 0) break
                 total += n
-                if (total > maxBytes) throw IOException("RPC reply exceeded $maxBytes bytes")
+                if (total > maxBytes) throw ReplyTooLargeException("RPC reply exceeded $maxBytes bytes")
                 out.write(buf, 0, n)
             }
         }
@@ -480,19 +527,22 @@ class LezReaderSupervisor(
     private val nodeApiAnswers: () -> Boolean,
     private val nodeLogosHeight: () -> Long?,
     private val createRelay: (log: (String) -> Unit) -> LezReaderRelay?,
-    private val launch: (configFile: File, rpcPort: Int, dataDir: File) -> Process,
+    private val launch: (configFile: File, dataDir: File) -> Process,
     private val killOrphans: () -> Unit = {},
     private val log: (String) -> Unit = {},
     private val rpcStatus: (Int) -> LezReaderRpc.IndexerStatus? = { LezReaderRpc.getStatus(it) },
     private val rpcFinalized: (Int) -> Long? = { LezReaderRpc.getLastFinalizedBlockId(it) },
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val initialPollDelayMs: Long = 2_000L,
+    private val portBindTimeoutMs: Long = LezReaderSettings.PORT_BIND_TIMEOUT_MS,
+    private val sleepMs: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     @Volatile private var stopRequested = false
     @Volatile private var process: Process? = null
     @Volatile private var activeRelay: LezReaderRelay? = null
     @Volatile private var worker: Thread? = null
     @Volatile private var poller: Thread? = null
+    @Volatile private var portWatchdog: Thread? = null
 
     @Volatile private var currentSnapshot = LezReaderSnapshot()
 
@@ -563,6 +613,10 @@ class LezReaderSupervisor(
     }
 
     private fun stopChildAndRelay(reason: String?) {
+        val watch = portWatchdog
+        portWatchdog = null
+        watch?.interrupt()
+
         val poll = poller
         poller = null
         poll?.interrupt()
@@ -632,14 +686,11 @@ class LezReaderSupervisor(
             }
 
             val relayPort: Int
-            val rpcPort: Int
             try {
                 relayPort = relay.start()
-                // Known limit: bind-and-close leaves a brief window before the indexer binds the port.
-                rpcPort = pickLocalPort()
             } catch (e: Exception) {
                 relay.stop()
-                log("lez-reader: couldn't bind local ports: ${e.javaClass.simpleName}: ${e.message}")
+                log("lez-reader: couldn't bind relay port: ${e.javaClass.simpleName}: ${e.message}")
                 if (!sleepBackoff(backoffIdx, "couldn't bind local port")) return
                 backoffIdx = minOf(backoffIdx + 1, LezReaderSettings.BACKOFF_SECONDS.lastIndex)
                 continue
@@ -665,7 +716,7 @@ class LezReaderSupervisor(
 
             val startedMs = clockMs()
             val p = try {
-                launch(files.config, rpcPort, files.data)
+                launch(files.config, files.data)
             } catch (e: Exception) {
                 stopChildAndRelay(null)
                 log("lez-reader: couldn't start indexer: ${e.javaClass.simpleName}: ${e.message}")
@@ -692,18 +743,47 @@ class LezReaderSupervisor(
                 stallReason = null,
                 retryDelaySeconds = null,
                 crashError = null,
-                rpcPort = rpcPort,
+                rpcPort = 0,
             )
-            log("lez-reader: started (rpc 127.0.0.1:$rpcPort, relay 127.0.0.1:$relayPort)")
-            startPoller(p, rpcPort, relay)
+            log("lez-reader: started (waiting for RPC port, relay 127.0.0.1:$relayPort)")
+
+            val boundPort = AtomicInteger(0)
+            val portTimedOut = AtomicBoolean(false)
+            val watchThread = thread(name = "lez-reader-port-watch", isDaemon = true) {
+                try {
+                    Thread.sleep(portBindTimeoutMs)
+                    if (boundPort.get() == 0 && !stopRequested && process === p && p.isAlive) {
+                        portTimedOut.set(true)
+                        log("lez-reader: didn't report its RPC port in ${portBindTimeoutMs / 1000L} s; restarting")
+                        p.destroy()
+                        if (!p.waitFor(LezReaderSettings.STOP_GRACE_SECONDS, TimeUnit.SECONDS)) {
+                            p.destroyForcibly()
+                        }
+                    }
+                } catch (_: InterruptedException) {
+                }
+            }
+            portWatchdog = watchThread
 
             val secret = relay.password
             try {
                 p.inputStream.bufferedReader(StandardCharsets.UTF_8).forEachLine { line ->
                     files.appendLog(line, secret)
+                    if (boundPort.get() == 0) {
+                        val parsed = parseRpcPort(line)
+                        if (parsed != null && boundPort.compareAndSet(0, parsed)) {
+                            watchThread.interrupt()
+                            currentSnapshot = currentSnapshot.copy(rpcPort = parsed)
+                            log("lez-reader: RPC listening on 127.0.0.1:$parsed")
+                            startPoller(p, parsed, relay)
+                        }
+                    }
                 }
             } catch (_: IOException) {
                 // Stream closed when stopped.
+            } finally {
+                watchThread.interrupt()
+                if (portWatchdog === watchThread) portWatchdog = null
             }
 
             val code = try { p.waitFor() } catch (_: InterruptedException) { -1 }
@@ -712,10 +792,14 @@ class LezReaderSupervisor(
 
             if (stopRequested || !nodeRunning()) return
 
-            if (clockMs() - startedMs >= LezReaderSettings.BACKOFF_RESET_AFTER_MS) {
+            if (boundPort.get() != 0 && clockMs() - startedMs >= LezReaderSettings.BACKOFF_RESET_AFTER_MS) {
                 backoffIdx = 0
             }
-            val errMsg = lastErr ?: "exited (code $code)"
+            val errMsg = when {
+                portTimedOut.get() -> "didn't report its RPC port in time"
+                lastErr != null -> lastErr
+                else -> "exited (code $code)"
+            }
             if (!sleepBackoff(backoffIdx, errMsg)) return
             backoffIdx = minOf(backoffIdx + 1, LezReaderSettings.BACKOFF_SECONDS.lastIndex)
         }
@@ -732,7 +816,7 @@ class LezReaderSupervisor(
             rpcPort = 0,
         )
         return try {
-            Thread.sleep(waitSec * 1000L)
+            sleepMs(waitSec * 1000L)
             true
         } catch (_: InterruptedException) {
             false
@@ -777,9 +861,22 @@ class LezReaderSupervisor(
     }
 
     companion object {
-        /** Picks a free ephemeral port on 127.0.0.1 by bind-and-close (see known limits above). */
-        internal fun pickLocalPort(): Int =
-            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        private val ANSI_ESCAPE = Regex("\u001B\\[[0-9;?]*[A-Za-z]")
+        private val RPC_PORT_LINE = Regex("Starting Indexer Service RPC server\\s+addr=127\\.0\\.0\\.1:(\\d+)(?:\\s|$)")
+
+        /**
+         * Parses `addr=127.0.0.1:<port>` from the indexer's startup log line:
+         * `... INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:8779`.
+         * Accepts only `127.0.0.1` and ports in `1..65535` (no leading zero); returns null otherwise.
+         */
+        fun parseRpcPort(line: String): Int? {
+            val clean = ANSI_ESCAPE.replace(line, "")
+            val m = RPC_PORT_LINE.find(clean) ?: return null
+            val digits = m.groupValues[1]
+            if (digits.startsWith("0")) return null
+            val port = digits.toIntOrNull() ?: return null
+            return port.takeIf { it in 1..65535 }
+        }
 
         /** Finds running liblezindexer.so processes of this app in /proc. */
         fun indexerPids(): List<Int> =

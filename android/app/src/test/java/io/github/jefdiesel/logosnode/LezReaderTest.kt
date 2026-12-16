@@ -351,46 +351,97 @@ class LezReaderTest {
         }
     }
 
+    private class FakeIndexerProcess : Process() {
+        private val pipeIn = java.io.PipedInputStream()
+        private val pipeOut = java.io.PipedOutputStream(pipeIn)
+        private val exitLatch = java.util.concurrent.CountDownLatch(1)
+        val destroyed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun emitLine(line: String) {
+            pipeOut.write((line + "\n").toByteArray(Charsets.UTF_8))
+            pipeOut.flush()
+        }
+
+        override fun getOutputStream(): java.io.OutputStream = java.io.ByteArrayOutputStream()
+        override fun getInputStream(): java.io.InputStream = pipeIn
+        override fun getErrorStream(): java.io.InputStream = java.io.ByteArrayInputStream(ByteArray(0))
+        override fun waitFor(): Int {
+            exitLatch.await()
+            return 0
+        }
+        override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean =
+            exitLatch.await(timeout, unit)
+        override fun exitValue(): Int {
+            if (exitLatch.count > 0) throw IllegalThreadStateException("still running")
+            return 0
+        }
+        override fun isAlive(): Boolean = exitLatch.count > 0
+        override fun destroy() {
+            destroyed.set(true)
+            try { pipeOut.close() } catch (_: Exception) {}
+            exitLatch.countDown()
+        }
+        override fun destroyForcibly(): Process {
+            destroy()
+            return this
+        }
+    }
+
+    // ---- Port parsing from indexer log ----
+
     @Test
-    fun supervisorWritesPrivateConfigStartsRelayPollsAndStopsCleanly() {
+    fun parseRpcPortAcceptsRealFormatAndRefusesJunkOtherHostsAndBadPorts() {
+        // Real tracing format
+        assertEquals(
+            8779,
+            LezReaderSupervisor.parseRpcPort(
+                "2026-12-16T16:13:17.000710Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:8779"
+            ),
+        )
+        // ANSI escapes stripped cleanly
+        assertEquals(
+            8779,
+            LezReaderSupervisor.parseRpcPort(
+                "2026-12-16T16:13:17.000710Z \u001B[32m INFO\u001B[0m \u001B[2mindexer_service\u001B[0m: Starting Indexer Service RPC server \u001B[3maddr\u001B[0m=127.0.0.1:8779"
+            ),
+        )
+        // Boundary valid ports
+        assertEquals(1, LezReaderSupervisor.parseRpcPort("INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:1"))
+        assertEquals(65535, LezReaderSupervisor.parseRpcPort("INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:65535"))
+
+        // Junk, wrong prefix, other hosts, port 0, > 65535, trailing garbage -> refused
+        val refused = listOf(
+            "",
+            "random log line",
+            "bedrock_config addr=127.0.0.1:43210",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=0.0.0.0:8779",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.2:8779",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=192.168.1.10:8779",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=localhost:8779",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=[::1]:8779",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:0",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:08779",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:65536",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:99999999999999999",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:-1",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:abc",
+            "2026-12-16T16:13:17Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:8779extra",
+        )
+        for (line in refused) {
+            assertNull("expected null for: $line", LezReaderSupervisor.parseRpcPort(line))
+        }
+    }
+
+    @Test
+    fun supervisorWritesPrivateConfigReadsPortFromLateLogLinePollsAndStopsCleanly() {
         val dir = tmp.newFolder("lez-reader-sup")
         val files = LezReaderFiles(dir)
         val channelId = "ab".repeat(32)
         val launchedLatch = java.util.concurrent.CountDownLatch(1)
         val polledLatch = java.util.concurrent.CountDownLatch(1)
-        val destroyed = java.util.concurrent.atomic.AtomicBoolean(false)
         var capturedRelay: LezReaderRelay? = null
-        var capturedRpcPort = 0
-
-        val fakeProcess = object : Process() {
-            private val pipeIn = java.io.PipedInputStream()
-            private val pipeOut = java.io.PipedOutputStream(pipeIn)
-            private val exitLatch = java.util.concurrent.CountDownLatch(1)
-
-            override fun getOutputStream(): java.io.OutputStream = java.io.ByteArrayOutputStream()
-            override fun getInputStream(): java.io.InputStream = pipeIn
-            override fun getErrorStream(): java.io.InputStream = java.io.ByteArrayInputStream(ByteArray(0))
-            override fun waitFor(): Int {
-                exitLatch.await()
-                return 0
-            }
-            override fun waitFor(timeout: Long, unit: java.util.concurrent.TimeUnit): Boolean =
-                exitLatch.await(timeout, unit)
-            override fun exitValue(): Int {
-                if (exitLatch.count > 0) throw IllegalThreadStateException("still running")
-                return 0
-            }
-            override fun isAlive(): Boolean = exitLatch.count > 0
-            override fun destroy() {
-                destroyed.set(true)
-                try { pipeOut.close() } catch (_: Exception) {}
-                exitLatch.countDown()
-            }
-            override fun destroyForcibly(): Process {
-                destroy()
-                return this
-            }
-        }
+        val polledPort = java.util.concurrent.atomic.AtomicInteger(0)
+        val fakeProcess = FakeIndexerProcess()
 
         val sup = LezReaderSupervisor(
             files = files,
@@ -404,12 +455,12 @@ class LezReaderTest {
                 LezReaderRelay(connectUpstream = { throw java.io.IOException("unused") }, log = log)
                     .also { capturedRelay = it }
             },
-            launch = { cfg, rpcPort, _ ->
-                capturedRpcPort = rpcPort
+            launch = { _, _ ->
                 launchedLatch.countDown()
                 fakeProcess
             },
-            rpcStatus = {
+            rpcStatus = { port ->
+                polledPort.set(port)
                 polledLatch.countDown()
                 LezReaderRpc.IndexerStatus("Syncing", null, 4_200L, null)
             },
@@ -420,7 +471,20 @@ class LezReaderTest {
         try {
             sup.start()
             assertTrue("supervisor should launch indexer", launchedLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            assertTrue("poller should query RPC", polledLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
+
+            // Before the port line arrives (junk / other host lines only): stays "Starting…", port still 0, no polling.
+            fakeProcess.emitLine("2026-12-16T16:13:15.000000Z  INFO indexer_service: Opening RocksDB")
+            fakeProcess.emitLine("2026-12-16T16:13:16.000000Z  INFO indexer_service: Starting Indexer Service RPC server addr=0.0.0.0:1234")
+            Thread.sleep(80)
+            val beforeSnap = sup.snapshot(enabled = true)
+            assertEquals("Starting…", LezReaderStatusText.statusLine(beforeSnap))
+            assertEquals(0, beforeSnap.rpcPort)
+            assertEquals(0, polledPort.get())
+
+            // Now the real line arrives late; a second port line later is ignored.
+            fakeProcess.emitLine("2026-12-16T16:13:17.000710Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:8779")
+            fakeProcess.emitLine("2026-12-16T16:13:18.000000Z  INFO indexer_service: Starting Indexer Service RPC server addr=127.0.0.1:9999")
+            assertTrue("poller should query RPC once port arrives", polledLatch.await(5, java.util.concurrent.TimeUnit.SECONDS))
             Thread.sleep(50)
 
             // Config file must be owner-only (0600) and match live relay port + password + channelId
@@ -433,18 +497,66 @@ class LezReaderTest {
             assertEquals(false, cfg.getBoolean("allow_chain_reset"))
             assertEquals("http://127.0.0.1:${capturedRelay!!.port}", cfg.getJSONObject("bedrock_config").getString("addr"))
             assertEquals(capturedRelay!!.password, cfg.getJSONObject("bedrock_config").getJSONObject("auth").getString("password"))
-            assertTrue(capturedRpcPort in 1..65535)
+            assertEquals(8779, polledPort.get())
             assertTrue(capturedRelay!!.running)
 
             val snap = sup.snapshot(enabled = true)
+            assertEquals(8779, snap.rpcPort)
             assertEquals("Reading the chain: LEZ block 4,200.", LezReaderStatusText.statusLine(snap))
             assertEquals(4_190L, snap.lastFinalizedBlockId)
             assertEquals(55_000L, snap.logosHeight)
 
             sup.stop("test stop")
-            assertTrue("child process must be destroyed on stop", destroyed.get())
+            assertTrue("child process must be destroyed on stop", fakeProcess.destroyed.get())
             assertFalse("relay must stop with indexer", capturedRelay!!.running)
             assertFalse(sup.running)
+        } finally {
+            sup.stop("cleanup")
+        }
+    }
+
+    @Test
+    fun supervisorRestartsWithBackoffWhenPortLineNeverArrives() {
+        val dir = tmp.newFolder("lez-reader-timeout")
+        val files = LezReaderFiles(dir)
+        val channelId = "cd".repeat(32)
+        val launchCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val secondLaunchLatch = java.util.concurrent.CountDownLatch(1)
+        val backoffDelays = java.util.Collections.synchronizedList(mutableListOf<Long>())
+        val firstProc = FakeIndexerProcess()
+        val secondProc = FakeIndexerProcess()
+
+        val sup = LezReaderSupervisor(
+            files = files,
+            channelIdProvider = { channelId },
+            binaryPresent = { true },
+            hasPrivateSocket = { true },
+            nodeRunning = { true },
+            nodeApiAnswers = { true },
+            nodeLogosHeight = { null },
+            createRelay = { log ->
+                LezReaderRelay(connectUpstream = { throw java.io.IOException("unused") }, log = log)
+            },
+            launch = { _, _ ->
+                if (launchCount.incrementAndGet() == 1) {
+                    firstProc
+                } else {
+                    secondLaunchLatch.countDown()
+                    secondProc
+                }
+            },
+            portBindTimeoutMs = 150L,
+            sleepMs = { ms -> backoffDelays += ms },
+        )
+
+        try {
+            sup.start()
+            assertTrue(
+                "supervisor should restart after port bind timeout",
+                secondLaunchLatch.await(5, java.util.concurrent.TimeUnit.SECONDS),
+            )
+            assertTrue("hung first process must be destroyed", firstProc.destroyed.get())
+            assertTrue("backoff should use initial 10 s delay", backoffDelays.contains(10_000L))
         } finally {
             sup.stop("cleanup")
         }

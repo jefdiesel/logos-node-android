@@ -1300,10 +1300,10 @@ class NodeService : Service() {
                 }
             },
             createRelay = { relayLog -> LezReaderRelay.forNodeSocket(files.apiSocket, relayLog) },
-            launch = { cfg, rpcPort, dataDir ->
+            launch = { cfg, dataDir ->
                 val libDir = applicationInfo.nativeLibraryDir
                 val bin = LezReaderFiles.binary(libDir)
-                ProcessBuilder(bin.path, cfg.path, "--port", rpcPort.toString(), "--data-dir", dataDir.path)
+                ProcessBuilder(bin.path, cfg.path, "--port", "0", "--data-dir", dataDir.path)
                     .directory(lf.dir)
                     .redirectErrorStream(true)
                     .apply {

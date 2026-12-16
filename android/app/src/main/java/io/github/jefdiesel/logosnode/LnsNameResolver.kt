@@ -48,6 +48,12 @@ class LnsNameResolver(
          * for the local LEZ reader. Null when the profile omits it or gives an invalid value.
          */
         val lezChannelId: String? = null,
+        val nativeProgram: String = DEFAULT_NATIVE_PROGRAM,
+        val deedNftProgram: String? = null,
+        val bridgeProgram: String? = null,
+        val configAccount: String? = null,
+        val tokenProgram: String? = null,
+        val symbols: Map<String, String> = emptyMap(),
     ) {
         val rpcHost: String
             get() = try {
@@ -83,6 +89,7 @@ class LnsNameResolver(
             val texts: Map<String, String>,
             val rpcHost: String,
             val fetchOnChainPage: () -> OnChainPage?,
+            val account: String? = null,
         ) : Resolution()
 
         data class NotFound(val name: String) : Resolution()
@@ -136,22 +143,24 @@ class LnsNameResolver(
             return Resolution.NotFound(name)
         }
 
-        val texts = if (rec.sealed.isEmpty()) {
-            emptyMap()
+        val profile = if (rec.sealed.isEmpty()) {
+            null
         } else {
             val plaintext = LnsCrypto.openSealed(d.key, rec.sealed, "record")
             if (plaintext == null) {
-                emptyMap()
+                null
             } else {
-                val profile = try {
+                val decoded = try {
                     decodeProfile(plaintext)
                 } catch (_: IllegalArgumentException) {
                     null
                 }
                 // Bind profile strictly to the requested name (never trust another name's sealed profile)
-                if (profile != null && profile.name == name) profile.texts else emptyMap()
+                if (decoded != null && decoded.name == name) decoded else null
             }
         }
+        val texts = profile?.texts ?: emptyMap()
+        val account = profile?.account
 
         val fetchPage: () -> OnChainPage? = {
             val pageAddr = LnsCrypto.pageAddress(registry, pageId)
@@ -181,10 +190,12 @@ class LnsNameResolver(
             texts = texts,
             rpcHost = rpcHost,
             fetchOnChainPage = fetchPage,
+            account = account,
         )
     }
 
     companion object {
+        const val DEFAULT_NATIVE_PROGRAM = "11111111111111111111111111111111"
         const val GRACE_MS = 2_592_000_000L // 30 days
         const val MAX_RECORD_SEALED = 12 * 1024
         const val MAX_VPK_BYTES = 4096
@@ -229,6 +240,12 @@ class LnsNameResolver(
             var zoneId: String? = null
             var lezChunkPrograms: List<String> = emptyList()
             var lezChannelId: String? = null
+            var nativeProgram = DEFAULT_NATIVE_PROGRAM
+            var deedNftProgram: String? = null
+            var bridgeProgram: String? = null
+            var configAccount: String? = null
+            var tokenProgram: String? = null
+            var symbols: Map<String, String> = emptyMap()
 
             // a JSON null is "not set" (org.json's optString would give the text "null" on Android)
             fun JSONObject.text(key: String): String? =
@@ -256,6 +273,26 @@ class LnsNameResolver(
                         val raw = obj.text("lez_channel_id")
                         lezChannelId = raw?.takeIf { isValidLezChannelId(it) }
                     }
+                    obj.text("native_program")?.let { nativeProgram = it }
+                    if (obj.has("deed_nft_program")) deedNftProgram = obj.text("deed_nft_program")
+                    if (obj.has("bridge_program")) bridgeProgram = obj.text("bridge_program")
+                    if (obj.has("config_account")) configAccount = obj.text("config_account")
+                    if (obj.has("token_program")) tokenProgram = obj.text("token_program")
+                    if (obj.has("symbols") && !obj.isNull("symbols")) {
+                        val symObj = obj.optJSONObject("symbols")
+                        if (symObj != null) {
+                            val map = LinkedHashMap<String, String>()
+                            val keys = symObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = symObj.opt(k)
+                                if (v is String && v.trim().isNotEmpty()) {
+                                    map[k] = v.trim()
+                                }
+                            }
+                            symbols = map
+                        }
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -272,6 +309,12 @@ class LnsNameResolver(
                 zoneId = zoneId,
                 lezChunkPrograms = lezChunkPrograms,
                 lezChannelId = lezChannelId,
+                nativeProgram = nativeProgram,
+                deedNftProgram = deedNftProgram,
+                bridgeProgram = bridgeProgram,
+                configAccount = configAccount,
+                tokenProgram = tokenProgram,
+                symbols = symbols,
             )
         }
 
