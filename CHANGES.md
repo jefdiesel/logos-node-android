@@ -1,5 +1,20 @@
 # Changes
 
+## 0.5.66 (web app 0.9.56): trial build, not released
+
+LEZ reader (Node screen, off by default): LEZ's own indexer runs on the phone and rebuilds every LEZ account and its
+transactions from the phone's own node. Nothing is sent anywhere; the Watch screen will read from it.
+
+- The indexer (LEZ v0.4.1 `indexer_service`, in-process executor, RPC on 127.0.0.1 only) is a third bundled binary,
+  `liblezindexer.so`, pinned by sha256 in `android/lez-indexer.properties`.
+- It reads the node through a read-only relay in the app: GET only, chain paths only, a new secret at every start
+  (basic auth), so other apps on the phone can't use it to reach the node.
+- Reads 500 slots of Logos chain at a time: the indexer gives up on a node request after 30 s.
+- The LEZ channel id comes from the network profile (`lez_channel_id` in `app/lez04.json`).
+- Known limits: the indexer's own RPC is on 127.0.0.1, so other apps could query it (public chain data); its port is
+  picked by bind-and-close. Both are fixed before Watch shows balances from it.
+- Kotlin tests: 353 (15 new).
+
 ## 0.5.65 (web app 0.9.56)
 
 A name whose record points straight at one big PDF (lns://lan-03) now opens in the PDF viewer. 0.5.64 still loaded it as a page and refused it at the 8 MiB page cap; the Browser now reads the file's manifest first and sends a PDF over 8 MiB (up to 64 MiB) to the viewer.

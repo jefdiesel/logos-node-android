@@ -139,6 +139,23 @@ while read -r ver lib run artifact sha; do
   cp "$WORK/sdl/names" "$J/$lib"
 done < "$WORK/signers.txt"
 
+# the LEZ reader (LEZ's own indexer, LezReader.kt), pinned by android/lez-indexer.properties: from a CI run when that
+# file names one; until the indexer has its own CI build, a trial build takes it from LEZ_INDEXER_FILE, which must have
+# the pinned sha256. No sha256 pinned: no reader in this build (the Node screen says "Not in this build.").
+LEZ_SHA=$( { prop android/lez-indexer.properties sha256; } 2>/dev/null || true)
+if [ -n "$LEZ_SHA" ]; then
+  LEZ_RUN=$(prop android/lez-indexer.properties run)
+  if [ -n "$LEZ_RUN" ]; then
+    gh run download "$LEZ_RUN" -R "$REPO_GH" -n "$(prop android/lez-indexer.properties artifact)" -D "$WORK/ldl"
+    LEZ_SRC="$WORK/ldl/indexer_service"
+  else
+    LEZ_SRC=${LEZ_INDEXER_FILE:-}
+    [ -n "$LEZ_SRC" ] || fail "android/lez-indexer.properties pins no CI run: set LEZ_INDEXER_FILE to the trial binary"
+  fi
+  [ "$(sha256 "$LEZ_SRC")" = "$LEZ_SHA" ] || fail "the LEZ indexer ($LEZ_SRC) doesn't match android/lez-indexer.properties"
+  cp "$LEZ_SRC" "$J/liblezindexer.so"
+fi
+
 # ---- 4. build ------------------------------------------------------------------------------------------------------
 export GRADLE_USER_HOME=${GRADLE_USER_HOME:-${TMPDIR:-/tmp}/logos-release-gradle-home}
 mkdir -p "$GRADLE_USER_HOME"
@@ -183,6 +200,7 @@ while read -r sum name; do
 done < android/messaging.sha256
 ! unzip -l "$A" | grep -q ' lib/arm64-v8a/libnames\.so$' || fail "the LEZ 0.3 signer (libnames.so) is still in the APK"
 while read -r ver lib run artifact sha; do in_apk "lib/arm64-v8a/$lib" "$sha" "the pinned $ver signer"; done < "$WORK/signers.txt"
+[ -z "$LEZ_SHA" ] || in_apk lib/arm64-v8a/liblezindexer.so "$LEZ_SHA" "the pinned LEZ indexer"
 for f in server.py index.html release.json names/names.js names/lookup.js messages/messages.js qr/qrcode.js \
          lez04.py lez04.json lez-versions.json signer04.py net04/net04.js net04/sign04.js net04/name04.js net04/nft.js net04/fonts/Gloock-Regular.ttf net04/fonts/FiraCode-VF.ttf; do
   in_apk "assets/webapp/$f" "$(sha256 "app/$f")" "app/$f"

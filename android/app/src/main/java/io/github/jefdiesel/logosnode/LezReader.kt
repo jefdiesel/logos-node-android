@@ -207,6 +207,8 @@ class LezReaderDiskTracker(
 
 /** Config builder and availability checks for the local LEZ indexer. */
 object LezReaderConfig {
+    /** Slots of Logos chain history per read from the node (the indexer's own default is 10,000). */
+    const val BACKFILL_BATCH_SLOTS = 500
     const val UNAVAILABLE_NO_BINARY = "Not in this build."
     const val UNAVAILABLE_NO_SOCKET = "Needs a node build with a private socket."
     const val UNAVAILABLE_NO_CHANNEL = "This network doesn't name its LEZ channel."
@@ -247,6 +249,10 @@ object LezReaderConfig {
             .put("channel_id", channelId)
             .put("allow_chain_reset", false)
             .put("event_filter", "archival")
+            // The indexer gives up on any node request after 30 s. Its default of 10,000 slots per read came to
+            // 45-58 MB near the chain's tip in a desktop run and never finished; 500 slots keeps each read a few MB,
+            // well inside that limit even with the phone's node doing the work.
+            .put("backfill_batch_slots", BACKFILL_BATCH_SLOTS)
         return root.toString(2) + "\n"
     }
 

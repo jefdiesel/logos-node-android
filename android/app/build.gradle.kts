@@ -100,8 +100,8 @@ android {
         applicationId = "io.github.jefdiesel.logosnode"
         minSdk = 28 // the node binary is built for API 28
         targetSdk = 36
-        versionCode = 76
-        versionName = "0.5.65"
+        versionCode = 77
+        versionName = "0.5.66"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "NODE_VERSION", "\"$nodeVersion\"")
         buildConfigField("String", "NODE_SHA256", "\"$nodeSha256\"")
@@ -171,6 +171,8 @@ android {
             keepDebugSymbols += listOf("**/libwakurunner.so", "**/liblogosdelivery.so", "**/librln.so", "**/libmeshbind.so")
             // the LEZ 0.4 signer, `names` built bare by names04-build (android/NAMES04.md)
             keepDebugSymbols += "**/libnames04.so"
+            // the LEZ reader's indexer (android/lez-indexer.properties), byte for byte as pinned
+            keepDebugSymbols += "**/liblezindexer.so"
         }
     }
 
