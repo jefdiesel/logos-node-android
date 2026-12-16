@@ -43,6 +43,11 @@ class LnsNameResolver(
          * as text in older profiles). A manifest sent to any of them is read; empty means not pinned.
          */
         val lezChunkPrograms: List<String> = emptyList(),
+        /**
+         * The Logos chain channel id where LEZ blocks are inscribed (`lez_channel_id`, 64 hex chars),
+         * for the local LEZ reader. Null when the profile omits it or gives an invalid value.
+         */
+        val lezChannelId: String? = null,
     ) {
         val rpcHost: String
             get() = try {
@@ -212,12 +217,18 @@ class LnsNameResolver(
             return ids.ifEmpty { null }
         }
 
+        private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
+
+        /** Exactly 64 hex characters (32-byte LEZ channel id). */
+        fun isValidLezChannelId(value: String?): Boolean = value != null && HEX_64.matches(value)
+
         fun loadConfig(webAppDir: File?, walletDataDir: File?, shippedJson: String? = null): Lez04Config {
             var rpcUrl = ""
             var registry = ""
             var chainId: String? = null
             var zoneId: String? = null
             var lezChunkPrograms: List<String> = emptyList()
+            var lezChannelId: String? = null
 
             // a JSON null is "not set" (org.json's optString would give the text "null" on Android)
             fun JSONObject.text(key: String): String? =
@@ -228,12 +239,23 @@ class LnsNameResolver(
                 try {
                     val obj = JSONObject(text)
                     // another RPC than the one so far: that chain's pins say nothing about it (as lez04.config)
-                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null; lezChunkPrograms = emptyList() } }
+                    obj.text("rpc_url")?.let {
+                        if (it != rpcUrl) {
+                            chainId = null
+                            zoneId = null
+                            lezChunkPrograms = emptyList()
+                            lezChannelId = null
+                        }
+                    }
                     obj.text("rpc_url")?.let { rpcUrl = it }
                     obj.text("lns_registry")?.let { registry = it }
                     obj.text("chain_id")?.let { chainId = it }
                     obj.text("zone_id")?.let { zoneId = it }
                     chunkProgramIds(obj)?.let { lezChunkPrograms = it }
+                    if (obj.has("lez_channel_id")) {
+                        val raw = obj.text("lez_channel_id")
+                        lezChannelId = raw?.takeIf { isValidLezChannelId(it) }
+                    }
                 } catch (_: Exception) {
                 }
             }
@@ -249,6 +271,7 @@ class LnsNameResolver(
                 chainId = chainId,
                 zoneId = zoneId,
                 lezChunkPrograms = lezChunkPrograms,
+                lezChannelId = lezChannelId,
             )
         }
 
