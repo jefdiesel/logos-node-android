@@ -13,10 +13,10 @@ on:
     inputs:
       node_version:
         description: Node release tag to build
-        default: "0.4.2"
+        default: "0.4.4"
       node_commit:
         description: The commit that tag must point at (the build fails otherwise)
-        default: "db43fdf417706816338b661916cb9a30507259bf"
+        default: "9476e375872ad3e118e66fb1d3b73547aa3734ec"
 permissions:
   contents: read
 # "shell: bash" runs every step with -eo pipefail (the default is -e only), so a failing command
@@ -25,9 +25,9 @@ defaults:
   run:
     shell: bash
 env:
-  NODE_VERSION: ${{ inputs.node_version || '0.4.2' }}
+  NODE_VERSION: ${{ inputs.node_version || '0.4.4' }}
   # the commit tag NODE_VERSION must resolve to: a tag can be moved, a commit can't (native/check-source.sh)
-  NODE_COMMIT: ${{ inputs.node_commit || 'db43fdf417706816338b661916cb9a30507259bf' }}
+  NODE_COMMIT: ${{ inputs.node_commit || '9476e375872ad3e118e66fb1d3b73547aa3734ec' }}
   ANDROID_API: "28"
   # pinned NDK; installed with sdkmanager if the runner image does not have it
   NDK_VERSION: "30.0.16248370"

@@ -1,5 +1,11 @@
 # Changes
 
+## 0.5.69 (web app 0.9.56): trial build, not released
+
+- Node 0.4.4 (was 0.4.2): upstream's fix for a memory leak in Blend that made the node's memory keep climbing
+  (logos-blockchain #4428). The only other change upstream is the version number; same patches (0002 + 0003 + 0004,
+  "gate"), built by native-build run 50098832890.
+
 ## 0.5.68 (web app 0.9.56): trial build, not released
 
 Watch:
