@@ -11,8 +11,8 @@ val nodeSha256 = (findProperty("nodeSha256") as String?) ?: "unknown"
 // whether the app runs the node's API on its private socket ("api") or on TCP, so a build that doesn't know it
 // must not produce an APK that could ship a socket-patched node on TCP (android/LOCAL-APIS.md, review S2).
 val nodeVariant = (findProperty("nodeVariant") as String?)?.trim().orEmpty()
-if (nodeVariant !in setOf("api", "patched", "unpatched")) {
-    throw GradleException("-PnodeVariant must be api, patched or unpatched (android/node.properties), not '$nodeVariant'")
+if (nodeVariant !in setOf("api", "gate", "patched", "unpatched")) {
+    throw GradleException("-PnodeVariant must be api, gate, patched or unpatched (android/node.properties), not '$nodeVariant'")
 }
 // ...and it must say what the bundled binary is: each patched node names its patches in its own bytes
 // (native/check-binary.sh does the same check in the native build). Skipped when no binary is in place yet.
@@ -30,12 +30,15 @@ run {
         }
         val has0001 = has("0001-fast-replay-from-own-storage")
         val has0002 = has("0002-api-unix-socket")
+        val has0003 = has("0003-android-dns-config")
+        val has0004 = has("0004-peer-gate")
         val ok = when (nodeVariant) {
-            "api" -> has0002 && !has0001
+            "api" -> has0002 && has0003 && !has0001 && !has0004
+            "gate" -> has0002 && has0003 && has0004 && !has0001
             "patched" -> has0001
             else -> !has0001 && !has0002
         }
-        if (!ok) throw GradleException("-PnodeVariant=$nodeVariant doesn't match the bundled node (patch 0001: $has0001, patch 0002: $has0002)")
+        if (!ok) throw GradleException("-PnodeVariant=$nodeVariant doesn't match the bundled node (patch 0001: $has0001, patch 0002: $has0002, patch 0003: $has0003, patch 0004: $has0004)")
     }
 }
 
@@ -97,8 +100,8 @@ android {
         applicationId = "io.github.jefdiesel.logosnode"
         minSdk = 28 // the node binary is built for API 28
         targetSdk = 36
-        versionCode = 53
-        versionName = "0.5.42"
+        versionCode = 76
+        versionName = "0.5.65"
         ndk { abiFilters += "arm64-v8a" }
         buildConfigField("String", "NODE_VERSION", "\"$nodeVersion\"")
         buildConfigField("String", "NODE_SHA256", "\"$nodeSha256\"")
@@ -165,7 +168,7 @@ android {
             // ship the binary byte for byte as built (it is already stripped)
             keepDebugSymbols += "**/liblogosnode.so"
             // the messaging node's runner and libraries too (checked by sha256 in CI)
-            keepDebugSymbols += listOf("**/libwakurunner.so", "**/liblogosdelivery.so", "**/librln.so")
+            keepDebugSymbols += listOf("**/libwakurunner.so", "**/liblogosdelivery.so", "**/librln.so", "**/libmeshbind.so")
             // the LEZ 0.4 signer, `names` built bare by names04-build (android/NAMES04.md)
             keepDebugSymbols += "**/libnames04.so"
         }
@@ -193,6 +196,14 @@ dependencies {
     // dependency is ZXing core; no AndroidX, no Google Play services. (Its ScanContract names AndroidX's
     // ActivityResultContract but is never used, and no AndroidX class is in the APK: CI checks that.)
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    // zstd for ChunkTech version 2 files (LezChunk.zstdDecompressCapped): zstd-jni, BSD-2-Clause, the standard JVM
+    // binding of the reference C libzstd, which is fuzzed continuously (OSS-Fuzz). Pinned. The Android AAR ships
+    // libzstd-jni-<version>.so per ABI (arm64-v8a kept by abiFilters; 16 KB page aligned) and no other dependency.
+    // Only decompression is used. The plain jar (macOS/Linux natives) runs the same code in the JVM unit tests.
+    // 1.5.7-12 is the newest release whose AAR builds with compileSdk 36: from 1.5.7-13 on the AAR demands
+    // compileSdk 37 (an Android Gradle plugin upgrade). Same libzstd 1.5.7.
+    implementation("com.github.luben:zstd-jni:1.5.7-12@aar")
+    testImplementation("com.github.luben:zstd-jni:1.5.7-12")
     // JVM unit tests of the snapshot import (tar reader, RocksDB check, state swap); run with testDebugUnitTest
     testImplementation("junit:junit:4.13.2")
     // the real org.json for JVM tests (Android's own copy is only a stub there)

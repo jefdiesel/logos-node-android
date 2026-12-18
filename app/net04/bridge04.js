@@ -19,7 +19,7 @@
   const card = document.createElement("div");
   card.className = "card"; card.id = "b4-card"; card.hidden = true;
   card.innerHTML = `<h3 id="h-b4">Get LEZ from your Logos node</h3>
-    <p class="note" style="margin-top:0">Moves Logos coins from this phone's node wallet into your LEZ account (<span class="hash" id="b4-to"></span>). The node spends whole notes, so a little more than the amount may move. LEZ adds it once the Logos block is final: minutes, sometimes hours. It can't be undone.</p>
+    <p class="note" style="margin-top:0">Moves Logos coins to your LEZ account (<span class="hash" id="b4-to"></span>). Spends whole notes, so more may move. Takes minutes or hours. It can't be undone.</p>
     <label for="b4-amt">Amount</label>
     <input id="b4-amt" type="text" inputmode="numeric" placeholder="1000000" autocomplete="off" maxlength="45">
     <label for="b4-from" style="margin-top:10px;display:block">From</label>
@@ -43,6 +43,17 @@
     credited: ["Arrived in your LEZ account.", "good"],
     failed: ["Not sent.", "bad"],
   };
+
+  // It needs this phone's Logos node: while that is starting or catching up, "Show the plan" says when it opens, and a
+  // press says it again (never a silent press). (nodeState: index.html's, from /api/status.)
+  const NODE_WAIT = "Opens when the node has caught up";
+  const nodeReady = () => typeof nodeState === "undefined" || nodeState === "Online";
+  function gate() {
+    const b = $("b4-plan-go"), wait = !nodeReady();
+    b.classList.toggle("wait", wait); b.setAttribute("aria-disabled", String(wait));
+    if (!busy) b.textContent = wait ? NODE_WAIT : "Show the plan";
+  }
+  const sayWait = () => say("Getting LEZ from your Logos node opens when the node on this phone has caught up. Nothing was sent.");
 
   function clearPlan() {
     plan = null;
@@ -100,6 +111,7 @@
       sel.value = best.key;
     }
     $("b4-plan-go").disabled = busy || !keys.length;
+    gate();
     renderList(v.items);
   }
   async function load(force) {
@@ -118,6 +130,7 @@
   $("b4-plan-go").onclick = async () => {
     if (busy) return;
     clearPlan();
+    if (!nodeReady()) { sayWait(); return; }
     const amount = $("b4-amt").value.trim(), from = $("b4-from").value;
     if (!/^[0-9][0-9,]*$/.test(amount) || !/[1-9]/.test(amount)) { say("Enter an amount above 0, in whole units (like 1000000).", "bad"); $("b4-amt").focus(); return; }
     if (!from) { say("Choose which of this node's keys pays.", "bad"); return; }
@@ -132,6 +145,7 @@
   $("b4-amt").oninput = $("b4-from").onchange = () => { if (plan) { clearPlan(); say(""); } };
   $("b4-go").onclick = async () => {
     if (busy || !plan) return;
+    if (!nodeReady()) { clearPlan(); sayWait(); return; }
     busy = true; $("b4-go").disabled = $("b4-cancel").disabled = $("b4-plan-go").disabled = true;
     say("Depositing… (your node is sending it)");
     const r = await api("/api/wallet/bridge04/deposit", { amount: plan.amount, from: plan.from, plan: plan.plan });
@@ -148,7 +162,7 @@
     load(true);
   };
 
-  setInterval(() => load(false), 4000);
+  setInterval(() => { gate(); load(false); }, 4000);
   // the signer's own card shows or hides the box: follow it at once
   new MutationObserver(() => { if (box.hidden) card.hidden = true; else load(true); }).observe(box, { attributes: true, attributeFilter: ["hidden"] });
   load(true);

@@ -22,14 +22,14 @@ slot.innerHTML = `
       <p class="msg" id="n4n-wait" hidden>Reading…</p>
       <p class="note" id="n4n-nowallet" hidden>Add a LEZ 0.4 account first (Wallet, under LEZ 0.4): the name belongs to it.</p>
       <div id="n4n-none" hidden>
-        <p class="note" style="margin-top:0">An LNS name for this phone's LEZ 0.4 account <span class="hash" id="n4n-acct"></span>. People can then pay you and write to you by the name.</p>
+        <p class="note" style="margin-top:0">An LNS name for this phone's LEZ account <span class="hash" id="n4n-acct"></span>. People can then pay you and write to you by the name.</p>
         <label for="lns-in">LNS name (5 to 32 characters)</label>
         <input id="lns-in" type="text" maxlength="32" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="alice">
         <ul class="note" id="n4n-what" style="padding-left:20px">
-          <li>About 20 minutes: a first step, then the registration at least 15 minutes later, so nobody who sees it can take the name first. Keep the app open meanwhile. Other LEZ 0.4 sends and backups wait until it ends.</li>
-          <li>A deposit of 1,000,000 test LEZ, held while you keep the name, and fees of about 2,600,000 (worked out from the network's fee caps, not measured), from this account. The free test LEZ (Wallet) covers it. Claiming the name's NFT afterwards needs more test LEZ than is left of it.</li>
+          <li>About 20 minutes, in two steps. Keep the app open meanwhile; other LEZ sends and backups wait until it ends.</li>
+          <li>A deposit of 1,000,000 test LEZ, held while you keep the name, plus about 2,600,000 in fees. Free test LEZ (Wallet) covers it.</li>
           <li id="n4n-list">Once, a 61 MB download: the list of locked names, from GitHub.</li>
-          <li>Anyone who looks the name up then sees this phone's LEZ 0.4 account, its Logos address and its messaging address.</li>
+          <li>Anyone who looks the name up then sees this phone's LEZ account, its Logos address and its messaging address.</li>
         </ul>
         <button type="button" class="primary" id="n4n-go" style="width:100%">Register this name</button>
         <p class="msg" id="n4n-m" role="status"></p>
@@ -77,11 +77,12 @@ async function pointsHere(name) {
   if (g !== gen) return;
   const t = rec.texts || {};
   msg.textContent = !t.msg ? "Messages: not pointed at a messaging address yet." : here === true ? "Messages to " + name + " come to this phone."
+    : here === "no-pq" ? "Messages to " + name + " come to this phone, without its post-quantum key yet. Point it again to add it (one change)."
     : here === false ? "Messages to " + name + " go to another messaging address." : "Messages: pointed at a messaging address.";
   const ours = !!(rec.account && last && rec.account === last.account);
   pay.textContent = ours ? "Payments: LEZ 0.4 to this phone's account" + (t.blockchain ? ", Logos to a Logos address." : ".")
     : "Payments: no LEZ 0.4 account on it yet.";
-  btn.hidden = ours && here !== false && !!t.msg;
+  btn.hidden = ours && here !== false && here !== "no-pq" && !!t.msg;
 }
 
 function render(v) {
@@ -111,7 +112,7 @@ function render(v) {
     return;
   }
   box("n4n-none").hidden = false;
-  $("n4n-acct").textContent = "Public/" + v.account;
+  $("n4n-acct").textContent = window.SIGN04.short(v.account);
   $("n4n-list").hidden = !!v.shortlist;
 }
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
@@ -156,11 +157,12 @@ async function start(name) {
   if (g !== gen) return;
   b.disabled = false; b.textContent = "Register this name";
   if (rec === undefined) { m.className = "msg bad"; m.textContent = "Couldn't reach the name service, so nothing was sent. Try again."; return; }
-  if (rec) { m.className = "msg bad"; m.textContent = n + " is taken: someone holds it already. Pick another name."; return; }
+  // taken: the signer adopts it when this phone's account holds it (a name handed to this phone), else says it's taken
   go(n, b, m);
 }
-function go(name, b, m) {
-  window.SIGN04.run("/api/wallet/lez04/register", { name }, b, m, "Starting…",
+async function go(name, b, m) {
+  const pq = typeof window.msgPqEntries === "function" ? await window.msgPqEntries() : null;
+  window.SIGN04.run("/api/wallet/lez04/register", pq ? { name, pq } : { name }, b, m, "Starting…",
     v => (v.name || name) + " is yours, and points at this phone.",
     () => { $("lns-in").value = ""; load(); },
     () => load());
@@ -175,7 +177,9 @@ $("n4n-cont").addEventListener("click", () => { const n = last && last.registeri
 const pointMsg = async () => {
   const m = $("n4n-pm"), b = $("n4n-point"), g = gen;
   b.disabled = true; b.textContent = "Pointing…"; m.className = "msg"; m.textContent = "";
-  const r = await api("/api/wallet/lez04/point", {});
+  const pq = typeof window.msgPqEntries === "function" ? await window.msgPqEntries() : null;
+  if (g !== gen || $("v-open").hidden) return false;
+  const r = await api("/api/wallet/lez04/point", pq ? { pq } : {});
   if (g !== gen || r.stale || $("v-open").hidden) return false;
   b.disabled = false; b.textContent = "Point it at this phone";
   if (r.status === 401) { lockedNow(); return false; }

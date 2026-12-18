@@ -38,7 +38,7 @@ From 0.9.22, a message from someone who isn't in your chats is a request. "In yo
 chat with them (you started it, or accepted them), or their profile is still kept after you deleted the chat,
 or the message comes from a messaging address one of your contacts uses.
 
-- A request shows nowhere but **Settings > Messages > Requests**. The chat list gets one line ("2 message
+- A request shows nowhere but **Messages settings > Requests**. The chat list gets one line ("2 message
   requests") that opens it; there is no unread count, no badge and no preview. Its text shows only when you
   open that request, as plain text.
 - Each request says plainly who it is from:
@@ -50,7 +50,7 @@ or the message comes from a messaging address one of your contacts uses.
     ("Not checked yet" while the name service hasn't answered); it is never shown as alice;
   - "Unknown sender" for a message that doesn't prove where it came from.
 - **Accept** makes it a normal chat (for a proven name or an address). **Delete** removes it. **Block** removes
-  it and drops anything later from that messaging address unread; **Unblock** is in Settings > Messages >
+  it and drops anything later from that messaging address unread; **Unblock** is in Messages settings >
   Blocked. A block wins over a chat: if you also have a chat with a blocked address, nothing is sent to it and
   its messages are hidden (kept) until you unblock it; the chat says so, with Unblock. A claimed name can't be accepted (Delete or Block it), and a message that doesn't prove its address
   can only be deleted: blocking an address it merely names would block someone else.
@@ -115,7 +115,7 @@ or the message comes from a messaging address one of your contacts uses.
 ## QR codes
 
 - Receive (in the wallet) shows your wallet address as a QR code: the 64 hex characters, nothing added.
-  Settings > Messages shows your messaging address as one (`msg:` and the 64 hex characters) when you tap
+  Messages settings shows your messaging address as one (`msg:` and the 64 hex characters) when you tap
   Show. Codes are drawn in the page by a vendored encoder (app/qr), with no network requests. No amounts are
   in them.
 - Inside the Android app, Send and New chat have **Scan**, which opens the phone's camera
@@ -162,11 +162,43 @@ or the message comes from a messaging address one of your contacts uses.
 
 From 0.9.22 every message is padded before it is sealed, so the network sees one of four sizes, not the
 length of what you wrote: the sealed text (the JSON inside the encryption) is exactly 512, 2,048, 8,192 or
-15,872 bytes, which is 585, 2,121, 8,265 or 15,945 bytes on the wire. A short message goes from about 475 to
-585 bytes. The padding is a field `"p"` of spaces next to the format's own fields; readers of the version 1
-format (the Names web app included) take only the fields they know, so they open these messages as before.
-The field is inside the encryption and outside the sender's proof. The largest text the format allows (2,000
-characters, at worst 6 bytes each once escaped) fits the top size. Copies kept on the phone are not padded.
+15,872 bytes, which is 585, 2,121, 8,265 or 15,945 bytes on the wire in version 1, and 1,673, 3,209, 9,353 or
+17,033 bytes in version 2. A short message goes from about 475 to 585 bytes in v1 (1,673 in v2). The padding is
+a field `"p"` of spaces next to the format's own fields; readers of the version 1 format (the Names web app
+included) take only the fields they know, so they open v1 messages as before. The field is inside the
+encryption and outside the sender's proof. The largest text the format allows (2,000 characters, at worst 6
+bytes each once escaped) fits the top size. Copies kept on the phone are not padded.
+
+## Version 2: post-quantum
+
+From 0.9.46, messages can use Names Messages version 2: hybrid **X25519 + ML-KEM-768** (FIPS 203), so a
+recorded relay message stays confidential if either X25519 or ML-KEM-768 holds ("record now, decrypt later").
+Sender authentication stays the version 1 HMAC.
+
+- **Keys**: derived deterministically from the existing 32-byte Ed25519 messaging seed — nothing new is stored
+  and backups do not change. `dz = HKDF-SHA256(ikm = seed, salt = 32 zero bytes, info = "names/msg/v2/ml-kem-768",
+  L = 64)` feeds `ML-KEM-768.KeyGen_internal(dz[0..32], dz[32..64])`, giving a 1,184-byte encapsulation key `ek`
+  and a 2,400-byte decapsulation key `dk`. (Legacy v1 keys with no seed continue opening and sending v1.)
+- **Publishing on a name**: `ek` is base64url-encoded without padding (1,579 characters) and split into four LNS
+  text entries `msg.pq.1`, `msg.pq.2`, `msg.pq.3` and `msg.pq.4` of 395, 395, 395 and 394 characters. Registering
+  a name or tapping **Use \<name\> for messages** / **Point it at this phone** writes `msg` and all four
+  `msg.pq.N` entries in a single `names profile` transaction. A reader joins the four, decodes base64url, and
+  accepts the key only if `msg` is also set and the result is exactly 1,184 bytes passing the FIPS 203 modulus
+  check (every 12-bit coefficient below 3,329); anything else is treated as no v2 key.
+- **Wire format**: `0x02 ‖ eph_pub (32) ‖ kem_ct (1,088) ‖ nonce (24) ‖ XChaCha20-Poly1305 ciphertext+tag`.
+  `ss_x = X25519(eph_secret, to_x25519_pub)` (refusing all-zero), `(kem_ct, ss_k) = ML-KEM-768.Encaps(to_ek)`,
+  and `key = HKDF-SHA256(ikm = ss_x ‖ ss_k, salt = eph_pub ‖ to_x25519_pub ‖ SHA-256(to_ek), info = "names/msg/v2",
+  L = 32)`. Associated data is `0x02 ‖ eph_pub ‖ kem_ct`. The sealed plaintext is the v1 padded JSON (1,161 bytes
+  of v2 overhead around the 512 / 2,048 / 8,192 / 15,872 plaintext classes; the server's per-message limit is
+  18 KiB to cover the 17,033-byte top class).
+- **Choosing v1 or v2, and pinning**: when a recipient name publishes a valid v2 key, the app sends v2; to a
+  name without `msg.pq.*` or a nameless messaging address, it sends v1. The receiver opens both by the first
+  byte (`0x01` or `0x02`). Trust on first use pins the pair `(msg, sha256(ek))`: a change to either (including a
+  v2-to-v1 removal) is treated as "address changed" and stops sending until accepted or re-checked. A
+  conversation's **Details** shows **Post-quantum: on** once the last message each way was v2 (state only, no
+  badge).
+- **Test vectors**: `tools/msg-v2-vectors.mjs` generates `tests/msg_v2_vectors.json` offline (checked by
+  `tests/msg_v2_test.mjs` alongside `tests/msg_vectors.json` and by Basecamp's Rust implementation).
 
 ## Sending without a name
 
@@ -203,6 +235,16 @@ each one. Under your message a clock means it's waiting or on its way, one tick 
 **Not sent** comes with **Retry**. The network holds a sent message so the other person gets it the next time
 they're online; the app can't tell when they read it. A message written while you're offline waits and goes
 when you're back. Message details (tap a message) show the state for each recipient.
+
+**Sent? Not confirmed** (grey, with **Send again**) means the messaging node never answered for it, usually because
+it restarted (on a local mesh it does at every network change); the message most likely went. Send again sends the
+same sealed message, which the other phone keeps once. It shows as sent once that person writes in the chat after
+it. Only an error from the network is **Not sent**.
+
+With no internet (a local mesh) the name service can't be reached. A contact whose messaging address is saved on
+this phone is then sent to that address, post-quantum as usual (the saved chats keep each contact's post-quantum
+key with the pin), and the line above the message box says so; someone with no saved address can't be written to
+until the name service is reached again.
 
 ## Limits
 

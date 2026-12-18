@@ -8,7 +8,7 @@ Python standard library only. Wallet calls need a PIN that is set on first use.
 import base64, calendar, hashlib, hmac, http.server, json, os, re, secrets, shlex, shutil, struct, subprocess, sys, tempfile, threading, time
 import urllib.error, urllib.parse, urllib.request
 
-APP_VERSION = "0.9.42"
+APP_VERSION = "0.9.56"
 # APP_EMBEDDED=android: this app runs inside the Android app (embedded Python, page in a WebView).
 # Then it never updates or restarts itself (the Android app brings new versions), and fingerprint
 # unlock goes through the phone's own fingerprint check instead of a passkey. Unset: nothing changes.
@@ -140,13 +140,65 @@ def as_int(v):
 def node_status():
     code, info = node("/cryptarchia/info", timeout=5)
     if code != 200 or not isinstance(info, dict):
+        _node_probe["at"], _node_probe["ok"] = time.monotonic(), False
         return None
     c = info.get("cryptarchia_info", info)
     out = {"height": c.get("height"), "slot": c.get("slot"), "state": c.get("state"), "phase": info.get("phase"),
            "lib_slot": c.get("lib_slot")}
     code, net = node("/network/info", timeout=5)
     out["peers"] = len(net.get("connected_peers") or []) if code == 200 and isinstance(net, dict) else None
+    _node_probe["at"], _node_probe["ok"] = time.monotonic(), True
+    _replay_memo.clear()                     # it answers: any replay is over
+    note_last_height(out["height"])
     return out
+
+
+# ---- while the node starts or re-checks its saved blocks (10 minutes and more on a slow phone) its API takes a
+# request and answers nothing until it is done, so every read of it waits out its timeout. The wallet's own reads
+# (its accounts, the bridge's keys) then skip the node for a little while after a probe it didn't answer, and the
+# page shows what it last knew. (The page asks /api/status every 5 s, which probes again.)
+NODE_QUIET_FOR = 10.0
+_node_probe = {"at": 0.0, "ok": True}
+
+
+def node_answering():
+    """False when the node's last probe (node_status) got no answer less than NODE_QUIET_FOR seconds ago."""
+    return _node_probe["ok"] or time.monotonic() - _node_probe["at"] >= NODE_QUIET_FOR
+
+
+# The node's height when it last answered, for the Node screen while it doesn't (not wallet data: a public chain
+# height). Written when it changes, at most once a minute.
+NODE_LAST_FILE = os.path.join(DATA_DIR, "node-last-height.json")
+_last_height = {"height": None, "at": 0.0}
+
+
+def note_last_height(h):
+    if not isinstance(h, int) or isinstance(h, bool) or h < 0:
+        return
+    now = time.time()
+    if h == _last_height["height"] or (_last_height["height"] is not None and now - _last_height["at"] < 60):
+        return
+    _last_height["height"], _last_height["at"] = h, now
+    try:
+        tmp = NODE_LAST_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"height": h, "at": int(now)}, f)
+        os.replace(tmp, NODE_LAST_FILE)
+    except OSError:
+        pass
+
+
+def node_last_height():
+    """{"height", "at"} when the node last answered, or None."""
+    try:
+        with open(NODE_LAST_FILE) as f:
+            d = json.load(f)
+        if isinstance(d.get("height"), int) and d["height"] >= 0 and isinstance(d.get("at"), (int, float)):
+            return {"height": d["height"], "at": int(d["at"])}
+    except Exception:
+        pass
+    return None
 
 
 # ---- how far behind the chain this node is ----------------------------------------------------
@@ -299,8 +351,12 @@ def node_resync(st=None):
     return True
 
 
+_replay_memo = {}                        # {"path": the node's log, "n": blocks}: the replay going on
+
+
 def node_waiting():
     """What the node is doing while its API doesn't answer yet: running at all, how many saved blocks it is re-checking,
+    the height it had when it last answered (`last_height`: {height, at} or None),
     and whether it is stopped (`stopped`: the Android app's node-wanted.txt says "off", or there is no such file and no
     database, a fresh install that was never started; outside the Android app, simply not running). Without a process the node may still be starting
     (the app just opened, or the service's wait between restarts), so "not running" alone doesn't say stopped."""
@@ -319,16 +375,26 @@ def node_waiting():
         out["running"] = subprocess.run(["pgrep", "-f", "logos-blockchain-node"], capture_output=True, timeout=5).returncode == 0
     except Exception:
         out["running"] = None
+    # the replay: "found N stored blocks to replay" at its start, "N blocks replayed" at its end (the node writes
+    # nothing in between). A replay of many blocks outlasts the log's tail read here, so the count is remembered
+    # until its end line, or until the node answers.
     try:
         logs = os.path.join(os.path.dirname(NODE_CFG), "logs")
         newest = max((os.path.join(logs, f) for f in os.listdir(logs)), key=os.path.getmtime)
         with open(newest, "rb") as f:
             f.seek(0, 2); f.seek(max(0, f.tell() - 400000))
-            found = re.findall(rb"found (\d+) stored blocks to replay", f.read())
-        if found:
-            out["replay"] = int(found[-1])
+            tail = f.read()
+        found = list(re.finditer(rb"found (\d+) stored blocks to replay", tail))
+        done = tail.rfind(b" blocks replayed")
+        if found and found[-1].start() > done:
+            _replay_memo.update(path=newest, n=int(found[-1].group(1)))
+        elif found or done >= 0:
+            _replay_memo.clear()
+        if _replay_memo.get("path") == newest:
+            out["replay"] = _replay_memo["n"]
     except Exception:
         pass
+    out["last_height"] = node_last_height()
     # (Linux and Termux have no node-wanted.txt and nothing that starts the node again by itself: not running = stopped)
     out["stopped"] = out["running"] is False and (wanted == "off" or (wanted not in ("on", "off") and (not has_data or not EMBEDDED)))
     return out
@@ -440,7 +506,7 @@ def fetch_outside(url, body=None, cap=65536, timeout=8, total=None):
 ACCOUNT_ID_RE = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{32,44}\Z")
 NAME_RE = re.compile(r"\A(?!-)[a-z0-9-]{1,32}(?<!-)\Z")
 NAMES_DIR = os.path.join(APP_DIR, "names")
-MESSAGES_FILE_RE = re.compile(r"^/((?:messages/(?:noble-(?:ciphers|hashes)/)?|noble-curves/(?:abstract/)?)[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
+MESSAGES_FILE_RE = re.compile(r"^/((?:messages/(?:noble-(?:ciphers|hashes|post-quantum)/)?|noble-curves/(?:abstract/)?)[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
 NAMES_FILE_RE = re.compile(r"^/names/((?:noble-hashes/)?[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
 QR_FILE = "/qr/qrcode.js"                 # the QR code drawer (vendored, see app/qr/VENDORED.txt)
 NET04_FONTS = {"/net04/fonts/Gloock-Regular.ttf": "Gloock-Regular.ttf", "/net04/fonts/FiraCode-VF.ttf": "FiraCode-VF.ttf"}   # the name card's (OFL)
@@ -903,10 +969,12 @@ def balance_of(key):
     return None
 
 
-def accounts():
+def accounts(read=True):
+    """The wallet's accounts with their balances; read=False (the node isn't answering): the accounts only, from the
+    key file, every balance None, at once."""
     out = []
     for k in wallet_keys():
-        b = balance_of(k["key"])
+        b = balance_of(k["key"]) if read else None
         out.append({"key": k["key"], "label": k["label"],
                     "balance": str(b[0]) if b else None, "notes": b[1] if b else None})
     return out
@@ -1917,6 +1985,15 @@ def keystore_public():
         return None
 
 
+def keystore_has_secret():
+    """Whether the node's key file holds the LeaderFunding secret (so a LEZ account can be made from it)."""
+    try:
+        import signer04 as m4
+        return m4.keystore_leader_secret(keystore_text()) is not None
+    except Exception:
+        return False
+
+
 def keystore_location():
     """(path, where it came from): `kms.keystore` from the node's effective config, resolved against the config
     file's folder the way the node does it, or keystore.yaml beside the config when the config doesn't say."""
@@ -2063,7 +2140,7 @@ def set_waku_api(url):
     return True
 MSG_KEY_FILE = os.path.join(DATA_DIR, "wallet-msgkey.json")
 INBOX_FILE = os.path.join(DATA_DIR, "wallet-inbox.json")
-INBOX_MAX, SEEN_MAX, PAYLOAD_MAX = 2000, 8000, 16384    # messages kept, hashes remembered, bytes per message
+INBOX_MAX, SEEN_MAX, PAYLOAD_MAX = 2000, 8000, 18432    # messages kept, hashes remembered, bytes per message (v2 max 17,033)
 # Requests (0.9.22): this code can't open a message, so it can't tell who sent it. The page sorts each incoming
 # message once it has opened it ("k": "c" a chat, "r" a request, "d" dropped, POST /api/messages/inbox/sort).
 # Until then a message is unsorted. Unsorted and request messages together are a ring of PENDING_MAX messages /
@@ -2469,11 +2546,12 @@ def messaging_round():
                 pend_n -= 1
                 pend_bytes -= len(old.get("payload") or "") * 3 // 4
                 changed = True
-                # counted as lost only when it could have been a message (version byte 1, long enough to hold one):
+                # counted as lost only when it could have been a message (version byte 1 or 2, long enough to hold one):
                 # junk that can't be one isn't counted
                 try:
+                    raw_sz = len(old.get("payload") or "") * 3 // 4
                     head = base64.b64decode((old.get("payload") or "")[:4] + "==")[:1]
-                    plausible = head == b"\x01" and len(old.get("payload") or "") * 3 // 4 >= 73
+                    plausible = (head == b"\x01" and raw_sz >= 73) or (head == b"\x02" and raw_sz >= 1163)
                 except Exception:
                     plausible = False
                 if not plausible:
@@ -2523,7 +2601,24 @@ def outbox_load():
         d["next"] = max(int(d.get("next") or 1), int(time.time()))
         d["rev"] = max(int(d.get("rev") or 0), int(time.time()))
         event("messages outbox file couldn't be read: " + ("the last copy is used" if how == "prev" else "kept aside, starting empty"))
+    outbox_migrate_timeouts(d)
     return d
+
+
+OLD_TIMEOUT_ERROR = "no answer from the messaging network"
+
+
+def outbox_migrate_timeouts(d):
+    """Before 0.5.56 a send the node never answered for was stored as "failed" with OLD_TIMEOUT_ERROR, though it most
+    likely went out (the runner restarts on every network change and forgets the request). Show those like new ones:
+    "Sent? Not confirmed", not "Not sent / Retry". Only an "error" event from the node means not sent. Returns the count."""
+    n = 0
+    for item in d.get("items") or []:
+        for x in item.get("sends") or [] if isinstance(item, dict) else []:
+            if isinstance(x, dict) and x.get("state") == "failed" and x.get("error") == OLD_TIMEOUT_ERROR:
+                x.update(state="unconfirmed", error="")
+                n += 1
+    return n
 
 
 outbox = {"version": 1, "items": [], "next": 1, "rev": 0}
@@ -2578,11 +2673,14 @@ def outbox_round():
             elif "propagated" in kinds and x["state"] == "sending":
                 x.update(state="propagated", at=now)
             elif now - x.get("posted", now) > SEND_WAIT:
-                # no last event: a node without reliability stops at propagated, and one that restarted forgot it
+                # no last event: a node without reliability stops at propagated, and one that restarted (on a local
+                # mesh the runner restarts on every network change) forgot the request, though the message most
+                # likely went out. Not "failed": only an "error" event says it wasn't sent. "unconfirmed" keeps
+                # its payload, so the page can offer "Send again" (the receiver drops the same payload twice).
                 if x["state"] == "propagated":
                     x.update(done=True, payload=None)
                 else:
-                    x.update(state="failed", at=now, error="no answer from the messaging network")
+                    x.update(state="unconfirmed", at=now, error="")
             else:
                 continue
             outbox_touch(item)
@@ -2832,7 +2930,7 @@ def messaging_post(path, body, req):
                 return 404, {"error": "That message isn't in the outbox any more."}
             again = 0
             for x in item["sends"]:
-                if x["state"] == "failed" and x.get("payload"):
+                if x["state"] in ("failed", "unconfirmed") and x.get("payload"):
                     x.update(state="queued", error="", rid=None, at=None)
                     again += 1
             if again:
@@ -2929,6 +3027,9 @@ def messaging_post(path, body, req):
                     if x.get("topic") in topics and x["state"] in ("queued", "failed") and x.get("payload"):
                         x.update(state="cancelled", payload=None, error="cancelled", at=time.time())
                         n += 1; hit = True
+                    elif x.get("topic") in topics and x["state"] == "unconfirmed" and x.get("payload"):
+                        x.update(payload=None)          # most likely gone already: it stays as it is, without "Send again"
+                        hit = True
                 if hit:
                     outbox_touch(item)
             if n:
@@ -3434,7 +3535,7 @@ def chat_restore(chat, replace_store):
         for r in chat.get("outbox") or []:
             if isinstance(r, dict) and _b64_ok(r.get("copy"), COPY_MAX) and r["copy"] not in have:
                 have.add(r["copy"])
-                states = [st if st in ("sent", "propagated", "failed") else "failed" for st in (r.get("states") or ["sent"])][:SENDS_MAX]
+                states = [st if st in ("sent", "propagated", "failed", "unconfirmed") else "failed" for st in (r.get("states") or ["sent"])][:SENDS_MAX]
                 item = {"n": outbox["next"], "copy": r["copy"], "at": str(r.get("at") or "")[:32],
                         "sends": [{"topic": "", "payload": None, "state": st, "error": "", "at": None, "done": True} for st in states]}
                 outbox["next"] += 1
@@ -3899,6 +4000,28 @@ def name04_entries():
     return out
 
 
+PQ_TEXT_KEYS = ("msg.pq.1", "msg.pq.2", "msg.pq.3", "msg.pq.4")
+PQ_PIECE_LENS = (395, 395, 395, 394)
+PQ_B64U_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+
+
+def name04_pq_entries(body):
+    """Validates optional `pq` dict from the page (`msg.pq.1`..`msg.pq.4`, base64url of lengths 395/395/395/394).
+    Returns (dict, None) when absent/null (empty dict) or valid, or (None, error) when malformed."""
+    pq = body.get("pq") if isinstance(body, dict) else None
+    if pq is None:
+        return {}, None
+    if not isinstance(pq, dict) or set(pq.keys()) != set(PQ_TEXT_KEYS):
+        return None, "bad post-quantum key entries"
+    out = {}
+    for k, n in zip(PQ_TEXT_KEYS, PQ_PIECE_LENS):
+        v = pq.get(k)
+        if not isinstance(v, str) or len(v) != n or not PQ_B64U_RE.fullmatch(v):
+            return None, "bad post-quantum key entries"
+        out[k] = v
+    return out, None
+
+
 LNS_ID_RE = re.compile(r"^id\s+([0-9a-f]{64})\s*$", re.M)
 
 
@@ -4005,7 +4128,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/":
             try:
                 with open(os.path.join(APP_DIR, "index.html"), "rb") as f:
-                    page = f.read().replace(b"__APP_VERSION__", APP_VERSION.encode())
+                    page = f.read().replace(b"__APP_VERSION__", APP_VERSION.encode()).replace(b"__ANDROID_VERSION__", re.sub(r"[^0-9.]", "", os.environ.get("ANDROID_APP_VERSION", "")).encode())
                 page = page.replace(b"__APP_EMBEDDED__", b"android" if EMBEDDED else b"")
                 if messaging_on():                # the Messages panel, only where a messaging node can run
                     page = page.replace(b"</body>", b'<script type="module" src="/messages/messages.js"></script>\n</body>', 1)
@@ -4060,7 +4183,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "/lambda-192.png", "/lambda-512.png", "/lambda-maskable-512.png"):
             return self.reply(200, raw=icon_png(192 if "192" in path else 512, "maskable" in path), ctype="image/png")
         if path == "/api/status":
-            st = node_status()
+            st = node_status() if node_answering() else None     # (a node that is busy replaying: asked every 10 s)
             out = {"node": st, "sync": sync_status(st)} if st else {"node": None, "waiting": node_waiting()}
             out["resync"] = node_resync(st)
             out.update(version=APP_VERSION, update={"available": update_state["latest"]})
@@ -4107,7 +4230,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(401, {"error": "locked"})
             b4.follow()
             out = b4.view()
-            out["keys"] = accounts() if out["available"] else []
+            out["keys"] = accounts(read=node_answering()) if out["available"] else []
             return self.reply(200, out)
         if path == "/api/wallet/lez04":                 # the LEZ 0.4 signer: its accounts, its job, the faucet
             s4 = signer04()
@@ -4125,6 +4248,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # made from the wallet keys in place now (so "Make it from this wallet's keys" brings it back after a Remove)
             df = s4.state()["derived_from"]
             v["derived_current"] = bool(v["derived"]) and (df is None or df == keystore_public())
+            v["node_keys"] = keystore_has_secret()
             return self.reply(200, v)
         if path == "/api/wallet/last-balances":         # the rows' last-read balances, shown until a fresh read lands
             if not self.authed():
@@ -4133,7 +4257,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/wallet/accounts":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
-            return self.reply(200, {"accounts": accounts(), "node": node_status(), "last_backup": last_backup()})
+            st = node_status() if node_answering() else None
+            return self.reply(200, {"accounts": accounts(read=st is not None), "node": st, "last_backup": last_backup()})
         if path == "/api/wallet/history":
             if not self.authed():
                 return self.reply(401, {"error": "locked"})
@@ -4416,10 +4541,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 code, obj = s4.derive(keystore_text)
             elif what == "send":
                 code, obj = s4.send(body)
-            elif what == "register":                    # the phone's own LNS name: register it, then point it here
-                code, obj = s4.register(body.get("name"), name04_entries())
-            elif what == "point":                       # point the phone's own name at this phone again
-                code, obj = s4.point(name04_entries())
+            elif what in ("register", "point"):         # the phone's own LNS name: register or point it at this phone
+                pq, pq_err = name04_pq_entries(body)
+                if pq_err:
+                    code, obj = 400, {"error": pq_err}
+                else:
+                    entries = dict(name04_entries())
+                    if pq and entries.get("msg"):
+                        entries.update(pq)
+                    code, obj = s4.register(body.get("name"), entries) if what == "register" else s4.point(entries, body.get("name"))
             elif what == "faucet":
                 code, obj = s4.faucet()
             elif what == "remove":                      # the keys made from the phrase off this phone: the PIN typed again
@@ -4428,6 +4558,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     code, obj = refused
                     return self.reply(403 if code == 401 else code, obj)      # 401 means "locked" to the page
                 code, obj = s4.remove(current_pk=keystore_public())
+                if code == 200 and isinstance(obj, dict):
+                    obj["node_keys"] = keystore_has_secret()
             elif what == "nft/init":
                 code, obj = s4.nft_init(body)
             elif what == "nft/send":
@@ -4445,7 +4577,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(404, {"error": "not found"})
             if code == 200 and what == "new-phrase":
                 event("lez04 new recovery phrase made", self)     # never the phrase
-            elif code == 200 and what != "restore":
+            elif code == 200 and what != "restore" and not obj.get("check"):     # (a Review's check sends nothing)
                 event("lez04 " + what, self)
             return self.reply(code, obj)
         if path == "/api/wallet/net04/watch":          # view-only addresses on the bridge test network

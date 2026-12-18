@@ -96,6 +96,8 @@ object WalletServer {
                         // the web app's Android mode (0.7.6): no self-update or restart, the app's
                         // fingerprint check instead of passkeys, and the page's texts for the app
                         "APP_EMBEDDED" to "android",
+                        // the Android app's own version, shown beside the wallet's (Settings > About)
+                        "ANDROID_APP_VERSION" to BuildConfig.VERSION_NAME,
                         // the LEZ signer of the version table's default version (android/NAMES04.md); the signers of
                         // other LEZ versions are beside it, named in app/lez-versions.json, picked per network profile.
                         // server.py offers LEZ sends and Your name only if one exists. No RISC0_* variable is ever set.

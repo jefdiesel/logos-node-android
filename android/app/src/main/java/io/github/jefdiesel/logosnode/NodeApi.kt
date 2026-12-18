@@ -15,13 +15,18 @@ import java.net.Socket
  */
 object NodeApi {
     /** Whether this build's node serves its API on the Unix socket (patch 0002). */
-    val onSocket: Boolean get() = BuildConfig.NODE_VARIANT == "api"
+    // "gate" = "api" plus patch 0004 (peer gate): the same private socket
+    val onSocket: Boolean get() = BuildConfig.NODE_VARIANT == "api" || BuildConfig.NODE_VARIANT == "gate"
 
     private const val MAX_BYTES = 4 * 1024 * 1024
 
     /** GET [path]: (HTTP status, body), or null when the node doesn't answer. */
     fun get(files: NodeFiles, path: String, timeoutMs: Int = 5000): Pair<Int, String>? =
         if (onSocket) getUnix(files.apiSocket, path, timeoutMs) else getTcp(path, timeoutMs)
+
+    /** POST JSON [body] to [path]: (HTTP status, body), or null when the node doesn't answer. */
+    fun post(files: NodeFiles, path: String, body: String, timeoutMs: Int = 5000): Pair<Int, String>? =
+        if (onSocket) postUnix(files.apiSocket, path, body, timeoutMs) else postTcp(path, body, timeoutMs)
 
     /** GET [path] parsed as a JSON object when the node answers 200; null otherwise. */
     fun json(files: NodeFiles, path: String, timeoutMs: Int = 5000): org.json.JSONObject? = try {
@@ -30,11 +35,25 @@ object NodeApi {
         null
     }
 
-    private fun getUnix(socket: File, path: String, timeoutMs: Int): Pair<Int, String>? = try {
+    /** GET [path] over a file-system Unix domain socket (also used by MeshWaku for the Waku runner socket). */
+    fun getUnix(socket: File, path: String, timeoutMs: Int = 5000): Pair<Int, String>? = try {
+        sendUnix(socket, request(path), timeoutMs)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** POST JSON [body] to [path] over a file-system Unix domain socket. */
+    fun postUnix(socket: File, path: String, body: String, timeoutMs: Int = 5000): Pair<Int, String>? = try {
+        sendUnix(socket, postRequest(path, body), timeoutMs)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun sendUnix(socket: File, rawRequest: ByteArray, timeoutMs: Int): Pair<Int, String>? = try {
         android.net.LocalSocket().use { s ->
             s.connect(android.net.LocalSocketAddress(socket.path, android.net.LocalSocketAddress.Namespace.FILESYSTEM))
             s.soTimeout = timeoutMs
-            s.outputStream.write(request(path))
+            s.outputStream.write(rawRequest)
             s.outputStream.flush()
             parse(readAll(s.inputStream))
         }
@@ -48,11 +67,24 @@ object NodeApi {
      * deadline (twice [timeoutMs]), over a plain socket: no redirect is followed. Never used in socket mode.
      */
     internal fun getTcp(path: String, timeoutMs: Int, port: Int = NodeFiles.API_PORT): Pair<Int, String>? = try {
+        sendTcp(request(path), timeoutMs, port)
+    } catch (_: Exception) {
+        null
+    }
+
+    /** POST JSON [body] over TCP, for non-socket node builds and JVM tests. */
+    internal fun postTcp(path: String, body: String, timeoutMs: Int, port: Int = NodeFiles.API_PORT): Pair<Int, String>? = try {
+        sendTcp(postRequest(path, body), timeoutMs, port)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun sendTcp(rawRequest: ByteArray, timeoutMs: Int, port: Int): Pair<Int, String>? = try {
         val deadline = System.nanoTime() + 2L * timeoutMs * 1_000_000L
         Socket().use { s ->
             s.connect(InetSocketAddress("127.0.0.1", port), minOf(timeoutMs, 3000))
             s.soTimeout = timeoutMs
-            s.getOutputStream().apply { write(request(path)); flush() }
+            s.getOutputStream().apply { write(rawRequest); flush() }
             parse(readAll(s.getInputStream(), deadline))
         }
     } catch (_: Exception) {
@@ -132,6 +164,15 @@ object NodeApi {
     fun request(path: String): ByteArray {
         require(path.startsWith("/") && path.none { it == '\r' || it == '\n' || it == ' ' }) { "bad path" }
         return "GET $path HTTP/1.1\r\nHost: localhost\r\nAccept: application/json\r\nConnection: close\r\n\r\n".toByteArray()
+    }
+
+    fun postRequest(path: String, body: String): ByteArray {
+        require(path.startsWith("/") && path.none { it == '\r' || it == '\n' || it == ' ' }) { "bad path" }
+        val payload = body.toByteArray(Charsets.UTF_8)
+        val head = ("POST $path HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n" +
+            "Accept: application/json\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
+            .toByteArray(Charsets.ISO_8859_1)
+        return head + payload
     }
 
     /** Reads to the end, at most [MAX_BYTES], and (with [deadline], System.nanoTime) no later than that. */

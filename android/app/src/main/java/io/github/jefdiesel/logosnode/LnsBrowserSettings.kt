@@ -5,13 +5,13 @@ import java.io.File
 import java.nio.charset.StandardCharsets
 
 /**
- * The LNS Browser's own settings file, `<wallet data>/lns-browser-settings.json`. Written by Settings > Browser in
- * the wallet (`LogosAndroid.setBrowserStorage`, the wallet's process) and read by the browser (its own process) at
- * each page load, so a change applies to the next page opened.
+ * The LNS Browser's own settings file, `<wallet data>/lns-browser-settings.json`. Written by Browser settings inside
+ * the browser (BrowserSettingsScreen, the browser's process; until 2026-12-09 Settings > Browser in the wallet) and
+ * read by the browser at each page load, so a change applies to the next page opened.
  *
  * - `storage_url`: the person's own Logos Storage node (optional; see [LnsUrl.normalizeStorageUrl]).
  * - `media_max_mb`: the largest video or audio file the browser downloads, in MB (decimal); 0 turns video and audio off.
- *   50 when not set (LnsMedia). Settings > Browser offers 0, 10, 25, 50, 100 and 200.
+ *   50 when not set (LnsMedia). Browser settings offers 0, 10, 25, 50, 100 and 200.
  * - `gateway_raw_url`: where the gateway's raw route is (`{name}` and `{cid}` in it). Not shown anywhere: only the
  *   emulator test sets it, to point the browser at its stand-in; every byte from it is verified the same way.
  */
@@ -49,7 +49,7 @@ object LnsBrowserSettings {
         return if (n in 0..LnsMedia.MAX_CAP_MB) n else LnsMedia.DEFAULT_CAP_MB
     }
 
-    /** Sets the video and audio cap (Settings > Browser). Only the offered choices are saved. */
+    /** Sets the video and audio cap (Browser settings). Only the offered choices are saved. */
     fun setMediaCapMb(dataDir: File, mb: Int): Boolean {
         if (mb !in LnsMedia.CAP_CHOICES_MB) return false
         val o = read(dataDir)

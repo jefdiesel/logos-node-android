@@ -4,12 +4,17 @@
   "rpc_url": "https://testnet.lez.logos.co/",
   "chain_id": null,
   "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
-  "faucet_rpc_url": null,
+  "faucet_rpc_url": "https://lez.nameswallet.app/official",
   "bridge_program": null,
   "native_program": "11111111111111111111111111111111",
   "symbols": {},
   "lns_registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
   "deed_nft_program": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
+  "lez_chunk": [
+    "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
+    "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb"
+  ],
+  "lez_chunk_note": "Accepted ChunkTech (lez-chunk) program ids; a file whose manifest went to any of them is read. G6P3us... = the version 1 program; Gh1qTE... = the version 2 (lean) program, deployed on the LEZ testnet 2026-12-07 (blocks 8761-8767). A new program id goes in lez_chunk above AND in the official preset's lez_chunk below.",
   "presets": [
     {
       "network": "Logos LEZ testnet (official)",
@@ -17,12 +22,16 @@
       "rpc_url": "https://testnet.lez.logos.co/",
       "chain_id": null,
       "zone_id": "52a0e23142834d7fd34215a14622015982d3c0b2e5c0252a74addf9bb6671bcb",
-      "faucet_rpc_url": null,
+      "faucet_rpc_url": "https://lez.nameswallet.app/official",
       "bridge_program": null,
       "native_program": "11111111111111111111111111111111",
       "symbols": {},
       "lns_registry": "7UDc3BkLYFtZnzrztiui4zZidXAcGYg1LVGbk3xqTB3U",
       "deed_nft_program": "7vU4ESwYdZC7TjBV6gmyP9TfLZHYm9qRLce5JcfRx3po",
+      "lez_chunk": [
+        "G6P3usoP91WiTi8ZnvtMLfPgayK5z8wCtoXqC4uJmCHE",
+        "Gh1qTEPBjXcSTrWFuyG5vH3WqtKYesMCHoALGCjKCRVb"
+      ],
       "id": "official",
       "note": "Logos LEZ v0.4.1 testnet; LNS registry v8 deployed 2026-12-02."
     }

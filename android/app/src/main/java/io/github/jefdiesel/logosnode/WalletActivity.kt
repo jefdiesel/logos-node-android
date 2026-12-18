@@ -54,7 +54,8 @@ class WalletActivity : Activity() {
         toPage = { js -> main.post { if (FingerprintUnlock.isOwnPage(web.url)) web.evaluateJavascript(js, null) } },
     )
 
-    /** QR scan: the page's window.LogosAndroid.scanQr(), see QrScan. */
+    /** QR scan: the page's window.LogosAndroid.scanQr() / scanQrFor(purpose), see QrScan. */
+    private var scanPurpose = ScanPurpose.ANY
     private var scanAnswer: ((QrScan.Result) -> Unit)? = null
     private var cameraAnswer: ((Boolean?) -> Unit)? = null
     private val qr = QrScan(
@@ -62,7 +63,9 @@ class WalletActivity : Activity() {
         askCamera = { onAnswer -> askCamera(onAnswer) },
         openScanner = { onResult ->
             scanAnswer = onResult
-            startActivityForResult(Intent(this, ScanActivity::class.java), SCAN_QR)
+            val purpose = scanPurpose
+            scanPurpose = ScanPurpose.ANY
+            startActivityForResult(Intent(this, ScanActivity::class.java).putExtra(ScanActivity.EXTRA_PURPOSE, purpose.key), SCAN_QR)
         },
         pageUrl = { web.url },
         toPage = { js -> web.evaluateJavascript(js, null) },
@@ -76,7 +79,9 @@ class WalletActivity : Activity() {
      */
     private fun askCamera(onAnswer: (Boolean?) -> Unit) {
         var answered = false
-        android.app.AlertDialog.Builder(this)
+        // in the app's look (AppLook: the page's colours, light or dark as Settings > Appearance chose)
+        val look = AppLook(this)
+        look.show(android.app.AlertDialog.Builder(this)
             .setMessage("To scan a QR code the app needs the camera. It uses it only while the scanner is open.")
             .setPositiveButton("Continue") { _, _ ->
                 answered = true
@@ -85,7 +90,7 @@ class WalletActivity : Activity() {
             }
             .setNegativeButton("Cancel", null)
             .setOnDismissListener { if (!answered) onAnswer(null) }
-            .show()
+            .create())
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -225,15 +230,26 @@ class WalletActivity : Activity() {
     private fun openNodeScreen() = io.execute {
         val unlocked = WalletLock.inProcess()
         main.post {
-            if (unlocked) startActivity(Intent(this, NodeActivity::class.java))
+            // for a result: its "Mobile mode" comes back to Settings > Node on this page
+            if (unlocked) @Suppress("DEPRECATION") startActivityForResult(Intent(this, NodeActivity::class.java), NODE)
             else Log.i(TAG, "Node screen not opened: the wallet is locked")
         }
     }
 
+    /** Settings > Connections (the local mesh): the app's Connections screen, only while the wallet is unlocked. */
+    private fun openConnectionsScreen() = io.execute {
+        val unlocked = WalletLock.inProcess()
+        main.post {
+            if (unlocked) startActivity(Intent(this, ConnectionsActivity::class.java))
+            else Log.i(TAG, "Connections screen not opened: the wallet is locked")
+        }
+    }
+
+    /** The Browser. Its gear and its Browser settings' "All settings" come back here as a result: main Settings. */
     private fun openBrowserScreen(initialUrl: String? = null) {
         val intent = Intent(this, BrowserActivity::class.java)
         if (!initialUrl.isNullOrBlank()) intent.putExtra(BrowserActivity.EXTRA_INITIAL_URL, initialUrl)
-        startActivity(intent)
+        @Suppress("DEPRECATION") startActivityForResult(intent, BROWSER)
     }
 
     /**
@@ -264,6 +280,12 @@ class WalletActivity : Activity() {
         if (cover.visibility == View.VISIBLE) Log.i(TAG, "cover: gone, the page shows")
         cover.visibility = View.GONE
         main.post { runQueuedUnlock() }
+    }
+
+    /** The page's background as the page drew it (Settings > Appearance): light or dark for the native screens. */
+    private fun rememberAppearance(color: Int) {
+        val app = applicationContext
+        thread(name = "appearance", isDaemon = true) { AppAppearance.save(app, color) }
     }
 
     /** The window behind the page (status bar area) in `color`, with status bar icons that read on it. */
@@ -482,7 +504,7 @@ class WalletActivity : Activity() {
                 }
                 retryMs = WalletPage.FIRST_RETRY_MS
                 hideCover()
-                WalletPage.parseCssColor(check.background)?.let { setBars(it) }
+                WalletPage.parseCssColor(check.background)?.let { setBars(it); rememberAppearance(it) }
                 Log.i(TAG, "page shown: web app ${check.version}, ${check.children} elements")
                 if (debugAllowed(intent) && intent.getBooleanExtra("probe", false)) {
                     // debug builds started with --ez probe true: the page's structure, in logcat. Never the
@@ -560,41 +582,25 @@ class WalletActivity : Activity() {
             main.post { if (FingerprintUnlock.isOwnPage(web.url)) openBrowserScreen(initialUrl) }
         }
 
-        /**
-         * Settings > Browser > "Advanced: own Storage node (optional)" (web app 0.9.34): the saved address, or "".
-         * The browser reads the same file (LnsBrowserSettings) at each page it opens.
-         */
+        /** Settings > Connections (the local mesh): opens the app's Connections screen, nothing else. */
         @JavascriptInterface
-        fun browserStorage(): String = LnsBrowserSettings.storageUrl(WalletServer.dataDir(this@WalletActivity)).orEmpty()
-
-        /** Saves that address, or clears it when blank. Answers at once: "saved", "cleared" or "invalid" (not saved). */
-        @JavascriptInterface
-        fun setBrowserStorage(url: String): String {
-            val raw = url.trim()
-            if (raw.isNotEmpty() && LnsUrl.normalizeStorageUrl(raw) == null) return "invalid"
-            main.post {
-                if (FingerprintUnlock.isOwnPage(web.url)) {
-                    try { LnsBrowserSettings.setStorageUrl(WalletServer.dataDir(this@WalletActivity), raw) } catch (e: Exception) { Log.w(TAG, "browser storage setting: $e") }
-                }
-            }
-            return if (raw.isEmpty()) "cleared" else "saved"
+        fun openConnections() {
+            main.post { if (FingerprintUnlock.isOwnPage(web.url)) openConnectionsScreen() }
         }
 
-        /** Settings > Browser > Video and audio: the largest file the browser downloads, in MB ("0" = off). */
+        /**
+         * Settings > Connections' one line: the local mesh's mode, how many devices are paired and which are connected
+         * now, as JSON {mode, paired, line} ("Mesh only · Pixel8 connected"), read from the files the node's service keeps (files/mesh). Read only: the mesh itself runs in the
+         * node's process, not here.
+         */
         @JavascriptInterface
-        fun browserMediaCap(): String = LnsBrowserSettings.mediaCapMb(WalletServer.dataDir(this@WalletActivity)).toString()
-
-        /** Saves it; only the offered choices (0, 10, 25, 50, 100, 200). Answers "saved" or "invalid" (not saved). */
-        @JavascriptInterface
-        fun setBrowserMediaCap(mb: String): String {
-            val n = mb.trim().toIntOrNull() ?: return "invalid"
-            if (n !in LnsMedia.CAP_CHOICES_MB) return "invalid"
-            main.post {
-                if (FingerprintUnlock.isOwnPage(web.url)) {
-                    try { LnsBrowserSettings.setMediaCapMb(WalletServer.dataDir(this@WalletActivity), n) } catch (e: Exception) { Log.w(TAG, "browser media setting: $e") }
-                }
-            }
-            return "saved"
+        fun meshState(): String {
+            val files = MeshFiles(java.io.File(filesDir, "mesh"))
+            val devices = try { PairedDeviceStore(files.pairedFile).list() } catch (_: Exception) { emptyList() }
+            val mode = files.readMode()
+            val live = MeshLive.read(files.liveFile, System.currentTimeMillis())
+            return org.json.JSONObject().put("mode", mode.label).put("paired", devices.size)
+                .put("line", MeshStatusText.summary(mode, devices, live)).toString()
         }
 
         /** The page's fingerprint button (web app 0.7.6). The answer comes back as logosNativeUnlocked/Failed. */
@@ -623,6 +629,16 @@ class WalletActivity : Activity() {
         fun scanQr() {
             main.post {
                 Log.i(TAG, "scanQr called; the wallet's own page: ${FingerprintUnlock.isOwnPage(web.url)}")
+                if (!qr.busy) scanPurpose = ScanPurpose.ANY
+                qr.request()
+            }
+        }
+
+        /** The same, saying what the scan is for (ScanPurpose: "send", "messaging", "safety"): the scanner's line of help. */
+        @JavascriptInterface
+        fun scanQrFor(purpose: String?) {
+            main.post {
+                if (!qr.busy) scanPurpose = ScanPurpose.parse(purpose)
                 qr.request()
             }
         }
@@ -635,7 +651,7 @@ class WalletActivity : Activity() {
         fun setTheme(background: String) {
             main.post {
                 if (!FingerprintUnlock.isOwnPage(web.url)) return@post
-                WalletPage.parseCssColor(background)?.let { setBars(it) }
+                WalletPage.parseCssColor(background)?.let { setBars(it); rememberAppearance(it) }
             }
         }
 
@@ -713,6 +729,20 @@ class WalletActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION") super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            BROWSER -> {
+                // the Browser's gear or its "All settings": main Settings, on the wallet's own page; Back from there opens
+                // the Browser again at the site it showed
+                if (data?.getStringExtra(BrowserActivity.RESULT_SETTINGS) == "main" && FingerprintUnlock.isOwnPage(web.url)) {
+                    val url = org.json.JSONObject.quote(data.getStringExtra(BrowserActivity.RESULT_URL).orEmpty())
+                    web.evaluateJavascript("window.logosOpenSettings && window.logosOpenSettings({ browser: $url })", null)
+                }
+            }
+            NODE -> {
+                // the Node screen's "Mobile mode": Settings > Node on the wallet's own page, where Mobile mode lives
+                if (data?.getStringExtra(NodeActivity.RESULT_OPEN) == NodeActivity.OPEN_MOBILE_MODE && FingerprintUnlock.isOwnPage(web.url)) {
+                    web.evaluateJavascript("window.logosOpenSettings && window.logosOpenSettings({ section: \"s-nodec\" })", null)
+                }
+            }
             SCAN_QR -> {
                 val answer = scanAnswer ?: return
                 scanAnswer = null
@@ -812,6 +842,8 @@ class WalletActivity : Activity() {
         private const val SAVE_FILE = 2
         private const val SCAN_QR = 3
         private const val CAMERA_REQUEST = 4
+        private const val BROWSER = 5
+        private const val NODE = 6
 
         /**
          * A WebView ignores the page's way of saving a file (a link to a Blob, clicked). This catches

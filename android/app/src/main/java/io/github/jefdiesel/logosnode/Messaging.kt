@@ -41,7 +41,23 @@ object MessagingSettings {
      * on the Mini with v0.40.0-rc.3, against about 35/32 for a full relay). They work only in the flat
      * shape: in the structured one rc3 relays every shard.
      */
-    val EXTRA: Map<String, Any> = linkedMapOf("shard" to listOf(7), "filter" to false, "lightpush" to false)
+    val ENTRY_NODES = listOf(
+        "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH",
+        "/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT",
+        "/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG",
+        "/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc",
+        "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45",
+        "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9",
+    )
+
+    val EXTRA: Map<String, Any> = linkedMapOf(
+        "shard" to listOf(7), "filter" to false, "lightpush" to false,
+        // 0.5.46: the logos.test fleet's nodes as of their key rotation on 2026-11-27 (logos-delivery
+        // networks_config.nim LogosTestConf, as vpavlin/loam pins them). The node's built-in preset predates it,
+        // so it dialled old peer ids and every send ended "Unable to send within retry time window".
+        "entryNodes" to ENTRY_NODES,  // camelCase: v0.40.0-rc.3 refuses "entry-nodes" (tested on the Pixel)
+    )
+
 }
 
 /** The messaging node's folder, files/waku: config.json and nodekey (owner-only), data/, output.log. */
@@ -90,10 +106,15 @@ class MessagingFiles(val dir: File) {
      * never gets a file it can't parse: when it can't, it logs the whole file, key included.
      * Returns null when the file is good, or the problem (never the contents).
      */
-    fun writeConfig(key: String): String? {
-        val text = MessagingConfig.build(key, data.absolutePath)
+    fun writeConfig(
+        key: String,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        allowedPeers: List<String> = emptyList(),
+        includePeerGate: Boolean = false,
+    ): String? {
+        val text = MessagingConfig.build(key, data.absolutePath, meshMode, allowedPeers, includePeerGate)
         writePrivate(config, text)
-        return MessagingConfig.problem(config.readText(), key)
+        return MessagingConfig.problem(config.readText(), key, meshMode, includePeerGate)
     }
 
     companion object {
@@ -116,8 +137,21 @@ class MessagingFiles(val dir: File) {
     }
 }
 
+/** Start-time peer-gate configuration for the Waku runner's config.json. */
+data class WakuStartGateConfig(
+    val mode: MeshMode = MeshMode.ONLINE,
+    val allowedPeers: List<String> = emptyList(),
+    val includePeerGate: Boolean = false,
+)
+
 object MessagingConfig {
-    fun build(key: String, dataPath: String): String {
+    fun build(
+        key: String,
+        dataPath: String,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        allowedPeers: List<String> = emptyList(),
+        includePeerGate: Boolean = false,
+    ): String {
         val o = JSONObject()
         o.put("mode", MessagingSettings.MODE)
         o.put("preset", MessagingSettings.PRESET)
@@ -127,12 +161,30 @@ object MessagingConfig {
         for (k in MessagingSettings.NETWORK_APIS_OFF) o.put(k, false)
         o.put("local-storage-path", dataPath)
         o.put("nodekey", key)
-        for ((k, v) in MessagingSettings.EXTRA) o.put(k, if (v is List<*>) JSONArray(v) else v)
+        for ((k, v) in MessagingSettings.EXTRA) {
+            // Note: logos-delivery treats an empty entryNodes list as unset, so the logos.test preset
+            // still applies its own public entry nodes; peer-gate-mode "all" is what refuses them in Mesh only.
+            val value = if (k == "entryNodes" && meshMode == MeshMode.MESH_ONLY) emptyList<String>() else v
+            o.put(k, if (value is List<*>) JSONArray(value) else value)
+        }
+        if (includePeerGate && meshMode != MeshMode.ONLINE) {
+            val clean = allowedPeers
+                .map { it.trim() }
+                .filter { MeshQr.isValidBase58PeerId(it) }
+                .distinct()
+            o.put("peer-gate-mode", meshMode.gateMode)
+            o.put("allowed-peers", JSONArray(clean))
+        }
         return o.toString(2) + "\n"
     }
 
     /** Null if `text` parses and holds what the node needs (flat shape, our key), else what is wrong. */
-    fun problem(text: String, key: String): String? {
+    fun problem(
+        text: String,
+        key: String,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        includePeerGate: Boolean = false,
+    ): String? {
         val o = try { JSONObject(text) } catch (_: Exception) { return "the messaging config doesn't parse" }
         if (o.has("messagingOverrides")) return "the messaging config isn't in the flat shape"
         if (o.optString("mode") != MessagingSettings.MODE || o.optString("preset") != MessagingSettings.PRESET) return "the messaging config has the wrong mode or preset"
@@ -140,8 +192,15 @@ object MessagingConfig {
         if (MessagingSettings.NETWORK_APIS_OFF.any { !o.has(it) || o.opt(it) != false } || o.has("rest-address") || o.has("rest-port")) return "the messaging config must keep the library's network APIs off"
         if (o.optString("local-storage-path").isEmpty()) return "the messaging config has no storage path"
         for ((k, v) in MessagingSettings.EXTRA) {
-            val want = if (v is List<*>) JSONArray(v).toString() else v.toString()
+            val expected = if (k == "entryNodes" && meshMode == MeshMode.MESH_ONLY) emptyList<String>() else v
+            val want = if (expected is List<*>) JSONArray(expected).toString() else expected.toString()
             if (!o.has(k) || o.get(k).toString() != want) return "the messaging config's $k isn't as set"
+        }
+        if (includePeerGate && meshMode != MeshMode.ONLINE) {
+            if (o.optString("peer-gate-mode") != meshMode.gateMode) return "the messaging config's peer-gate-mode isn't as set"
+            if (o.opt("allowed-peers") !is JSONArray) return "the messaging config's allowed-peers isn't a list"
+        } else {
+            if (o.has("peer-gate-mode") || o.has("allowed-peers")) return "the messaging config shouldn't carry peer gate keys"
         }
         return null
     }
@@ -157,6 +216,9 @@ data class MessagingStatus(
     /** Bytes a minute since the previous reading of the traffic counters. */
     val inPerMinute: Long? = null,
     val outPerMinute: Long? = null,
+    /** This Waku node's own peer id and multiaddrs, from the runner's startup info lines. */
+    val peerId: String? = null,
+    val multiaddrs: List<String> = emptyList(),
 )
 
 /**
@@ -174,6 +236,17 @@ object RunnerLines {
             val connection = f["connection"] ?: return status
             return status.copy(connection = connection, peers = peers ?: status.peers, rssKb = rss ?: status.rssKb)
         }
+        val info = line.substringAfter("[runner] info ", "")
+        if (info.isNotEmpty()) {
+            if (info.startsWith("MyPeerId:")) {
+                val id = info.removePrefix("MyPeerId:").trim().trim('"')
+                if (id.isNotEmpty() && id != "?") return status.copy(peerId = id)
+            } else if (info.startsWith("MyMultiaddresses:")) {
+                val raw = info.removePrefix("MyMultiaddresses:").trim()
+                val addrs = parseMultiaddrs(raw)
+                if (addrs.isNotEmpty()) return status.copy(multiaddrs = addrs)
+            }
+        }
         val metric = line.substringAfter("[runner] metric ", "")
         if (metric.startsWith("libp2p_network_bytes_total{") || metric.startsWith("libp2p_network_bytes{")) {
             val labels = metric.substringAfter('{').substringBefore('}')
@@ -185,6 +258,24 @@ object RunnerLines {
             }
         }
         return status
+    }
+
+    /** Parses MyMultiaddresses as either a JSON array or a comma/space-separated list. */
+    internal fun parseMultiaddrs(raw: String): List<String> {
+        if (raw.isEmpty() || raw == "?") return emptyList()
+        if (raw.startsWith("[")) {
+            try {
+                val arr = JSONArray(raw)
+                val out = ArrayList<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val s = (arr.opt(i) as? String)?.trim()?.takeIf { it.startsWith("/") }
+                    if (s != null) out += s
+                }
+                return out
+            } catch (_: Exception) {
+            }
+        }
+        return raw.split(',', ' ').map { it.trim().trim('"') }.filter { it.startsWith("/") }
     }
 
     /** "a=1 b=2" as a map. */
@@ -239,15 +330,73 @@ class DataUsage(private val file: File, private val today: () -> String = { Loca
 
 /** Whether the messaging node may run now, and if not, why (in words for the screen). */
 object MessagingPolicy {
-    fun blocker(enabled: Boolean, metered: Boolean?, allowMobile: Boolean, capReached: Boolean): String? = when {
-        !enabled -> "off"
-        capReached -> "today's data cap of ${mb(MessagingSettings.DAILY_CAP_BYTES)} is reached; it starts again tomorrow"
-        metered == null -> "there is no network"
-        metered && !allowMobile -> "the phone is on a metered network (mobile data); turn on \"Also use mobile data\" to run it there"
-        else -> null
+    fun blocker(
+        enabled: Boolean,
+        metered: Boolean?,
+        allowMobile: Boolean,
+        capReached: Boolean,
+        joinedHotspot: Boolean = false,
+    ): String? {
+        // A joined peer hotspot is local and costs no mobile data (even though its DHCP marks itself metered
+        // and Android reports no default network while joined).
+        val effectiveMetered = if (joinedHotspot) false else metered
+        return when {
+            !enabled -> "off"
+            capReached -> "today's data cap of ${mb(MessagingSettings.DAILY_CAP_BYTES)} is reached; it starts again tomorrow"
+            effectiveMetered == null -> "there is no network"
+            effectiveMetered && !allowMobile -> "the phone is on a metered network (mobile data); turn on \"Also use mobile data\" to run it there"
+            else -> null
+        }
     }
 
     fun mb(bytes: Long): String = if (bytes >= 1_000_000_000) "%.2f GB".format(bytes / 1e9) else "%.1f MB".format(bytes / 1e6)
+
+    /**
+     * Whether a running messaging runner must restart because its hotspot binding or underlying
+     * default network changed (so sockets bound to a dead network and stale startup multiaddrs clear).
+     * Returns a plain log reason, or null when no restart is needed.
+     */
+    fun networkRestartReason(
+        running: Boolean,
+        blocker: String?,
+        startedBindHandle: Long?,
+        currentBindHandle: Long?,
+        meshMode: MeshMode = MeshMode.ONLINE,
+        startedDefaultNetwork: Long? = null,
+        currentDefaultNetwork: Long? = null,
+    ): String? {
+        if (!running || blocker != null) return null
+        if (startedBindHandle != currentBindHandle) {
+            return MeshNodeRestartTracker.REASON_NETWORK_BINDING_CHANGED
+        }
+        if (currentBindHandle == null &&
+            meshMode.dialsMesh &&
+            startedDefaultNetwork != null &&
+            currentDefaultNetwork != null &&
+            startedDefaultNetwork != currentDefaultNetwork
+        ) {
+            return "default network changed"
+        }
+        return null
+    }
+
+    /**
+     * Plain status line for the notification and Node screen from the runner's connection status and
+     * connected-peer count. Always starts with "running" once the runner reports a status so
+     * files/waku/state.txt records "running". On liblogosdelivery v0.40, connectionStatus reflects the
+     * thinnest gossipsub shard mesh and can report "Disconnected" or "PartiallyConnected" while a
+     * paired phone is connected (peers >= 1); never show "Disconnected" while peers are connected.
+     */
+    fun stateLine(connection: String?, peers: Int?): String {
+        if (connection == null) return "starting"
+        val n = peers ?: 0
+        val unit = if (n == 1) "peer" else "peers"
+        return when {
+            connection == "Connected" -> "running: Connected, $n $unit"
+            n > 0 -> "running: $n $unit"
+            else -> "running: no peers yet"
+        }
+    }
 }
 
 /**
@@ -289,8 +438,8 @@ class MessagingController(
     @Volatile var blocker: String? = "off"; private set
 
     @Synchronized
-    fun update(enabled: Boolean, metered: Boolean?, allowMobile: Boolean) {
-        val b = MessagingPolicy.blocker(enabled, metered, allowMobile, usage.capReached())
+    fun update(enabled: Boolean, metered: Boolean?, allowMobile: Boolean, joinedHotspot: Boolean = false) {
+        val b = MessagingPolicy.blocker(enabled, metered, allowMobile, usage.capReached(), joinedHotspot)
         blocker = b
         if (b == null) {
             if (!isRunning()) startRunner()
@@ -312,6 +461,9 @@ class MessagingSupervisor(
     private val log: (String) -> Unit,
     private val onChange: () -> Unit = {},
     private val random: SecureRandom = SecureRandom(),
+    private val onStarted: (Process) -> Unit = {},
+    private val meshGateConfig: () -> WakuStartGateConfig = { WakuStartGateConfig() },
+    private val onStopped: () -> Unit = {},
 ) {
     @Volatile var status = MessagingStatus(); private set
     /** "starting", "connected, N peers", "stopped: <reason>" ... for the screen. */
@@ -370,6 +522,7 @@ class MessagingSupervisor(
                 // never leave a runner behind that nothing watches or can stop
                 process?.let { p -> p.destroy(); if (!p.waitFor(MessagingSettings.STOP_GRACE_SECONDS, TimeUnit.SECONDS)) p.destroyForcibly() }
                 process = null
+                try { onStopped() } catch (_: Exception) {}
                 log("messaging: supervisor error: ${e.javaClass.simpleName}: ${e.message}")
                 setState("stopped: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -407,7 +560,8 @@ class MessagingSupervisor(
         while (!stopRequested) {
             files.mkdirs()
             val k = files.nodeKey(random).also { key = it }
-            files.writeConfig(k)?.let { problem ->
+            val gateCfg = meshGateConfig()
+            files.writeConfig(k, gateCfg.mode, gateCfg.allowedPeers, gateCfg.includePeerGate)?.let { problem ->
                 log("messaging: not started, $problem")
                 setState("stopped: $problem")
                 return
@@ -420,6 +574,10 @@ class MessagingSupervisor(
             status = MessagingStatus()
             setState("starting")
             val started = System.currentTimeMillis()
+            if (stopRequested) {
+                launching = false
+                return
+            }
             launching = true
             val p = try { launch(files.config) } catch (e: Exception) {
                 launching = false
@@ -427,10 +585,22 @@ class MessagingSupervisor(
                 setState("stopped: couldn't start the runner")
                 return
             }
+            if (stopRequested) {
+                launching = false
+                Thread.interrupted()
+                p.destroy()
+                if (!p.waitFor(MessagingSettings.STOP_GRACE_SECONDS, TimeUnit.SECONDS)) {
+                    p.destroyForcibly()
+                    p.waitFor(5, TimeUnit.SECONDS)
+                }
+                try { onStopped() } catch (_: Exception) {}
+                return
+            }
             process = p
             watching = true
             launching = false
             log("messaging: started")
+            try { onStarted(p) } catch (_: Exception) {}
             try {
                 p.inputStream.bufferedReader().forEachLine { raw -> onLine(raw) }
             } catch (_: java.io.IOException) {
@@ -440,6 +610,7 @@ class MessagingSupervisor(
             val code = p.waitFor()
             watching = false
             process = null
+            try { onStopped() } catch (_: Exception) {}
             if (stopRequested) return
             if (System.currentTimeMillis() - started > 10 * 60_000) backoff = 10
             log("messaging: the runner exited (code $code); restarting in $backoff s")
@@ -467,10 +638,9 @@ class MessagingSupervisor(
         next = withRates(status, next, System.currentTimeMillis())
         status = next
         if (next.bytesIn != null || next.bytesOut != null) usage.record(next.bytesIn, next.bytesOut)
-        // the status as the node reports it: on v0.40 connectionStatus is the thinnest mesh among the subscribed
-        // shards, so "PartiallyConnected" or even "Disconnected" can show while messages flow; never "no network"
-        val c = next.connection
-        setState(if (c != null) "running: $c, ${next.peers ?: 0} peers" else "starting")
+        // on v0.40 connectionStatus is the thinnest mesh among subscribed shards, so it can report
+        // "Disconnected" or "PartiallyConnected" while connected to a paired peer (MessagingPolicy.stateLine)
+        setState(MessagingPolicy.stateLine(next.connection, next.peers))
         if (usage.capReached() && !stopRequested) {
             // stop from another thread: this one is reading the runner's output
             thread(name = "messaging-cap") { stop("today's data cap of ${MessagingPolicy.mb(MessagingSettings.DAILY_CAP_BYTES)} is reached") }

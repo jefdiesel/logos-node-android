@@ -144,7 +144,7 @@ export async function person(w, a, name, pin) {
 /** The page's chat model for app `a`. */
 export async function chatOf(w, a) {
   const k = (await a.call("/api/messages/key")).d;
-  const chat = new CORE.Chat({ me: { secret: unhex(k.secret), public: k.public, name: k.name }, api: a.api, resolve: w.resolve });
+  const chat = new CORE.Chat({ me: { seed: k.seed ? unhex(k.seed) : null, secret: unhex(k.secret), public: k.public, name: k.name }, api: a.api, resolve: w.resolve });
   await chat.loadStore(); await chat.sync();
   return chat;
 }

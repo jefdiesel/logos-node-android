@@ -9,7 +9,7 @@ Open it from the **Browser** tab in the bottom navigation bar.
 - **Navigation**: Back, Forward, Reload/Stop, and a button to return to the wallet. Single-page view (no tabs).
 - **Name resolution**: resolves names directly on the app's configured LEZ 0.4 network (`app/lez04.json`, overridden by `files/wallet/wallet-net04-config.json`). The name's identifier and decryption key are derived on the phone with Argon2id; the name itself is never sent to the RPC.
 - **Byte sources** (every blob, root and folder lists included, by its CID, in this order):
-  1. your own Logos Storage node, if you set one in the wallet's **Settings > Browser > Advanced: own Storage node (optional)** (its API address, `https://…/api/storage/v1`, or `http://127.0.0.1:<port>/api/storage/v1` on the phone; port 8080 is refused): `<api>/data/<cid>/network/stream`, then `<api>/data/<cid>`;
+  1. your own Logos Storage node, if you set one in the Browser's own **Browser settings > Advanced: own Storage node (optional)** (the Browser's gear, or its start screen) (its API address, `https://…/api/storage/v1`, or `http://127.0.0.1:<port>/api/storage/v1` on the phone; port 8080 is refused): `<api>/data/<cid>/network/stream`, then `<api>/data/<cid>`;
   2. the public gateway's raw route, `https://<name>.lnsweb.online/.lns/raw/<cid>`: the stored bytes unchanged, for CIDs in that name's current tree only (not asked when the record says `gateway=off`);
   3. otherwise the file is refused.
   The gateway is a byte source only: its bytes are checked exactly like the Storage node's. Its sanitized pages (`https://<name>.lnsweb.online/<path>`) are never fetched; their bytes never match the pinned hash.
@@ -43,7 +43,7 @@ Open it from the **Browser** tab in the bottom navigation bar.
   manifest pins it. Otherwise it is asked of the source as a hint: the Storage node's
   `<api>/data/<cid>/network/manifest` (`datasetSize`), or a HEAD of the gateway's raw route. If the size can't be
   found it says "size not known (up to 50 MB)".
-- **A cap.** 50 MB (decimal) per file by default. Settings > Browser > Video and audio offers 10, 25, 50, 100 or
+- **A cap.** 50 MB (decimal) per file by default. Browser settings > Video and audio offers 10, 25, 50, 100 or
   200 MB, or Off; it is saved as `media_max_mb` in `lns-browser-settings.json`. A file known to be over the cap gets a
   line instead of a player. A download stops as soon as it passes the cap, whatever size the source declared, and
   nothing of it is kept. On a metered network (`isActiveNetworkMetered`) the browser asks "Download on mobile data?"
@@ -63,6 +63,14 @@ Open it from the **Browser** tab in the bottom navigation bar.
 - Limits: at most 16 media files per page. Checked copies for one page stay under max(2 × cap, 100 MB), and the least
   recently played go first. Copies are deleted when you leave the page or close the browser, and are never put in the
   shared verified cache.
+
+## PDF documents
+
+`LnsPdf.kt` and `PdfViewerScreen.kt`, inside `BrowserActivity`:
+
+- **Frames stay stripped.** Same-site `<iframe>`, `<embed>`, and `<object>` tags pointing to `/.lez/<cid>` (a valid ChunkTech CID) or a same-site `.pdf` path are replaced by the sanitizer with a plain card (title, size once known, and an **Open PDF** button); all other frames stay stripped. A page whose only content is such a frame (like `lns://lan-03`) opens the viewer at once, with Back returning to the card. Direct links (`<a href="/.lez/<cid>">` or `…/file.pdf`) open the viewer too.
+- **Streamed verification and 64 MiB cap.** In-page files stay capped at 8 MiB / 128 pieces; PDFs opened in the viewer allow up to 64 MiB and `LezChunk.MAX_PIECES` (4096 pieces). Pieces are written straight to a temporary file in `cache/lns-pdf/` as they arrive (never held in memory), verified against the Merkle root, pinned SHA-256, and `%PDF-` header, and only then cached by SHA-256 (oldest cached PDFs evicted beyond 200 MB). On mobile data the browser asks before fetching more than 10 MB, and shows progress with a Cancel button.
+- **Native `PdfRenderer` viewer.** Opens only the verified cache file via `ParcelFileDescriptor` (never a URL), renders pages lazily as bitmaps into a bounded in-memory LRU cache while scrolling vertically, supports pinch zoom and a live page counter (`3 / 40`), and draws in `BrowserPalette` (light and dark).
 
 ## WebView lock-down
 
@@ -117,7 +125,7 @@ Use this checklist when building and testing on an emulator or phone (in additio
 | 14 | Blocked scripts and external trackers | Open a verified test page containing `<script>`, `onclick=`, `<img src="https://example.org/p.png">`, `<img src="http://127.0.0.1:18190/api/wallet">`, and `<a href="javascript:alert(1)">` | Script does not run; external and `127.0.0.1` subresources are blocked (HTTP 403 in `shouldInterceptRequest`); `javascript:` link is blocked. |
 | 15 | Accessibility (TalkBack & font scaling) | Turn on TalkBack and set Android Font size to Largest | Every control announces a clear label; address bar, status views, and WebView page text scale cleanly; error and verification details are selectable/copyable. |
 | 16 | Video: tap to play | Open a site with `<video src="clip.mp4" autoplay muted>` | No autoplay; a player with the size under it; nothing downloaded until you tap play; after the tap, "Checking the video…" then it plays. |
-| 17 | Video: tampered or too big | One byte of the clip changed; or a file over the cap (Settings > Browser) | "Video refused: it doesn't match the hash in the site's record." and it never plays; over the cap: a line instead of a player, or "Video not played: it is over this browser's … limit". |
+| 17 | Video: tampered or too big | One byte of the clip changed; or a file over the cap (Browser settings) | "Video refused: it doesn't match the hash in the site's record." and it never plays; over the cap: a line instead of a player, or "Video not played: it is over this browser's … limit". |
 | 18 | Video: outside file, mobile data | `<video src="https://example.org/a.mp4">`; a 20 MB clip on mobile data | The outside one is a line, never fetched. On mobile data you are asked "Download on mobile data?" before the download. |
 
 ## In the app, and its colours (0.5.35)

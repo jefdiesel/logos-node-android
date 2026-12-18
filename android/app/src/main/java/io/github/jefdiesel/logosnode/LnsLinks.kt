@@ -31,6 +31,8 @@ object LnsLinks {
         val gatewayOff: Boolean,
         val display: String?,
         val bio: String?,
+        val chunkProgram: String? = null,
+        val chunkError: String? = null,
     )
 
     data class LinksEntry(
@@ -50,7 +52,7 @@ object LnsLinks {
     data class ManifestEntry(
         val path: String,
         val cid: String,
-        val sha256: String,
+        val sha256: String?,
         val mime: String?,
         val size: Long?,
     )
@@ -68,7 +70,29 @@ object LnsLinks {
     fun extractSiteInfo(requestedName: String, texts: Map<String, String>): SiteInfo {
         val rawCid = texts["cid"]?.trim().orEmpty()
         val strippedCid = stripCidPrefix(rawCid)
-        val validCid = strippedCid.takeIf { it.isNotEmpty() && LnsUrl.isValidCid(it) }
+        val rawChunk = texts["chunk"]?.trim().orEmpty()
+        val rawChunkProgram = texts["chunk.program"]?.trim().orEmpty()
+
+        var validCid: String? = null
+        var chunkProgram: String? = null
+        var chunkError: String? = null
+
+        val legacyFromCid = parseLegacyLezChunkHex(strippedCid)
+        if (legacyFromCid != null) {
+            validCid = LezChunk.cidFromHashHex(legacyFromCid)
+        } else if (strippedCid.isNotEmpty() && LnsUrl.isValidCid(strippedCid)) {
+            validCid = strippedCid
+        } else if (rawChunk.isNotEmpty()) {
+            // Map legacy `chunk` record (64-hex, `lezchunk:<hex>`, or lez-chunk CID) to a lez-chunk CID.
+            val chunkHex = parseLegacyLezChunkHex(rawChunk)
+                ?: rawChunk.takeIf { LnsUrl.isValidSha256(it) }?.lowercase()
+                ?: LezChunk.hashFromCid(stripCidPrefix(rawChunk))
+            if (chunkHex != null) {
+                validCid = LezChunk.cidFromHashHex(chunkHex)
+            } else {
+                chunkError = "The LNS chunk record is not a valid 64-character hex handle."
+            }
+        }
 
         val rawSha = texts["cid.sha256"]?.trim().orEmpty()
         val validSha = rawSha.takeIf { LnsUrl.isValidSha256(it) }?.lowercase()
@@ -78,6 +102,14 @@ object LnsLinks {
         val display = texts["display"]?.let { LnsUrl.cleanDisplayText(it, 120) }?.ifEmpty { null }
         val bio = texts["bio"]?.let { LnsUrl.cleanDisplayText(it, 300) }?.ifEmpty { null }
 
+        if (rawChunkProgram.isNotEmpty()) {
+            if (LezChunk.isValidProgramId(rawChunkProgram)) {
+                chunkProgram = rawChunkProgram
+            } else if (chunkError == null) {
+                chunkError = "The LNS chunk.program record is not a valid base58 LEZ program id."
+            }
+        }
+
         return SiteInfo(
             name = requestedName,
             cid = validCid,
@@ -86,7 +118,19 @@ object LnsLinks {
             gatewayOff = gatewayOff,
             display = display,
             bio = bio,
+            chunkProgram = chunkProgram,
+            chunkError = chunkError,
         )
+    }
+
+    private fun parseLegacyLezChunkHex(raw: String): String? {
+        val lower = LnsUrl.lowercaseAscii(raw)
+        val rest = when {
+            lower.startsWith("lezchunk://") -> raw.substring(11).trim()
+            lower.startsWith("lezchunk:") -> raw.substring(9).trim()
+            else -> return null
+        }
+        return rest.takeIf { LnsUrl.isValidSha256(it) }?.lowercase()
     }
 
     private fun stripCidPrefix(raw: String): String {
@@ -267,15 +311,24 @@ object LnsLinks {
             if (!LnsUrl.isValidCid(cid)) {
                 throw IllegalArgumentException("Site manifest entry for $normPath has an invalid CID.")
             }
-            val sha = item.optString("sha256", "").trim()
-            if (!LnsUrl.isValidSha256(sha)) {
-                throw IllegalArgumentException("Unverified file skipped — manifest entry for $normPath has no valid SHA-256 hash.")
+            val rawSha = item.optString("sha256", "").trim()
+            val isLezChunk = LezChunk.hashFromCid(cid) != null
+            val sha = when {
+                rawSha.isEmpty() && isLezChunk -> null
+                LnsUrl.isValidSha256(rawSha) -> rawSha.lowercase()
+                else -> throw IllegalArgumentException(
+                    "Unverified file skipped — manifest entry for $normPath has no valid SHA-256 hash."
+                )
             }
             val mime = item.optString("mime", "").trim().ifEmpty { null }
             val size = if (item.has("size") && !item.isNull("size")) {
                 val s = item.optLong("size", -1L)
-                // video and audio are downloaded to a file, under their own cap (LnsMedia), not held in memory
-                val maxSize = if (LnsMedia.isMediaPath(normPath)) LnsMedia.MAX_CAP_MB * LnsMedia.MB else MAX_FILE_BYTES.toLong()
+                // video, audio, and PDFs are downloaded to a file under their own caps, not held in memory
+                val maxSize = when {
+                    LnsMedia.isMediaPath(normPath) -> LnsMedia.MAX_CAP_MB * LnsMedia.MB
+                    LnsPdf.isPdfPath(normPath) -> LnsPdf.VIEWER_MAX_BYTES
+                    else -> MAX_FILE_BYTES.toLong()
+                }
                 if (s < 0L || s > maxSize) {
                     throw IllegalArgumentException("Site manifest entry for $normPath has an invalid size.")
                 }
@@ -283,7 +336,7 @@ object LnsLinks {
             } else {
                 null
             }
-            files[normPath] = ManifestEntry(normPath, cid, sha.lowercase(), mime, size)
+            files[normPath] = ManifestEntry(normPath, cid, sha, mime, size)
         }
         return SiteManifest(index = indexNorm, title = title, files = files)
     }

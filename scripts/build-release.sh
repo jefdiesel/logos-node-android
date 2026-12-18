@@ -113,8 +113,9 @@ VARIANT=$(prop android/node.properties variant); VERSION=$(prop android/node.pro
 NODE_RUN=$(prop android/node.properties run); NODE_SHA=$(prop android/node.properties "$VARIANT.sha256")
 case "$VARIANT" in patched) NAME="logos-blockchain-node-android-arm64-$VERSION-patched" ;;
                    api) NAME="logos-blockchain-node-android-arm64-$VERSION-api" ;;
+                   gate) NAME="logos-blockchain-node-android-arm64-$VERSION-gate" ;;
                    unpatched) NAME="logos-blockchain-node-android-arm64-$VERSION" ;;
-                   *) fail "android/node.properties: variant must be api, patched or unpatched, not '$VARIANT'" ;; esac
+                   *) fail "android/node.properties: variant must be api, gate, patched or unpatched, not '$VARIANT'" ;; esac
 gh run download "$NODE_RUN" -R "$REPO_GH" -n "$NAME" -D "$WORK/dl"
 [ "$(sha256 "$WORK/dl/logos-blockchain-node")" = "$NODE_SHA" ] || fail "$NAME from run $NODE_RUN doesn't match the pinned sha256"
 cp "$WORK/dl/logos-blockchain-node" "$J/liblogosnode.so"

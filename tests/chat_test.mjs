@@ -374,6 +374,131 @@ if (process.env.OLD_APP) {
   O.proc.kill();
 } else console.log("     (OLD_APP not set: the 0.8.1 restore check is skipped)");
 
+// ---- the name service can't be reached (no internet, a local mesh): a pinned contact (carol) still gets it ----
+{
+  const off = await chatOf(w, A);                  // a page opened with no internet: no chain reading in memory
+  off.lookupWait = 300;
+  off.resolveRaw = () => Promise.reject(new Error("no route to the name service"));
+  off.chain.clear();                               // (its first sync read names: as if that had failed too)
+  const why = await off.sendBlocker("d:carol");
+  check("offline: sendBlocker says offline, naming carol, and nothing else stands in the way", why && why.code === "offline" && JSON.stringify(why.names) === '["carol"]', why);
+  let info = {};
+  await off.send("d:carol", "sent with no name service", info);
+  const pq = off.pinnedPq("carol"), lastOut = () => off.messages("d:carol").filter(x => x.dir === "out").pop();
+  check("…sent to carol's pinned address, said so (carol has no post-quantum key here: classic, as online; v2 offline is in msg_v2_test)",
+    !pq && JSON.stringify(info.saved) === '["carol"]' && JSON.stringify(info.classic) === "[]" && lastOut().wireV === 1, { info, pq });
+  check("(my name's link to this phone's address, kept from the last reading for this)", off.store.me && off.store.me.name === "alice" && off.fromName() === "alice");
+  await until("carol gets it, in her chat with alice (from her name, not a nameless address), verified", async () => { await c.sync(); const x = c.messages("d:alice").find(y => y.text === "sent with no name service"); return x && c.trust(x) === "ok"; });
+  // a name service that never answers: the send doesn't wait for it past lookupWait
+  off.resolveRaw = () => new Promise(() => {});
+  const t0 = Date.now(); info = {};
+  await off.send("d:carol", "sent while the name service hangs", info);
+  check("a name service that never answers: sent after lookupWait, not stuck", Date.now() - t0 < 5000 && JSON.stringify(info.saved) === '["carol"]', Date.now() - t0);
+  await until("carol gets that one too", async () => { await c.sync(); return c.messages("d:alice").some(y => y.text === "sent while the name service hangs"); });
+  // a reading from earlier on this page that shows a different address: a changed key still needs accepting
+  off.resolveRaw = () => Promise.reject(new Error("down"));
+  off.chain.set("carol", { registered: true, key: "ab".repeat(32), pqEk: null, pqHash: null, at: Date.now() - 120000 });
+  let err = null; try { await off.send("d:carol", "must not go", {}); } catch (e) { err = e; }
+  check("offline with an earlier reading showing a new address: not sent, 'changed' as when online", err && err.code === "changed", err && err.message);
+  off.chain.delete("carol");
+  // a name with nothing pinned: never sent to without reading it
+  await off.mutate(s => { s.convos["d:zara"] = { id: "d:zara", kind: "direct", title: "zara", members: [{ name: "zara" }], created: Date.now() }; });
+  check("(zara: a chat, nothing pinned)", off.pinned("zara") === null);
+  err = null; try { await off.send("d:zara", "must not go either", {}); } catch (e) { err = e; }
+  check("offline, nothing pinned: not sent, a plain reason", err && err.code === "offline-new" && /no messaging address is saved for zara/.test(err.message), err && err.message);
+  check("…and nothing went into the outbox for it", !off.messages("d:zara").length);
+  await off.mutate(s => { delete s.convos["d:zara"]; delete s.profiles.zara; });
+  await a.loadStore();
+}
+
+// ---- a send the messaging node never answers for (its runner restarted: on a local mesh, at each network change) ----
+{
+  F.proc.kill(); E.proc.kill(); await sleep(300);    // (their nodes are free for two new phones)
+  const U = await app(w, 8131 + PS, w.NODES[3], { MESSAGING_SEND_WAIT_SECONDS: "3" }), V = await app(w, 8132 + PS, w.NODES[4]);
+  await person(w, U, "uma", "515151"); await person(w, V, "vic", "616161");
+  const u = await chatOf(w, U), v = await chatOf(w, V);
+  await u.startDirect("vic"); await v.startDirect("uma");
+  const sendsOf = (text) => { const x = u.messages("d:vic").find(y => y.dir === "out" && y.text === text); return x ? x.sends.map(y => y.state) : []; };
+  await w.control("sendmode/3", { mode: "silent" });
+  await u.send("d:vic", "said while the runner restarts");
+  await until("no answer from the node: 'unconfirmed' after the wait, not 'failed'", async () => { await u.sync(); return sendsOf("said while the runner restarts")[0] === "unconfirmed"; }, 20000);
+  let mu = u.messages("d:vic").find(y => y.text === "said while the runner restarts");
+  check("…kept to send again, no error text", mu.sends[0].resend === true && mu.sends[0].error === "" && JSON.stringify(u.sendStates(mu)) === '["unconfirmed"]');
+  await until("…and it did go: vic has it", async () => { await v.sync(); return v.messages("d:uma").some(y => y.text === "said while the runner restarts"); });
+  // Send again: the same sealed message; vic keeps it once
+  await w.control("sendmode/3", { mode: "ok" });
+  check("Send again queues it", await u.retry(mu.n));
+  await until("…and this time it is confirmed: sent", async () => { await u.sync(); return sendsOf("said while the runner restarts")[0] === "sent"; }, 15000);
+  await sleep(1500); await v.sync();
+  const vInbox = (await V.call("/api/messages/inbox")).d.items.length;
+  check("vic still has it once (the receiver drops the same payload twice)", v.messages("d:uma").filter(y => y.text === "said while the runner restarts").length === 1 && vInbox === 1, vInbox);
+  // unconfirmed, then vic writes back: shown as sent
+  await w.control("sendmode/3", { mode: "silent" });
+  await u.send("d:vic", "another one, unanswered");
+  await until("unconfirmed again", async () => { await u.sync(); return sendsOf("another one, unanswered")[0] === "unconfirmed"; }, 20000);
+  mu = u.messages("d:vic").find(y => y.text === "another one, unanswered");
+  check("…shown as not confirmed while vic hasn't written since", JSON.stringify(u.sendStates(mu)) === '["unconfirmed"]');
+  await sleep(1100);                                   // (vic's reply is later than it)
+  await v.send("d:uma", "got both");
+  await until("vic's reply comes", async () => { await u.sync(); return u.messages("d:vic").some(y => y.dir === "in" && y.text === "got both"); });
+  mu = u.messages("d:vic").find(y => y.text === "another one, unanswered");
+  check("…once vic wrote after it, it shows as sent (the server's state stays 'unconfirmed')", JSON.stringify(u.sendStates(mu)) === '["sent"]' && mu.sends[0].state === "unconfirmed");
+  // a real restart of the runner while a send is on its way (it forgets the send): unconfirmed, and it went
+  await w.control("sendmode/3", { mode: "slow" });
+  await u.send("d:vic", "sent as the runner restarts");
+  const posted = async () => { for (let k = 0; k < 40; k++) { if ((await U.call("/api/messages/outbox")).d.items.some(i => i.sends.some(x => x.state === "sending"))) return true; await sleep(100); } return false; };
+  check("(the app posted it to the node; its events not there yet)", await posted());
+  await w.control("restart/3", {});
+  await until("the runner restarted mid-send: 'unconfirmed', not 'failed'", async () => { await u.sync(); return sendsOf("sent as the runner restarts")[0] === "unconfirmed"; }, 20000);
+  await until("…and vic has it", async () => { await v.sync(); return v.messages("d:uma").some(y => y.text === "sent as the runner restarts"); });
+  await w.control("sendmode/3", { mode: "ok" });
+  // a real error from the network: failed, with its words
+  await w.control("sendmode/3", { mode: "error" });
+  await u.send("d:vic", "this one the network refuses");
+  await until("an 'error' event: failed, red 'Not sent'", async () => { await u.sync(); return sendsOf("this one the network refuses")[0] === "failed"; }, 15000);
+  mu = u.messages("d:vic").find(y => y.text === "this one the network refuses");
+  check("…with the network's words", mu.sends[0].error === "no peers to send to", mu.sends[0]);
+  await w.control("sendmode/3", { mode: "ok" });
+  U.proc.kill(); V.proc.kill();
+}
+
+// ---- one chat per person: a named contact's address (scanned, typed or a message with no name) is their chat ----
+{
+  const X = await app(w, 8133 + PS, w.NODES[3]), Y = await app(w, 8134 + PS, w.NODES[4]);
+  await person(w, X, "xena", "717171"); await person(w, Y, "yuri", "818181");
+  const x = await chatOf(w, X), y = await chatOf(w, Y), yKey = hex(Y.id.publicKey), xKey = hex(X.id.publicKey);
+  await x.startDirect("yuri"); await y.startDirect("xena");
+  const kChats = () => Object.keys(x.store.convos).filter(id => id.startsWith("k:"));
+  // with no internet: nothing here may read the name service
+  x.lookupWait = 300; x.resolveRaw = () => Promise.reject(new Error("no route to the name service")); x.chain.clear();
+  check("yuri's address, scanned or typed into New chat: yuri's chat, not a second one (no name-service read)", await x.startAddress(yKey) === "d:yuri" && !kChats().length && x.nameForKey(yKey) === "yuri");
+  // yuri writes with no name (his phone can't read the name service, so his messages carry no name)
+  const y2 = await chatOf(w, Y); y2.me.name = null;
+  check("(yuri's page with no name: its messages come from his address)", y2.fromName() === "k:" + yKey || /^msg-|^k:/.test(y2.fromName()), y2.fromName());
+  const yid = await y2.startAddress(xKey);
+  check("(on yuri's side too: xena's address opens his chat with xena)", yid === "d:xena", yid);
+  await y2.send(yid, "yuri, with no name");
+  await until("a message from yuri's address with no name lands in the chat with yuri", async () => { await x.sync(); return x.messages("d:yuri").some(m => m.text === "yuri, with no name"); });
+  check("…no address chat made for it, nothing in Requests", !kChats().length && !x.requests().length, kChats());
+  // a chat already forked (made before this fix): an address chat for yuri's pinned address, with a nickname
+  await x.mutate(s => { s.convos["k:" + yKey] = { id: "k:" + yKey, kind: "direct", title: "Pixel8", members: [{ name: null, key: yKey }], created: Date.now() };
+    s.profiles["k:" + yKey] = x.newProfile("k:" + yKey, yKey); s.profiles["k:" + yKey].nickname = "Pixel8"; s.profiles["k:" + yKey].note = "met at the meetup"; });
+  check("(a forked chat: 'Pixel8', yuri's address)", kChats().length === 1);
+  await x.sync();
+  check("a sync merges it into yuri's chat, from the pin alone (offline): one chat, its nickname and note kept",
+    !kChats().length && x.thread("k:" + yKey) === "d:yuri" && x.profile("yuri").nickname === "Pixel8" && /met at the meetup/.test(x.profile("yuri").note) && x.conversations().filter(c => c.convo.id === "d:yuri").length === 1,
+    { k: kChats(), p: x.profile("yuri") });
+  check("…and the messages from before are in it", x.messages("d:yuri").some(m => m.text === "yuri, with no name"));
+  // a forked chat the user blocked as an address (yuri not blocked): left alone
+  const zKey = hex(MC.newKeyPair().publicKey);
+  await x.mutate(s => { s.profiles.zoe = x.newProfile("zoe", zKey); s.convos["d:zoe"] = { id: "d:zoe", kind: "direct", title: "zoe", members: [{ name: "zoe" }], created: Date.now() };
+    s.convos["k:" + zKey] = { id: "k:" + zKey, kind: "direct", title: "z", members: [{ name: null, key: zKey }], created: Date.now() };
+    s.profiles["k:" + zKey] = Object.assign(x.newProfile("k:" + zKey, zKey), { blocked: true }); });
+  await x.sync();
+  check("a forked chat blocked as an address while the name isn't: not merged (the user decides)", kChats().includes("k:" + zKey) && !x.profile("zoe").blocked);
+  X.proc.kill(); Y.proc.kill();
+}
+
 // ---- 11. the page: CSP and what's served ----
 const head = await fetch(A.base + "/"); await head.text();      // read every body: Node 20's fetch trips on unread ones
 check("the page may show inline (data:) pictures, nothing remote", head.headers.get("content-security-policy").includes("img-src 'self' data:;"));

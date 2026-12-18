@@ -24,14 +24,14 @@ The node uploads more than it downloads and holds about 130 peers. So most of it
 ## The setting
 
 Settings → Node → **Mobile mode**: **On** (the default) or **Off**. The page shows it only inside the
-Android app.
+Android app, where Settings → Node opens the native Node screen: its **Mobile mode** button comes back to this page.
 
 - **On** runs the light profile all the time, charging or not, on Wi-Fi or mobile data. It changes only
   what the node sends to other nodes (next section), so there is nothing to win by switching back to the
   full profile while charging.
 - **Off** runs the node's own defaults, as before this change.
 - From adb: `am start-foreground-service -n io.github.jefdiesel.logosnode/.NodeService -a io.github.jefdiesel.logosnode.MOBILE_MODE --es mode on|off`.
-- The Node screen shows a line with the setting and the profile the node runs.
+- The Node screen shows a line with the setting and the profile the node runs, under Details.
 
 ## The two profiles
 

@@ -253,8 +253,10 @@ check("rc3: another NFT program in the profile: the claim is refused plainly", s
       and s.can("nft_send") is None)
 check("the rc3 test profile's NFT program is the rc3 signer's built-in one",
       RC3["deed_nft_program"] == T["versions"]["v0.4.0-rc3"]["signer"]["deed_nft_program"])
-check("the shipped (v0.4.1) signer does no NFT or name job, so its profile's NFT program is never minted on by it",
-      not {"claim", "register", "nft_send", "nft_init"} & set(T["versions"][SHIPPED["lez_version"]]["signer"]["jobs"]))
+check("the shipped (v0.4.1) signer does no NFT job, so its profile's NFT program is never minted on by it",
+      not {"claim", "nft_send", "nft_init"} & set(T["versions"][SHIPPED["lez_version"]]["signer"]["jobs"]))
+check("the shipped (v0.4.1) signer registers and points names (0.9.43: Names 0.19.13)",
+      {"register", "entries"} <= set(T["versions"][SHIPPED["lez_version"]]["signer"]["jobs"]))
 # each LEZ version keeps its own wallet files; the rc3 one keeps the names existing phones have
 s, ch, libdir = signer({"rpc_url": "https://lez.example/", "lez_version": "v0.4.0-rc3"})
 check("rc3: the wallet files existing phones have", os.path.basename(s.home) == ".lez04-wallet"

@@ -11,22 +11,42 @@ phone. Unofficial community work, testnet only.
   talks to the node and the messaging node, and keeps the wallet's and the chats' files. `messages/` is the
   Messages screen (`messages.js`) and its model (`chat-core.js`); `msg-crypto.js` and the `noble-*` folders
   are vendored (see `app/messages/VENDORED.txt`); `messages.js` also draws the bar (Wallet | Messages, and in the
-  Android app Wallet | NFTs | Messages). The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
+  Android app Wallet | Messages | Browser) and the Wallet's Tokens | NFTs switch. Menus (2026-12-09): one main
+  Settings behind the gear, top right of every screen (Connections, Node, Network, Security, Backup & restore,
+  Updates, Appearance, About; `ST_GROUPS` in `index.html`, a group's `scope` says whose it is); each page has its own
+  settings from a labelled row at its end (Wallet settings: Names, Hide balances; Messages settings), ending in "All
+  settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`): its gear opens a small menu,
+  Browser settings or All settings (main Settings, back in the wallet as an activity result). Connections (the local
+  mesh) is a Settings row opening `ConnectionsActivity`, no longer a button on the Node screen. Connections, Connect to a
+  phone (`MeshPairActivity`) and the Node screen draw in the app's look (`AppLook.kt`: BrowserPalette, light/dark from the page's
+  Appearance via `files/appearance.txt`); the Node screen's cards (height or "Last known: block N", one status line,
+  State / Nodes connected / New blocks a minute) take their words from `NodeScreenText.kt`, its log and build lines
+  sit under a closed Details; their words are in `MeshText.kt`, the per-mode cards in `MeshCards` (hosting a hotspot only
+  under Bridge). Connecting is one flow (Connect to a phone): what the scanned code holds decides join / connect here /
+  reconnect (`ConnectPlan` in `MeshText.kt`); the host side is one switch under Bridge, "Let nearby phones connect to
+  this one", owned by the service (`MeshRuntime.letNearbyPhonesConnect`). Phone names: "This phone's name" on
+  Connections (`files/mesh/phone-name.txt`, default the model) is sent as `dev` in the pairing code (`PhoneName`); the
+  other phone shows it ("Pixel8's network"), never the Wi-Fi name except under Details; nicknames are
+  `PairedDevice.label` (fallback: LNS claim, then the sent `dev` name). After an app restart `MeshResume.kt` + `files/mesh/resume.json` restart the host's hotspot (new
+  name: the other phone scans once) or rejoin the saved hotspot (joiner); `files/mesh/live.json` feeds Settings >
+  Connections' line. The scanner (`ScanActivity`) takes a purpose (`ScanPurpose`; the page calls `scanQrFor`). In the app, Settings >
+  Node opens the native Node screen at once (the node icon still opens the web Node page); the Node screen's "Mobile
+  mode" button comes back to the web Settings > Node page, where Mobile mode lives (a result to WalletActivity). The app is LEZ 0.4 only (LEZ 0.3 was taken out in web app 0.9.33): name
   lookups (Messages, sending to a name) read the LNS registry on LEZ 0.4 (`lns_registry` in `lez04.json`) through
   `/api/names/rpc` (getAccountView only). `lez04.py` (with its settings in `lez04.json`) and `net04/net04.js` are
   the Wallet's LEZ 0.4 part, below the Logos coins (Android only): read-only balances, read by the server from an
   outside endpoint, never on the money path;
   `<data>/wallet-net04-config.json` overrides `lez04.json` (for example `rpc_url`, or `config_account`, which
   is otherwise derived from `bridge_program`); Settings > Network writes `rpc_url` + `chain_id` there only when
-  that RPC reports that chain id. `net04/nft.js` is the NFTs screen (the bar's NFTs tab): NFTs of the
+  that RPC reports that chain id. `net04/nft.js` is the NFTs screen (the Wallet's NFTs view): NFTs of the
   watched accounts under the NFT programs the person lists, and the LNS name card, drawn on the phone with the
   bundled fonts in `net04/fonts/` (OFL, see its `VENDORED.txt`); an LNS name's NFT is read from the name's record
   (`lez04.read_deed`, following the names project's LNS name NFT ("deed") design, live on our LEZ 0.4).
   `signer04.py` (with `net04/sign04.js`) is the LEZ 0.4 signer (Android only, with `libnames04.so`; see
   `android/NAMES04.md`): the account made by itself from the node wallet's own keys (`android/KEY-DERIVATION.md`;
   key changes there need an independent review), the phone's own wallet (a new phrase) or the desktop's accounts
-  restored from its recovery phrase, then public sends, NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
-  folder and forwarder. `net04/name04.js` is Settings > Your name: an LNS name registered for the phone's own LEZ 0.4
+  restored from its recovery phrase, then public sends (To, Amount, a Review step that checks with `send` `check: true`, Confirm), NFT receive and send, "Claim NFT (free)" on an LNS name, and the faucet; its own wallet
+  folder and forwarder. `net04/name04.js` is Wallet settings > Names: an LNS name registered for the phone's own LEZ 0.4
   account (the signer's register job). Without the signer, LEZ 0.4 is view-only. `release.json` lists every file and its sha256: the in-app updater uses it.
 - `android/`: the Android app (Kotlin) that runs the node, the messaging node and `server.py` (in embedded
   Python), and shows the page in a WebView. Read `android/README.md` first.
@@ -64,6 +84,7 @@ Everything is built in CI. Nothing needs to be built on a laptop.
   with `tests/browser_fixture.py`, `tests/browser_devtools.py`, which reads the page's text, and `tests/browser_cdp.py`,
   which taps on and reads the video player; the job makes its clip with ffmpeg) on API 30 and 35 with
   the debug APK and on API 35 with the `e2e` APK (`android/BROWSER.md`, "Emulator test").
+- **Live check before every release candidate** (Jef, 2026-12-05): `LIVE_LEZ=1 gradle -p android -PnodeVariant=api :app:testDebugUnitTest --tests '*LiveLezSitesTest*'` (on the MacBook through `~/logos/laptop-build.sh`). It runs the browser's own code, name → record → profile → cid → bytes, against real names on the official testnet (roykeane = a ChunkTech image read from LEZ, chunktech). Skipped without `LIVE_LEZ=1`, so CI never depends on the testnet. Both must pass before an APK is called a release candidate.
 - `scripts/build-release.sh`: the release APK (not debuggable, signed with the owner's own key from
   `LOGOS_RELEASE_*`), built and checked on the owner's computer, never in CI (`android/NAMES04.md`, "The release
   build"). On the MacBook only through `~/logos/laptop-build.sh`.
@@ -95,9 +116,10 @@ python3 tests/messaging_socket_test.py    # the messaging node over its Unix soc
 python3 tests/net04_test.py              # the LEZ 0.4 reader, apart from the money path; the network entry
 python3 tests/nft04_test.py              # NFTs: NFT states, holdings, an LNS name's NFT from its record
 python3 tests/sign04_test.py             # the LEZ 0.4 signer: restore from the phrase, sends, NFTs, the claim, Your name, the faucet
-CHROME=/path/to/chrome node tests/sign04_ui.mjs  # sending on LEZ 0.4 at 360 px (SHOTS=<folder> for screenshots)
+CHROME=/path/to/chrome node tests/sign04_ui.mjs  # the LEZ wallet's set up, Send (Review step) and Receive at 360 px, and no raw address/key or "LEZ 0.4" in view (SHOTS=<folder> for screenshots)
 node tests/nft04_test.mjs                 # the LNS name card: size rule, line breaks, what it draws
 CHROME=/path/to/chrome node tests/nft04_ui.mjs   # the NFTs screen at 360 px in headless Chrome
+CHROME=/path/to/chrome node tests/menus_ui.mjs   # the menus: the bar, Tokens | NFTs, main Settings, Wallet settings, Back, lock restore
 CHROME=/path/to/chrome node tests/contrast_ui.mjs  # WCAG AA text contrast, every screen, light and dark (tests/contrast_check.mjs)
 node tests/chat_test.mjs                  # chats: 1:1, history, key changes, backup and restore
 node tests/msg_v2_test.mjs                # Requests, padding, safety codes, store and inbox safety
@@ -117,6 +139,31 @@ CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headles
   `fake_chain04.py`). `tests/lez_versions_test.py` checks the shipped profile itself.
 - A change to any file in `app/` needs `python3 tools/release.py write` (or `bump <version>` for a release),
   and `python3 tools/release.py check` must pass.
+
+### Android journeys (the real app on the emulator)
+
+`tests/android-journeys/` drives the debug app on the Mac mini's emulator (`emulator-5554`, AVD logos35; see
+`/Volumes/exos162/logos/dev/emu/README.md` there) from the MacBook, and writes a report to fix bugs from. The page
+goes over WebView DevTools (an adb forward on the Mini plus an ssh tunnel); the native screens (Connections, the pair
+screen, Node, Browser) go over `uiautomator dump`, `input` and `screencap`. One round, from the MacBook:
+
+```sh
+tests/android-journeys/loop.sh round-1                  # build debug APK, install, run all journeys, report
+SKIP_BUILD=1 tests/android-journeys/loop.sh round-1b    # the same on the APK already installed
+node tests/android-journeys/run.mjs --journey receive --out /Volumes/Bitcoin/logos-build/journeys/try-1   # one journey
+```
+
+- Journeys: `first-run`, `receive`, `faucet-and-send`, `menus`, `messages`, `connections`, `node` (`--journey all`).
+  The report is `<out>/REPORT.md` (summary, each failure with expected/got, screenshot and a grep'd code location,
+  the plain-words audit, ids used twice, page script errors) and `report.json`; screenshots in `shots/`, app logs in
+  `logs/`. Outputs go on `/Volumes/Bitcoin/logos-build/journeys/`, never the internal disk.
+- `fail` = the app; `error` = the runner (tunnel, adb); `blocked` = an outside limit (the faucet's daily one), not a bug. Exit 0 = pass or blocked, 1 = a step failed, 3 = the runner stopped. `first-run` wipes the app (`pm clear`); the others use the
+  wallet that is there, or make one.
+- `faucet-and-send` makes real testnet sends: one faucet grant and 1 LEZ to `--send-to` (default: an account the
+  network has seen; a never-used account can only be paid by its key). Chat is never sent: the runner fails every
+  request to `/api/messages/outbox` and never taps a chat's Send.
+- Only ever `-s emulator-5554`: two real phones share that adb server. Never `adb kill-server`; the runner removes
+  only its own forward.
 
 ## Rules
 

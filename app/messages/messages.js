@@ -1,7 +1,7 @@
 // Messages: chats between LNS names, end-to-end encrypted in the names project's format (msg-crypto.js).
 // The server includes this module only when a Logos Messaging node can run on this device (WAKU_API, or the
-// Android app). It adds the bar to the page (Wallet | Messages, and in the Android app Wallet | NFTs | Messages: the NFTs
-// screen is /net04/nft.js's, shown with NFT04.show) and a Messages screen; the model is in
+// Android app). It adds the bar to the page (Wallet | Messages, and in the Android app Wallet | Messages | Browser), the
+// Wallet's Tokens | NFTs switch (the NFTs screen is /net04/nft.js's, shown with NFT04.show) and a Messages screen; the model is in
 // chat-core.js (the tests run it too). It uses the page's own helpers ($, api, token, show, lockedNow,
 // openSettings, closeSettings, the names forwarder), so it runs after the page's main script.
 //
@@ -12,7 +12,7 @@
 import { Chat, convoIdOf, isAddressId, parseAddress, shortFp, shareable, MAX_TEXT, safetyGroups, safetyQr, readSafetyScan } from "./chat-core.js";
 import { icon } from "./icon.js";
 import { newIdentity } from "./identity.js";
-import { toHex, fromHex } from "./msg-crypto.js";
+import { toHex, fromHex, mlkemKeysFromSeed, pqEntries, PQ_TEXT_KEYS } from "./msg-crypto.js";
 
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null && k !== false)); return e; };
 const svg = (path, size = 24, extra = "") => { const s = document.createElement("span"); s.className = "ic";
@@ -21,8 +21,6 @@ const P = {      // icon paths (constants)
   back: '<path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
   send: '<path d="M5 12h12M12 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
   chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17.0A2.5 2.5 0 0 1 4 14.5z" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"/>',
-  // the NFTs tab: a picture card in the same line style
-  nft: '<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M7.5 16l3.5-3.8 2.6 2.6 2.4-2.6 2 3.8"/><circle cx="9" cy="9" r="1.4"/></g>',
   // the Wallet tab: a wallet in the same line style as the chat bubble
   wallet: '<g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M20 10h-3.5a2 2 0 0 0 0 4H20"/></g>',
   // the Browser tab (Android app): a compass/globe in the same line style
@@ -75,6 +73,12 @@ async function bgApi(path, body) {       // as the page's api(): nothing goes ou
 document.head.append(el("style", { textContent: `
 body.has-nav main{padding-bottom:104px}
 body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
+.wsw{display:flex;gap:6px;margin:-4px 0 14px;border-bottom:1px solid var(--line)}
+.wsw button{flex:1;margin:0;min-height:46px;border:0;border-radius:0;background:none;font-weight:600;color:var(--dim);box-shadow:inset 0 -3px 0 transparent}
+.wsw button[aria-selected="true"]{color:var(--ink);box-shadow:inset 0 -3px 0 var(--accent)}
+#v-open.nftv > :not(#wsw):not(#page-nft):not(#go-wallet-set){display:none!important}
+.mg-set{margin-top:18px}
+#v-open > #page-nft > .card{border:0;border-radius:0;background:none;padding:0;margin:0}
 #nav{position:fixed;left:0;right:0;bottom:0;z-index:5;background:var(--card);border-top:1px solid var(--line);padding:6px 12px calc(6px + env(safe-area-inset-bottom))}
 #nav .in{display:flex;gap:8px;max-width:520px;margin:0 auto}
 #nav button{flex:1;position:relative;border:0;border-radius:12px;min-height:54px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;font-weight:600;color:var(--dim);padding:4px}
@@ -121,10 +125,10 @@ body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
 .meta.out{align-self:flex-end;justify-content:flex-end}.meta.in{align-self:flex-start}
 .meta .bad{color:var(--bad);font-weight:600}.meta .warn{color:var(--warn);font-weight:600}
 .meta button{min-height:44px;padding:0 14px;font-size:13px;font-weight:600;color:var(--bad);border-color:var(--bad);border-radius:999px}
+.meta .unconf{color:var(--dim)}.meta button.again{color:var(--ink);border-color:var(--line);font-weight:550}
 .meta.note-w{font-size:13px;color:var(--warn)}.meta .ic{color:var(--dim)}
 .cv-empty{margin:auto;text-align:center;color:var(--dim);font-size:14px;padding:30px 20px;max-width:320px}
 .cv-empty .av{margin:0 auto 12px}
-.cv-empty .lnk{border:0;background:none;color:var(--accent);font-weight:600;font-size:14px;padding:0 6px;width:auto}
 .cmp{flex:none;display:flex;align-items:flex-end;gap:8px;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line)}
 .cmp .wrap{flex:1;max-width:640px;margin:0 auto;display:flex;align-items:flex-end;gap:8px}
 .cmp textarea{flex:1;min-width:0;font:inherit;font-size:16px;color:var(--ink);background:var(--field);border:1.5px solid var(--field-line);border-radius:22px;padding:10px 15px;resize:none;height:46px;max-height:150px;line-height:1.35}
@@ -132,10 +136,12 @@ body.kb #nav{display:none}body.kb.has-nav main{padding-bottom:24px}
 .cmp .go{width:46px;height:46px;min-height:46px;border-radius:50%;padding:0;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);display:inline-flex;align-items:center;justify-content:center;flex:none}
 .cmp .go:disabled{background:var(--field);border-color:var(--line);color:var(--dim);opacity:1}
 .cmp .count{font-size:11.5px;color:var(--dim);align-self:center}
+.cmp-line{flex:none;margin:0;padding:8px 16px;background:var(--card);border-top:1px solid var(--line);font-size:13.5px;color:var(--dim);overflow-wrap:anywhere}.cmp-line.bad{color:var(--bad)}
 .cmp-note{flex:none;padding:14px 16px calc(14px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);font-size:14px;color:var(--dim);text-align:center}
 .cmp-note button{margin-left:8px;min-height:44px;font-size:13px;padding:4px 14px}
 .pv-scroll{flex:1;overflow-y:auto;padding:16px 16px 40px}.pv-in{max-width:520px;margin:0 auto}
 .pv-head{text-align:center;padding:6px 0 18px}.pv-head .av{margin:0 auto}
+.pv-safety{margin:-6px 0 14px}.pv-safety button{color:var(--ink)}
 .pv-head h3{font-size:24px;margin:12px 0 2px;letter-spacing:-.02em;overflow-wrap:anywhere}.pv-head p{margin:2px 0 0;color:var(--dim);font-size:14px}
 .pv-head .state{display:inline-block;margin-top:8px;font-size:13px;font-weight:600;padding:3px 10px;border-radius:999px;border:1px solid var(--line)}
 .state.ok{color:var(--ok)}.state.warn{color:var(--warn)}.state.bad{color:var(--bad)}
@@ -190,38 +196,53 @@ const kbSync = () => document.body.classList.toggle("kb", typing(document.active
 document.addEventListener("focusin", kbSync);
 document.addEventListener("focusout", () => setTimeout(kbSync, 0));
 
-// ---- the bar: Wallet | NFTs | Messages (| Browser in the Android app) -----------------------------------
+// ---- the bar: Wallet | Messages (| Browser in the Android app) ------------------------------------------------
+// (Jef 2026-12-09: NFTs are in the Wallet now, a "Tokens | NFTs" switch at its top; an old "nft" tab is Wallet > NFTs)
 const hasBrowser = typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.openBrowser === "function";
 const badge = el("span", { className: "badge", hidden: true });
 const navWallet = el("button", { type: "button", id: "nav-wallet" }, svg(P.wallet), "Wallet");
 const nfts = window.NFT04 && typeof window.NFT04.show === "function" ? window.NFT04 : null;   // (the Android app's NFTs screen)
-const navNft = nfts ? el("button", { type: "button", id: "nav-nft" }, svg(P.nft), "NFTs") : null;
 const navMsg = el("button", { type: "button", id: "nav-msg" }, svg(P.chat), "Messages", badge);
 const navBrowser = hasBrowser ? el("button", { type: "button", id: "nav-browser", ariaLabel: "LNS Browser" }, svg(P.browser), "Browser") : null;
-const nav = el("nav", { id: "nav", ariaLabel: "Screens" }, el("div", { className: "in" }, navWallet, navNft, navMsg, navBrowser));
+const nav = el("nav", { id: "nav", ariaLabel: "Screens" }, el("div", { className: "in" }, navWallet, navMsg, navBrowser));
 if (navBrowser) navBrowser.addEventListener("click", () => { try { window.LogosAndroid.openBrowser(""); } catch (e) {} });
 document.body.append(nav); document.body.classList.add("has-nav");
 const page = el("div", { id: "page-msg", hidden: true });
 $("page-main").after(page);
+// The Wallet's two views, Tokens and NFTs: a switch at the top of the Wallet (the app's tab style), the NFTs screen
+// (/net04/nft.js, NFT04.show/open) moved into the Wallet under it. While NFTs show, the Wallet's own parts step aside
+// (a class, so the Wallet's own showing and hiding of them carries on underneath); the Wallet settings row stays.
+let wView = "tok";
+const wTok = el("button", { type: "button", id: "wv-tok", role: "tab" }, "Tokens");
+const wNft = el("button", { type: "button", id: "wv-nft", role: "tab" }, "NFTs");
+const wSwitch = el("div", { className: "wsw", id: "wsw", role: "tablist", ariaLabel: "Wallet" }, wTok, wNft);
+if (nfts && $("page-nft")) {
+  $("v-open").prepend(wSwitch);
+  $("v-open").insertBefore($("page-nft"), $("go-wallet-set"));
+}
 let tab = "wallet";
 const pageHeader = document.querySelector("main > header");
 function setTab(t) {
-  if (t === "nft" && !nfts) t = "wallet";
+  if (t === "nft") { t = "wallet"; if (nfts) wView = "nft"; }      // Wallet > NFTs (and an old saved "nft" tab)
   tab = t;
   $("page-main").hidden = t !== "wallet"; page.hidden = t !== "msg"; $("page-settings").hidden = true;
-  if (nfts && nfts.open() !== (t === "nft")) nfts.show(t === "nft");
+  const nftOn = !!nfts && t === "wallet" && wView === "nft";
+  $("v-open").classList.toggle("nftv", nftOn);
+  wTok.setAttribute("aria-selected", String(!nftOn)); wNft.setAttribute("aria-selected", String(nftOn));
+  if (nfts && nfts.open() !== nftOn) nfts.show(nftOn);
   pageHeader.hidden = t === "msg";               // Messages has its own top; the node's header is the wallet's
-  for (const b of [navWallet, navNft, navMsg]) if (b) b.removeAttribute("aria-current");
-  ({ wallet: navWallet, nft: navNft, msg: navMsg })[t].setAttribute("aria-current", "page");
+  for (const b of [navWallet, navMsg]) b.removeAttribute("aria-current");
+  ({ wallet: navWallet, msg: navMsg })[t].setAttribute("aria-current", "page");
   window.scrollTo(0, 0); kbSync();
   if (t === "msg") { home(); refresh(); }
 }
-navWallet.addEventListener("click", () => setTab("wallet"));
-// for the page's lock (index.html's lockedNow keeps the tab for the unlock; this is a module, so it says so here),
-// and bgApi for the tests
-window.MSG = { tab: () => tab, setTab, bgApi };
+navWallet.addEventListener("click", () => { if (tab === "wallet") wView = "tok"; setTab("wallet"); });   // (again on the Wallet: its Tokens)
+wTok.addEventListener("click", () => { wView = "tok"; setTab("wallet"); });
+wNft.addEventListener("click", () => setTab("nft"));
+// for the page's lock (index.html's lockedNow keeps the tab for the unlock; this is a module, so it says so here):
+// "nft" while the Wallet shows its NFTs; and bgApi for the tests
+window.MSG = { tab: () => tab === "wallet" && wView === "nft" && nfts ? "nft" : tab, setTab, bgApi };
 navMsg.addEventListener("click", () => setTab("msg"));
-if (navNft) navNft.addEventListener("click", () => setTab("nft"));
 // this module runs once the page has loaded, which can be after Settings was opened: then it stays open
 if ($("page-settings").hidden) setTab("wallet");
 else { tab = "wallet"; navWallet.setAttribute("aria-current", "page"); nav.hidden = true; document.body.classList.remove("has-nav"); }
@@ -236,11 +257,12 @@ window.openSettings = (...a) => {
 window.closeSettings = () => { pageCloseSettings(); nav.hidden = false; document.body.classList.add("has-nav"); setTab(tab); };
 
 // say where messages go, in the footer and in Settings > About
-const ABOUT_MESSAGES = " Messages go through the Logos Messaging node on this device to the Logos Messaging network, sealed so only the person they're for can read them. The names in your chats are checked with the name service in the background.";
-for (const id of ["footer-talk", "about-talk"]) if ($(id)) $(id).textContent = $(id).textContent.replace(/ Testnet\.$/, ABOUT_MESSAGES + " Testnet.");
+const ABOUT_MESSAGES = " Messages are sealed on this device.";
+for (const id of ["footer-talk", "about-talk"]) if ($(id) && !$(id).textContent.includes(ABOUT_MESSAGES.trim())) $(id).textContent += ABOUT_MESSAGES;
 
 // ---- the screen ----------------------------------------------------------------------------------------
 page.innerHTML = `
+  <div class="mtop" id="mg-ntop" hidden><div></div><div class="acts"><button type="button" class="ic-b" id="mg-me0" aria-label="Settings" title="Settings"></button></div></div>
   <section class="card hero" id="mg-nokey" hidden>
     <h2>Messages</h2>
     <h3>Private messages, sealed on this phone.</h3>
@@ -267,6 +289,7 @@ page.innerHTML = `
       <p class="msg bad" id="mg-store-m" role="alert"></p>
     </section>
     <div id="mg-rows" class="rows"></div>
+    <div class="card groups mg-set"><button type="button" class="grow" id="go-msg-set"><span class="gi"></span><span class="gt"><b>Messages settings</b><small>Name, address, requests, blocked</small></span><span class="gc"></span></button></div>
   </div>
   <div id="mg-newv" role="dialog" aria-modal="true" aria-labelledby="h-new" hidden>
     <div class="ov-top bar"><button type="button" class="back mg-home" aria-label="Back" title="Back"></button><h2 id="h-new" class="bar-t">New chat</h2></div>
@@ -327,8 +350,8 @@ msgSettings.innerHTML = `
   <div id="mg-blk-rows"></div>
   </div>`;
 $("s-slot").append(msgSettings);
-// Settings > Messages and the gear on Messages open this same page (Settings' Messages group): a short list,
-// each row opening its own page inside it. Each page is a history step, so Back (on screen or the phone's)
+// Messages settings (the row at the end of Messages' chats) is this page (Settings' Messages group): a short list,
+// each row opening its own page inside it, and "All settings" at its end. Each page is a history step, so Back (on screen or the phone's)
 // goes from a page to the list, and from the list to where Settings > Messages was opened from.
 // To add a group: one line here, and a <div class="card" id="mgs-ID" hidden> with its controls above.
 const MSG_GROUPS = [
@@ -379,7 +402,8 @@ function mgsShow(sub) {
   mgsSub = g ? g.id : "list";
   $("mgs-list").hidden = !!g;
   for (const x of MSG_GROUPS) $("mgs-" + x.id).hidden = x !== g;
-  if (!$("page-settings").hidden && $("st-msg") && !$("st-msg").hidden) $("h-settings").textContent = g ? g.label : "Messages";
+  if (!$("page-settings").hidden && $("st-msg") && !$("st-msg").hidden) $("h-settings").textContent = g ? g.label : "Messages settings";
+  if ($("st-all-msg")) $("st-all-msg").hidden = !!g;          // "All settings": at the end of Messages settings' list
   msgRows();
   if (mgsSub === "req") renderReqs(true);
   if (mgsSub === "blocked") renderBlocked();
@@ -398,7 +422,7 @@ addEventListener("popstate", e => {    // the phone's Back
   if (sub !== mgsSub) { mgsShow(sub); window.scrollTo(0, 0); }
 });
 setInterval(() => { if (mgsHere() && mgsSub === "list") msgRows(); }, 1000);
-const openMsgSettings = () => { openSettings("s-msg"); };
+const openMsgSettings = () => { openSettings("s-msg"); };      // Messages settings (its own row)
 /** Shows the Messages section while messages are on and loaded; fills it again when asked (`fresh`) or when
  *  the messaging identity changed, so a refresh never clears what is being typed. */
 let meShown = null;
@@ -422,6 +446,9 @@ window.msgSettingsState = () => {
 for (const b of page.querySelectorAll(".mg-home")) { b.append(svg(P.back)); b.addEventListener("click", () => popOv()); }
 $("mg-new").append(svg(P.plus, 24));
 $("mg-me").append(svg(P.gear, 22));
+$("mg-me0").append(svg(P.gear, 22));
+$("go-msg-set").querySelector(".gi").innerHTML = GI('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>');
+$("go-msg-set").querySelector(".gc").append(svg(P.chev, 20));
 $("mg-lock").append(svg(P.lock, 22));
 $("mg-lock").addEventListener("click", () => lockNowTap());
 { const fit = () => fitTitleOf($("h-chats")); if (window.ResizeObserver) new ResizeObserver(fit).observe($("h-chats").parentElement.parentElement); }
@@ -466,7 +493,7 @@ async function refresh() {
   if (status.key && (!me || me.public !== status.key) && Date.now() >= loadNext) {
     const k = await api("/api/messages/key");
     if (locked401(k) || !k.ok) return;
-    me = { secret: fromHex(k.data.secret), public: k.data.public, name: k.data.name || "", groups: k.data.groups };
+    me = { seed: k.data.seed ? fromHex(k.data.seed) : null, secret: fromHex(k.data.secret), public: k.data.public, name: k.data.name || "", groups: k.data.groups };
     chat = new Chat({ me, api, resolve, bgApi, bgResolve: resolveBg });
     const c = chat;
     loading = chat.loadStore().then(() => chat.sync()).then(() => { c.ready = true; loadFails = 0; })
@@ -494,6 +521,7 @@ const nodeText = () => {
 function render() {
   const open = unlocked();
   $("mg-nokey").hidden = !open || !status || !!status.key;
+  $("mg-ntop").hidden = $("mg-nokey").hidden;          // the turn-on screen's gear, top right as on every screen
   const ready = open && !!chat && !!chat.ready;
   $("mg-home").hidden = !ready || view !== "home";
   if (open && status && status.key && !ready) {
@@ -552,7 +580,9 @@ function updateBadge() {
   badge.hidden = !n; badge.textContent = n > 99 ? "99+" : String(n);
   navMsg.setAttribute("aria-label", n ? `Messages, ${n} unread` : "Messages");
 }
-$("mg-me").addEventListener("click", openMsgSettings);
+$("mg-me").addEventListener("click", () => openSettings());      // the app's main Settings, as the gear everywhere
+$("mg-me0").addEventListener("click", () => openSettings());     // (the same, on the turn-on screen)
+$("go-msg-set").addEventListener("click", openMsgSettings);
 const cardOf = pid => { const c = chat && !isAddressId(pid) && chat.chainOf(pid); return c ? { avatar: c.avatar, color: c.color } : {}; };
 /** A conversation's icon; a grey "?" for messages that didn't come from the name they claim. */
 const convoIcon = (c, size) => c.unverified ? icon("", { key: "", size, letters: "?", color: "#6d6960" })
@@ -629,6 +659,7 @@ const scanSay = text => { findSeq++; $("mg-found").replaceChildren(el("p", { cla
 $("mg-scan").hidden = !SCAN;
 $("mg-scan").addEventListener("click", () => {
   const started = startScan({
+    purpose: "messaging",
     ok: text => {
       const p = parseScan(text);
       if (p.error) return scanSay(p.error);
@@ -655,6 +686,18 @@ $("mg-find").addEventListener("submit", async e => {
   if (addr && addr.bad) return say("bad", "That isn't a valid messaging address. Ask them to copy it again from their Messages settings.");
   if (addr) {
     if (addr.address === me.public) return say("bad", "That's your own messaging address.");
+    const named = chat.nameForKey(addr.address);     // a contact's saved address: their chat, never a second one
+    if (named) {
+      const go = el("button", { type: "button", className: "primary", textContent: "Open chat with " + chat.label(named) });
+      go.addEventListener("click", async () => {
+        go.disabled = true; go.textContent = "Opening…";
+        try { openConvo(await chat.startAddress(addr.address), true); }
+        catch (err) { go.disabled = false; go.textContent = "Open chat with " + chat.label(named); box.append(el("p", { className: "msg bad", textContent: err.message })); }
+      });
+      return box.replaceChildren(el("div", { className: "found" }, iconOf(named, 64, addr.address),
+        el("div", {}, el("b", { textContent: chat.label(named) }), el("small", { textContent: named }))),
+        el("p", { className: "msg ok", textContent: "That's the messaging address saved for " + named + ". Your chat with them is the same chat." }), go);
+    }
     const pid = "k:" + addr.address, open = chat.convo(chat.thread(pid));
     const lines = [el("div", { className: "found" }, iconOf(pid, 64),
       el("div", {}, el("b", { textContent: (chat.profile(pid) || {}).nickname || "Unnamed contact" }), el("small", { textContent: "No LNS name" })))];
@@ -691,8 +734,7 @@ $("mg-find").addEventListener("submit", async e => {
   else state = c.display ? c.display + " · messages on" : "Messages on";
   lines.push(el("div", { className: "found" }, iconOf(name, 64, c.key || ""), el("div", {}, el("b", { textContent: name }), el("small", { textContent: state }))));
   if (c.lapsed) lines.push(el("p", { className: "msg warn", textContent: name + "'s registration has lapsed; it may change hands." }));
-  const known = chat.pinned(name);
-  if (known && c.key && known !== c.key) lines.push(el("p", { className: "msg warn", textContent: name + "'s messaging address changed since you last talked. The chat will ask you to accept it." }));
+  if (chat.keyState(name).changed) lines.push(el("p", { className: "msg warn", textContent: name + "'s messaging address changed since you last talked. The chat will ask you to accept it." }));
   if (!c.key) lines.push(el("p", { className: "note", textContent: name + " can't get messages by name yet. Ask " + name + " for their messaging address." }));
   const merge = c.key && chat.addressChatFor(c.key);
   if (merge) {
@@ -751,10 +793,38 @@ async function ownFollow() {          // until the change has finished, then the
   if (own && own.running) setTimeout(ownFollow, 4000); else ownCheck(true);
 }
 /** Whether `name` points its msg entry at this phone, per the name service (Your name shows the same). */
-window.msgPointsHere = async name => { if (!chat || !me || !name) return null; try { return (await chat.lookup(name, false)).key === me.public; } catch (e) { return null; } };
+/** Whether `name` points its msg entry at this phone, per the name service (Your name shows the same). Since 0.9.47 also
+ *  that it publishes this phone's post-quantum key (msg.pq.1..4): "no-pq" when it points here without it, so Your
+ *  name offers the point again, which adds the key in the same one change. */
+window.msgPointsHere = async name => {
+  if (!chat || !me || !name) return null;
+  try {
+    const c = await chat.lookup(name, false);
+    if (c.key !== me.public) return false;
+    if (!chat.pq) return true;
+    const mine = chat.pq.ek, theirs = c.pqEk;
+    return !!theirs && theirs.length === mine.length && theirs.every((b, i) => b === mine[i]) ? true : "no-pq";
+  } catch (e) { return null; }
+};
+/** The four `msg.pq.1`..`msg.pq.4` text entries for this phone's messaging seed, or null when not available. */
+window.msgPqEntries = async () => {
+  if (chat && chat.pq) return pqEntries(chat.pq.ek);
+  if (!unlocked()) return null;
+  try {
+    const st = status && status.key ? { ok: true, data: status } : await api("/api/messages/status");
+    if (!st.ok || !st.data || !st.data.key) return null;
+    const k = await api("/api/messages/key");
+    if (!k.ok || !k.data || !k.data.seed) return null;
+    return pqEntries(mlkemKeysFromSeed(fromHex(k.data.seed)).ek);
+  } catch (e) { return null; }
+};
 function openMe() {
   $("mg-name").value = me.name; $("mg-name-m").textContent = ""; $("mg-addr-m").textContent = "";
-  $("mg-cmd").textContent = `names set-text ${me.name || "<yourname>"} msg ${me.public}`;
+  const nm = me.name || "<yourname>";
+  const pq = chat && chat.pq ? pqEntries(chat.pq.ek) : null;
+  $("mg-cmd").textContent = pq
+    ? `names profile ${nm} --set msg=${me.public} ` + PQ_TEXT_KEYS.map(k => `--set ${k}=${pq[k]}`).join(" ")
+    : `names set-text ${nm} msg ${me.public}`;
   $("mg-addr").textContent = shareable(me.public); $("mg-addr").hidden = true; $("mg-addr-qr").hidden = true; $("mg-addr-qr").replaceChildren();
   $("mg-addr-show").textContent = "Show"; $("mg-addr-show").setAttribute("aria-expanded", "false");
   checkMine(false); ownCheck(false);
@@ -843,8 +913,11 @@ function openConvo(id, fromNew = false) {
   const count = el("span", { className: "count", hidden: true });
   const cmp = el("form", { className: "cmp" }, el("div", { className: "wrap" }, ta, count, go));
   const note = el("div", { className: "cmp-note", hidden: true });
-  const box = el("div", { className: "ov", role: "dialog", ariaModal: "true" }, el("div", { className: "ov-top bar" }, back, who), ban, scroll, cmp, note);
-  cv.node = { box, who, ban, inner, scroll, ta, go, cmp, note, count, blocker: null };
+  // what the last press of Send came to, when there is something to say (sending slowly, sent to a saved address
+  // because the name service couldn't be reached, not sent and why): one plain line right on the composer
+  const line = el("p", { className: "cmp-line", role: "status", hidden: true });
+  const box = el("div", { className: "ov", role: "dialog", ariaModal: "true" }, el("div", { className: "ov-top bar" }, back, who), ban, scroll, line, cmp, note);
+  cv.node = { box, who, ban, inner, scroll, ta, go, cmp, note, line, count, blocker: null };
   const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 3, 150) + "px";
     go.disabled = !ta.value.trim() || !!cv.node.blocker; const left = MAX_TEXT - ta.value.length;
     count.hidden = left > 200; count.textContent = String(left); };
@@ -858,18 +931,27 @@ function openConvo(id, fromNew = false) {
   renderConvo(true); checkSend(true);
   if (!matchMedia("(pointer:coarse)").matches) ta.focus();
 }
+/** The composer's one line: `cls` "" (plain) or "bad"; no text hides it. */
+function cmpLine(n, text, cls = "") { if (!n || !n.line) return; n.line.className = "cmp-line" + (cls ? " " + cls : ""); n.line.textContent = text || ""; n.line.hidden = !text; }
+const namesSaid = list => list.length < 2 ? list.join("") : list.slice(0, -1).join(", ") + " and " + list[list.length - 1];
 async function sendNow() {
   const n = cv.node; if (!n) return;
   const text = n.ta.value;
   if (!text.trim() || n.blocker) return;
   n.go.disabled = true;
+  cmpLine(n, "Sending…");                             // at once: reading names first can take a moment (5 s with no internet)
   try {
-    await chat.send(cv.id, text);
+    const info = {};
+    await chat.send(cv.id, text, info);
     n.ta.value = ""; n.ta.style.height = ""; n.count.hidden = true;
+    const saved = (info.saved || []).map(x => chat.label(x)), classic = (info.classic || []).map(x => chat.label(x));
+    cmpLine(n, !saved.length ? "" : "Couldn't reach the name service. Sent to " + namesSaid(saved) + "'s saved address"
+      + (classic.length ? ", without the post-quantum layer this time." : "."));
     renderConvo(true);
   } catch (e) {
     if (e.status === 401) return lockedNow();
-    if (e.code) checkSend(false); else sheetNote("Not sent", e.message || "The message wasn't sent.");
+    cmpLine(n, "Not sent: " + (e.message || "the message wasn't sent."), "bad");
+    if (e.code) checkSend(false);
   } finally { if (cv.node) cv.node.go.disabled = !cv.node.ta.value.trim() || !!cv.node.blocker; }
 }
 /** Whether this chat can send now: a banner or a note instead of the composer when it can't. */
@@ -928,12 +1010,16 @@ function renderWho() {
   n.who.replaceChildren(convoIcon(c, 40),
     el("span", { className: "t" }, el("b", { textContent: chat.title(c) }), el("small", { className: cls, textContent: sub })));
 }
-const STATES = { queued: "Waiting to send", sending: "Sending", propagated: "Sent", sent: "Sent", failed: "Not sent", cancelled: "Not sent: cancelled" };
+const STATES = { queued: "Waiting to send", sending: "Sending", propagated: "Sent", sent: "Sent", failed: "Not sent", cancelled: "Not sent: cancelled", unconfirmed: "Sent? Not confirmed" };
+// "unconfirmed": the messaging node never answered for it (it restarted, as on a local mesh at each network change);
+// it most likely went. Quiet (grey, "Send again"), never red: only a real error from the network is "Not sent".
+// A later message from them in the chat counts as the answer (chat.sendStates).
 function sendState(m) {
-  const s = m.sends.map(x => x.state);
+  const s = chat.sendStates(m);
   if (s.includes("cancelled")) return { text: "Not sent: cancelled", bad: true, cancelled: true };
   if (s.includes("failed")) return { text: "Not sent", bad: true };
   if (s.every(x => x === "sent" || x === "propagated")) return { done: true, label: "Sent", bad: false };
+  if (s.every(x => x === "sent" || x === "propagated" || x === "unconfirmed")) return { unconfirmed: true, text: "Sent? Not confirmed", label: "Sent? Not confirmed", bad: false };
   return { wait: true, label: status && status.node.reachable === false ? "Sends when you're back online" : "Sending", bad: false };
 }
 function renderConvo(toBottom = false) {
@@ -945,10 +1031,9 @@ function renderConvo(toBottom = false) {
   const list = chat.messages(cv.id);
   const kids = [];
   if (!list.length) {
+    // (no safety-code prompt here: it is a quiet button in their profile, Jef 2026-12-09)
     const pid = c.kind === "direct" ? chat.peer(c) : null;
-    const teach = pid && !chat.isChecked(pid) ? el("button", { type: "button", className: "lnk", id: "cv-teach", style: "margin-top:10px;min-height:44px", textContent: "Compare a safety code to be sure this is them." }) : null;
-    if (teach) teach.addEventListener("click", () => openSafety(pid));
-    kids.push(el("div", { className: "cv-empty" }, el("p", { style: "margin:0", textContent: "Say hello. Only " + (pid ? chat.label(pid) : "the people in this chat") + " can read this." }), teach));
+    kids.push(el("div", { className: "cv-empty" }, el("p", { style: "margin:0", textContent: "Say hello. Only " + (pid ? chat.label(pid) : "the people in this chat") + " can read this." })));
   }
   let lastDay = null, prev = null;
   list.forEach((m, i) => {
@@ -972,12 +1057,23 @@ function renderConvo(toBottom = false) {
       const meta = el("div", { className: "meta " + m.dir }, el("span", { textContent: new Date(m.ts).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }));
       if (st) {
         if (st.bad) meta.append(el("span", { className: "bad", textContent: st.text }));
+        else if (st.unconfirmed) meta.append(el("span", { className: "unconf", textContent: st.text }));
         else { const ic = svg(st.done ? P.tick : P.clock, 15); ic.setAttribute("role", "img"); ic.setAttribute("aria-label", st.label); ic.title = st.label; meta.append(ic); }
         if (st.bad && !st.cancelled && m.sends.some(x => x.state === "failed" && x.resend)) {
           const r = el("button", { type: "button", textContent: "Retry" });
           r.addEventListener("click", async () => {
             r.disabled = true;
             try { await chat.retry(m.n); } catch (e) { if (e.status === 401) return lockedNow(); if (e.code) checkSend(true); sheetNote("Not sent", e.message || "The message wasn't sent."); }
+            renderConvo();
+          });
+          meta.append(r);
+        }
+        else if (st.unconfirmed && m.sends.some(x => x.state === "unconfirmed" && x.resend)) {
+          // the same sealed message again (the receiver keeps it once); "Sending…" at once, then its state
+          const r = el("button", { type: "button", className: "again", textContent: "Send again" });
+          r.addEventListener("click", async () => {
+            r.disabled = true; r.textContent = "Sending…";
+            try { await chat.retry(m.n); } catch (e) { if (e.status === 401) return lockedNow(); if (e.code) checkSend(true); cmpLine(cv.node, "Not sent: " + (e.message || "the message wasn't sent."), "bad"); }
             renderConvo();
           });
           meta.append(r);
@@ -1052,6 +1148,7 @@ function details(m) {
       const one = m.to.length === 1, who = one ? chat.label(m.to[0].name || "k:" + m.to[0].key) : "they", st = sendState(m);
       const reads = " This app can't tell when " + who + (one ? " reads" : " read") + " it.";
       help = (st.bad ? "Not sent."
+        : st.unconfirmed ? "Sent, most likely, but the messaging network never confirmed it (its node restarted, or didn't answer). Send again if you're not sure: " + who + (one ? " gets" : " get") + " it once, not twice." + reads
         : st.done && m.sends.every(x => x.state === "sent") ? "Sent. The network holds it so " + who + (one ? " gets" : " get") + " it next time they're online." + reads
         : st.done ? "Sent: it reached the network." + reads
         : status && status.node.reachable === false ? "Not sent yet. It goes when you're back online." : "Sending.") + " " + help;
@@ -1108,6 +1205,12 @@ function renderProfile() {
     acc.addEventListener("click", async () => { acc.disabled = true; await chat.acceptKey(pid).catch(() => {}); renderProfile(); if (cv.id) checkSend(true); });
     parts.push(el("section", { className: "card" }, el("p", { className: "msg warn", style: "margin:0", textContent: pid + "'s messaging address changed. That happens with a new phone, or when someone else took over the name. Check with them another way if you can." }), acc));
   }
+  // the safety code: a small quiet button, always in view (not in the closed Details); it opens the code at once
+  if (st.pinned) {
+    const safetyB = el("button", { type: "button", className: "small", id: "pv-safety", textContent: "Compare safety code" });
+    safetyB.addEventListener("click", () => openSafety(pid));
+    parts.push(el("div", { className: "pv-safety" }, safetyB));
+  }
   // nickname and note: on this phone only; made once per profile view, so a redraw never touches typing
   if (!n.mine) n.mine = profileNotes(pid, p);
   parts.push(n.mine);
@@ -1130,15 +1233,16 @@ function renderProfile() {
   // details: the messaging address, short unless asked for
   const full = el("code", { className: "cmd", hidden: true, textContent: shareable(st.pinned || "") });
   const reveal = el("button", { type: "button", className: "small", textContent: "Show full address" });
-  const safetyB = el("button", { type: "button", className: "small", id: "pv-safety", textContent: "Compare safety code", style: "margin-right:8px" });
-  safetyB.addEventListener("click", () => openSafety(pid));
   reveal.addEventListener("click", () => { full.hidden = !full.hidden; reveal.textContent = full.hidden ? "Show full address" : "Hide"; });
+  const pqOn = chat.isPostQuantum(convoIdOf(pid));
   const det = el("details", { className: "card", style: "padding:14px 16px" }, el("summary", { textContent: "Details" }),
     el("dl", { style: "margin-top:8px" },
       el("div", {}, el("dt", { textContent: "Messaging address" }), el("dd", { className: "fp", textContent: st.pinned ? shortFp(st.pinned) : "none yet" })),
-      st.changed ? el("div", {}, el("dt", { textContent: "New messaging address" }), el("dd", { className: "fp", textContent: shortFp(st.chain) })) : null,
-      st.pinned ? el("div", {}, el("dt", { textContent: "Safety code" }), el("dd", { id: "pv-checked", textContent: chat.isChecked(pid) ? "Checked in person" : "Not checked" })) : null),
-    st.pinned ? safetyB : null, st.pinned ? reveal : null, full,
+      st.changed && st.chain !== st.pinned ? el("div", {}, el("dt", { textContent: "New messaging address" }), el("dd", { className: "fp", textContent: shortFp(st.chain) })) : null,
+      st.changed && st.chain === st.pinned ? el("div", {}, el("dt", { textContent: "Post-quantum key" }), el("dd", { className: "fp", textContent: st.chainPq ? shortFp(st.chainPq) : "removed" })) : null,
+      st.pinned ? el("div", {}, el("dt", { textContent: "Safety code" }), el("dd", { id: "pv-checked", textContent: chat.isChecked(pid) ? "Checked in person" : "Not checked" })) : null,
+      pqOn ? el("div", {}, el("dt", { textContent: "Post-quantum" }), el("dd", { id: "pv-pq", textContent: "on" })) : null),
+    st.pinned ? reveal : null, full,
     el("p", { className: "note", textContent: addr
       ? "Messages from this address prove they hold it; there's no name to check it against. Compare the short code with them if it matters."
       : "Kept from your first contact. If " + pid + "'s messaging address ever changes, the chat asks you to accept the change before anything is sent to it." }));
@@ -1323,7 +1427,7 @@ function openRequest(id) {
   }
   const why = g.proof === "name" && g.lookalike ? "Not " + g.lookalike + " from your chats: another LNS name that looks like it." : g.proof === "claim" ? (g.chainRead ? g.claimed + "'s messaging address is a different one. Don't trust what it says." : "The name service hasn't answered yet, so this isn't checked.")
     : g.proof === "none" ? "This message doesn't prove where it came from."
-    : "Accept to chat. Compare a safety code to be sure this is them.";
+    : "Accept to chat.";
   const inner = el("div", { className: "pv-in" }, head, el("p", { className: "note", textContent: why }), msgs, acts, say);
   const box = el("div", { className: "ov", role: "dialog", ariaModal: "true", ariaLabel: "Request" },
     el("div", { className: "ov-top bar" }, back, el("h2", { className: "bar-t", textContent: "Request" })), el("div", { className: "pv-scroll" }, inner));
@@ -1383,7 +1487,7 @@ function openSafety(pid) {
     if (typeof SCAN !== "undefined" && SCAN) {
       const scan = el("button", { type: "button", id: "sf-scan", textContent: "Scan their code" });
       scan.addEventListener("click", () => {
-        const started = startScan({ ok: async text => {
+        const started = startScan({ purpose: "safety", ok: async text => {
           const got = readSafetyScan(text), cur = chat && chat.safetyFor(pid);
           if (!got || !cur) return draw("That isn't a safety code or a messaging address.", "bad");
           if ((got.code && got.code !== cur.code) || (got.key && got.key !== cur.key)) return draw(got.code ? "The codes don't match. Don't mark them as checked." : "That's not " + chat.label(pid) + "'s messaging address.", "bad");

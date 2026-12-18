@@ -109,6 +109,7 @@ object LnsLinkPolicy {
 
     sealed class NavDecision {
         data class NavigateLns(val target: LnsUrl.ParsedUrl.Lns) : NavDecision()
+        data class OpenPdf(val target: LnsPdf.PdfTarget) : NavDecision()
         data class SamePageAnchor(val fragment: String) : NavDecision()
         data class ConfirmExternalHttps(val url: String) : NavDecision()
         data class Block(val reason: String) : NavDecision()
@@ -193,6 +194,15 @@ object LnsLinkPolicy {
                 if (fragment.isNotEmpty() && norm.path == curNorm) {
                     return NavDecision.SamePageAnchor(fragment)
                 }
+                if (norm.path.startsWith(LnsPdf.PATH_PREFIX) || norm.path == LnsPdf.PATH_PREFIX.trimEnd('/')) {
+                    return NavDecision.Block("Invalid PDF address.")
+                }
+                LnsPdf.targetFromSitePath(norm.path)?.let { pdfTarget ->
+                    return NavDecision.OpenPdf(pdfTarget)
+                }
+                if (currentSiteName.isEmpty()) {
+                    return NavDecision.Block("This file has no other pages.")
+                }
                 val canonical = if (norm.path == "/") {
                     "lns://$currentSiteName$fragment"
                 } else {
@@ -258,6 +268,9 @@ object LnsLinkPolicy {
         }
         if (norm.path.startsWith(LnsMedia.PATH_PREFIX) || norm.path == LnsMedia.PATH_PREFIX.trimEnd('/')) {
             return SubresourceDecision.Block("Unknown player address.")
+        }
+        if (LnsPdf.isPdfPath(norm.path) || norm.path.startsWith(LnsPdf.PATH_PREFIX) || norm.path == LnsPdf.PATH_PREFIX.trimEnd('/')) {
+            return SubresourceDecision.Block("PDFs open only in the PDF viewer.")
         }
         return SubresourceDecision.ServeSiteFile(norm.path)
     }

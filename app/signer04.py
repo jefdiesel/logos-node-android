@@ -45,6 +45,9 @@ import urllib.parse
 B58_ID = r"[1-9A-HJ-NP-Za-km-z]{32,44}"
 ID_RE = re.compile(r"\A" + B58_ID + r"\Z")
 HEX64_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+PQ_TEXT_KEYS = ("msg.pq.1", "msg.pq.2", "msg.pq.3", "msg.pq.4")
+PQ_PIECE_LENS = (395, 395, 395, 394)
+B64U_RE = re.compile(r"\A[A-Za-z0-9_-]+\Z")
 NAME_RE = re.compile(r"\A(?!-)[a-z0-9-]{1,32}(?<!-)\Z")
 AMOUNT_RE = re.compile(r"\A[0-9]{1,39}\Z")
 ANSI_RE = re.compile(rb"\x1b\[[0-9;]*m")
@@ -77,7 +80,7 @@ PACE = float(os.environ.get("LEZ04_PACE_SECONDS", "0.25"))   # at most 4 request
 # and may try the reveal again (each step of a job has its own limit).
 JOB_TIMEOUT = {"send": 10 * 60, "nft_init": 10 * 60, "nft_send": 10 * 60, "claim": 30 * 60, "register": 60 * 60, "entries": 10 * 60}
 # The name's id prefix in `names address`, and what `names` prints for a name.
-LNS_ID_RE = re.compile(r"^id\s+([0-9a-f]{64})\s*$", re.M)
+LNS_ID_RE = re.compile(r"^(?:base_)?id\s+([0-9a-f]{64})\s*$", re.M)     # `names address`: "id" before 0.19, "base_id" since
 # A public account's id from what Receive gives (a public key, or for a LEZ version with key rotation its initial key): by the
 # profile's LEZ version, lez04.public_id_raw (lez-versions.json `public_id`).
 WALLET_CONFIG = {"gas_limit": 2000000, "fee_headroom_blocks": 5, "seq_block_poll_max_amount": 100, "seq_poll_max_retries": 5,
@@ -110,6 +113,7 @@ PROGRESS = [
     (re.compile(r"\A" + _NAME + r"\S{0,8} is registered\Z"), "{0} is registered"),
     (re.compile(r"\Athe (?:commitment|reveal) did not land.{0,200}\(attempt ([0-9]) of ([0-9])\)\Z"), "trying again (attempt {0} of {1})"),
 ]
+TX_RE = re.compile(rb"\A\s*(?:Transaction hash is|submitted) ([0-9a-f]{64})\s*\Z")
 ERRORS = [
     (re.compile(r"\b" + _NAME + r" already has a deed"), "{0} already has its NFT."),
     (re.compile(r"\b" + _NAME + r"\S{0,8} is locked \(one to four characters, or on the reserved list\): only the registry's admin"),
@@ -179,6 +183,7 @@ TEXT = {
     "unreachable": "Can't reach LEZ 0.4 right now. Nothing was sent. Try again.",
     "no_signer": "This app has no signer for %s yet, so it can't send there. Balances and names are still read.",
     "no_job": "This can't be done on %s from this app yet. Nothing was sent.",
+    "taken": "%s is taken: another account holds it. Pick another name. Nothing was sent.",
     "deed_program": "This network's name NFT program isn't the one this app's signer claims on, so the claim wasn't sent.",
 }
 
@@ -1196,7 +1201,7 @@ class Signer04:
         st = self.state()
         with self.lock:
             job = {k: self.job.get(k) for k in ("kind", "state", "progress", "error", "started", "finished", "name", "to",
-                                                  "amount", "account", "said")}
+                                                  "amount", "account", "said", "tx", "block")}
             job["unsure"] = bool(self.job.get("unsure"))
             job["restarted"] = bool(self.job.get("restarted"))
         f = st["faucet"] or {}
@@ -1207,6 +1212,7 @@ class Signer04:
                 "faucet": {"used": bool(f.get("ok")), "amount": f.get("amount"), "at": f.get("at")},
                 "shortlist": os.path.isfile(self.shortlist), "name": st["name"], "registering": st["registering"],
                 "derived": st["derived"], "deriving": bool(self.auto["running"]), "auto_off": os.path.exists(self.noauto_file),
+                "auto_error": self.auto.get("error") or "",         # why it couldn't be made by itself (fixed texts)
                 "earlier": [{"account": a} for a in self.earlier_accounts(8)]}    # (each once, newest first)
 
     # ---- jobs ----
@@ -1220,7 +1226,7 @@ class Signer04:
         if not self.change.acquire(blocking=False):
             return 409, {"error": TEXT["busy"]}
         job = dict(kind=kind, state="running", progress="starting", error="", started=self.clock(), finished=None,
-                   name="", to="", amount="", account="", said="", out=0, refused=0)
+                   name="", to="", amount="", account="", said="", tx="", block="", out=0, refused=0)
         try:
             os.remove(self.unsure_file)                     # (an earlier job's "may have been sent": this one replaces it)
         except OSError:
@@ -1263,6 +1269,12 @@ class Signer04:
                 for line in proc.stdout:
                     tail = (tail + [line])[-40:]
                     shown = clean_line(line)
+                    # the transaction's hash and its block, kept for the page's Details (public facts, never a key)
+                    tx = TX_RE.search(ANSI_RE.sub(b"", line if isinstance(line, bytes) else line.encode()))
+                    if tx:
+                        self._set(tx=tx.group(1).decode())
+                    if shown and shown.startswith("in block "):
+                        self._set(block=shown[len("in block "):])
                     if shown:
                         m = re.match(r"a new account: (" + B58_ID + ")", shown)
                         if m:
@@ -1359,6 +1371,10 @@ class Signer04:
         why = self.can(job)
         if why:
             return 409, {"error": why}
+        if body.get("check") is True:                       # the page's Review step: checked, nothing sent
+            if name and self.name_known(name) is False:
+                return 409, {"error": "No one has the name %s. Check the spelling." % name}
+            return 200, {"check": True, "to": shown_to, "amount": amount, "kind": job}
         return self.start("send", args, to=shown_to, amount=amount, gate=job)
 
     def nft_init(self, body):
@@ -1447,6 +1463,22 @@ class Signer04:
         except Exception:
             return None
 
+    def name_known(self, name):
+        """Whether the name has a record on the network (True), none (False), or it can't be told (None): Send's
+        Review says "No one has the name" before anything is sent. The tiered slot first, then the legacy bare id."""
+        import lez04
+        reg, nid = self.config().get("lns_registry"), self.name_id(name)
+        if not isinstance(reg, str) or not ID_RE.fullmatch(reg) or nid is None:
+            return None
+        try:
+            for i in (lez04.tiered_id(nid, lez04.price_tier_for_len(len(name))), nid):
+                acct = self.rpc("getAccountView", [{"account_id": lez04.record_address(reg, i), "program_account_id": reg}])
+                if (lez04.actor_states(acct) or {}).get(reg, b""):
+                    return True
+            return False
+        except Exception:
+            return None
+
     def committed(self, name):
         """Whether `names` keeps a commitment to `name` (in names.json, until its reveal lands or 24 hours pass)."""
         try:
@@ -1456,10 +1488,15 @@ class Signer04:
             return False
 
     def entry_steps(self, name, entries):
-        """The steps that point `name` at this phone: its public account, then its `blockchain` and `msg` entries (the
-        node wallet's address and the messaging address, as known), in one profile change."""
+        """The steps that point `name` at this phone: its public account, then its `blockchain`, `msg`, and (when
+        `msg` is present and all four pieces match the v2 shape) `msg.pq.1`..`msg.pq.4` entries, in one profile change."""
         main = self.state()["main"]
         sets = [x for k in ("blockchain", "msg") if entries.get(k) and HEX64_RE.fullmatch(entries[k]) for x in ("--set", k + "=" + entries[k])]
+        if entries.get("msg") and HEX64_RE.fullmatch(entries["msg"]):
+            pq_vals = [entries.get(k) for k in PQ_TEXT_KEYS]
+            if all(isinstance(v, str) and len(v) == n and B64U_RE.fullmatch(v) for v, n in zip(pq_vals, PQ_PIECE_LENS)):
+                for k, v in zip(PQ_TEXT_KEYS, pq_vals):
+                    sets.extend(("--set", k + "=" + v))
         steps = [(["set-account", name, "Public/" + main], None, None)]
         if sets:
             steps.append((["profile", name] + sets, None, None))
@@ -1488,8 +1525,11 @@ class Signer04:
                 self.save(name=name, registering=None)
             elif not self.committed(name):              # stopped before its commitment (taken, locked, short): nothing to go on with
                 self.save(registering=None)
-        # a registration whose reveal landed before the app stopped: the name is ours already, only the entries are left
-        held = self.held_here(name) if st.get("registering") else None
+        # a name this phone's account holds already (a registration whose reveal landed before the app stopped, or a name
+        # handed to this account): only the entries are left. One held by someone else: refused, nothing sent (0.9.43)
+        held = self.held_here(name)
+        if held is False:
+            return 409, {"error": TEXT["taken"] % name}
         step = (None if held else ["register", name, "--owner", "Public/" + main, "--wait"], {"NAMES_SHORTLIST": self.shortlist}, registered)
         # kept from the press on (before the job's first send), so a registration the app's end cuts short is offered again
         self.save(registering=None if held else reg, **({"name": name} if held else {}))
@@ -1498,12 +1538,24 @@ class Signer04:
             self.save(registering=None)                     # (refused: nothing was started)
         return code, (dict(out, **{k: v for k, v in self.view().items() if k in ("name", "registering")}) if code == 200 else out)
 
-    def point(self, entries):
-        """(http status, reply). Points the phone's own name at this phone again (its account, the node's address and the
-        messaging address): after a registration whose last steps failed, or a new messaging address."""
+    def point(self, entries, name=None):
+        """(http status, reply). Points a name at this phone (its account, the node's address and the messaging address):
+        the phone's own name by default (after a registration whose last steps failed, or a new messaging address), or
+        `name`, any other name this phone's account holds (0.9.48: a name handed to the phone, e.g. a second one)."""
         if not self.ready():
             return 409, {"error": TEXT["not_ready"]}
-        name = self.state().get("name")
+        own = self.state().get("name")
+        want = name.strip().lower().lstrip("@") if isinstance(name, str) and name.strip() else None
+        if want and want != own:
+            if not NAME_RE.fullmatch(want):
+                return 400, {"error": TEXT["name"]}
+            held = self.held_here(want)
+            if held is not True:
+                return 409, {"error": "This phone's account doesn't hold %s, so it can't point it here. Nothing was sent." % want
+                             if held is False else "Couldn't read %s from the name service. Nothing was sent. Try again." % want}
+            name = want
+        else:
+            name = own
         if not name:
             return 409, {"error": "Register a name first."}
         if not any(entries.get(k) for k in ("blockchain", "msg")):
@@ -1562,11 +1614,16 @@ class Signer04:
         f = st["faucet"] or {}
         if f.get("ok") and (not channel or not f.get("channel") or f["channel"] == channel):
             return 409, {"error": TEXT["faucet_once"], "code": "already_used"}
-        pk = st["public_key"] or self.public_key_of(st["main"])
+        # a LEZ version with key rotation names a new account by its 66-hex initial key, as the faucet takes it
+        # ("initial key <hex>" from `wallet account get --keys`); before, the 64-hex public key (0.9.44)
+        if self.version().get("public_id") == "initial_key":
+            pk = self.initial_key_of(st["main"])
+        else:
+            pk = st["public_key"] or self.public_key_of(st["main"])
+            if pk and pk != st["public_key"]:
+                self.save(public_key=pk)
         if not pk:
             return 502, {"error": "This account's public key couldn't be read. Try again."}
-        if pk != st["public_key"]:
-            self.save(public_key=pk)
         c = self.config()
         url = c.get("faucet_rpc_url") or c.get("rpc_url")          # the profile's faucet; by default its RPC's
         self.pacer.wait()
@@ -1574,7 +1631,8 @@ class Signer04:
             code, data = self.fetch(url, {"jsonrpc": "2.0", "id": 1, "method": "bridge_faucet", "params": [pk, None, st["main"]]}, 65536, 150)
             reply = json.loads(data)
         except Exception:
-            return 503, {"error": "The faucet isn't answering. Try again in a minute."}
+            # the faucet answers once its transfer is in a block, so a cut-off answer may still mean it paid
+            return 503, {"error": "The faucet's answer didn't come back. It may still be sending: the balance shows it in a minute or two. Try again only if nothing arrives."}
         if code == 429:
             return 429, {"error": "Too many requests to LEZ 0.4 just now. Try again in a minute.", "code": "rate_limited"}
         res = reply.get("result") if isinstance(reply, dict) else None

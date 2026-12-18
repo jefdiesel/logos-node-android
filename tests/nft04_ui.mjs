@@ -85,10 +85,10 @@ const tall = (sel) => js(`[...document.querySelectorAll(${JSON.stringify(sel)})]
 const fits = () => js(`document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll("#page-nft *")].every(e => !e.offsetParent || e.getBoundingClientRect().right <= innerWidth + 1)`);
 
 // ---- the bar's NFTs tab: its own screen ----
-await waitFor("the bar has NFTs, a 44 px target", `!!document.getElementById("nav-nft") && document.getElementById("nav-nft").offsetParent !== null && document.getElementById("nav-nft").getBoundingClientRect().height >= 44`);
+await waitFor("the Wallet has NFTs (its Tokens | NFTs switch), a 44 px target", `!!document.getElementById("wv-nft") && document.getElementById("wv-nft").offsetParent !== null && document.getElementById("wv-nft").getBoundingClientRect().height >= 44`);
 check("the Wallet has no Collectibles row any more", !(await js(`!!document.getElementById("n4-open-col")`)));
-await click("#nav-nft");
-await waitFor("NFTs open, the Wallet goes", `document.getElementById("page-nft").offsetParent !== null && document.getElementById("page-main").hidden`);
+await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
+await waitFor("NFTs open in the Wallet, the tokens step aside", `document.getElementById("page-nft").offsetParent !== null && document.getElementById("tokens").offsetParent === null`);
 // (Jef 2026-11-28: tiles by collection on the screen; the words, receiving and the programs under "More")
 check("the screen: the title, the tiles, 'More' closed", (await text("#h-col")) === "NFTs" && !!(await js(`document.getElementById("n4-grid")`)) && !(await js(`document.getElementById("n4-more").open`)));
 await js(`document.getElementById("n4-more").open = true; true`);
@@ -148,7 +148,7 @@ const pressed2 = await js(`(() => { document.getElementById("n4-name-add").click
 check("Show: 'Checking…' at once", pressed2 === "Checking…");
 await waitFor("then: looking for it, said plainly", `document.getElementById("n4-name-m").textContent === "Looking for alice's NFT. It shows in a moment."`);
 await waitFor("the card is drawn once the bundled fonts are in", `(() => { const c = document.querySelector("#n4-names canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
-await js(`closeSettings(); true`); await click("#nav-nft");
+await js(`closeSettings(); true`); await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("on NFTs: an 'LNS names' collection with alice's card as its tile", `(() => { const b = document.querySelector('#n4-grid [data-key="name:alice"]'); return !!b && b.getAttribute("aria-label") === "alice, LNS name card. Show details"
   && !!b.querySelector("canvas[data-drawn]") && [...document.querySelectorAll("#n4-grid .n4-ch")].some(h => /LNS names\\s*1 NFT/.test(h.innerText)); })()`, 20000);
 await js(`document.querySelector('#n4-grid [data-key="name:alice"]').click(); true`);
@@ -202,7 +202,7 @@ await click("#nav-wallet");
 await waitFor("the Wallet again, NFTs gone", `!document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden`);
 await js(`openSettings("s-net"); true`);
 await waitFor("Settings > Network", `!document.getElementById("page-settings").hidden && document.getElementById("s-net").offsetParent !== null`);
-await waitFor("it names the LEZ 0.4 in use", `/^In use: our LEZ network \\(127\\.0\\.0\\.1:\\d+, LEZ 0\\.4\\.0-rc3\\)\\.$/.test(document.getElementById("n4-net-now").textContent)`);
+await waitFor("it names the LEZ 0.4 in use", `/^In use: our LEZ network \\(127\\.0\\.0\\.1:\\d+\\)\\.$/.test(document.getElementById("n4-net-now").textContent)`);
 await js(`document.getElementById("n4-net-other").open = true; true`);
 const rpcUrl = await js(`"http://" + document.getElementById("nw-host").textContent + "/"`);
 const chainId = (await (await fetch(rpcUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getChannelId", params: [] }) })).json()).result;
@@ -219,7 +219,7 @@ await shot("settings-network-entered");
 await js(`closeSettings(); true`);
 
 // ---- a lock: no card, name, NFT or typed text stays; after the unlock LEZ 0.4 and nothing drawn until asked ----
-await click("#nav-nft");
+await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("the card again", `(() => { const c = document.querySelector("#n4-grid canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
 await val("#n4-prog", "typed, not sent");
 await js(`lockedNow(); true`);
@@ -230,7 +230,7 @@ check("locked: no card, no name, no NFT, no typed text left", left.canvas === 0 
 await js(`sessionStorage.setItem("session", ${JSON.stringify(session)}); true`); await cdp("Page.navigate", { url: BASE + "/" });
 await waitFor("a new page with the session: the Wallet first, NFTs not drawn until asked", `!document.getElementById("v-open").hidden && !document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden && !document.querySelector("#page-nft canvas")`);
 // ---- the lock's own wipe, before its reload (held back here so the page that is locking can be looked at) ----
-await click("#nav-nft");
+await click("#nav-wallet"); await click("#wv-nft");   // (NFTs: in the Wallet)
 await waitFor("the card again", `(() => { const c = document.querySelector("#n4-grid canvas"); return !!c && !!c.dataset.drawn; })()`, 20000);
 const wiped = await js(`(async () => { relockPage = () => {}; lockedNow(); await new Promise(ok => setTimeout(ok, 300));
   const cs = [...document.querySelectorAll("canvas")];

@@ -17,7 +17,7 @@ import java.util.Locale
  *   says so in one line where the player would be.
  * - **Tap to play.** Every element is rebuilt from scratch with `controls` and `preload="none"`; `autoplay` (muted or
  *   not), `<track>` and every other attribute or child are dropped, so nothing is downloaded until the person taps play.
- * - **A size cap**, 50 MB per file unless Settings > Browser says otherwise (0 turns video and audio off). The size is
+ * - **A size cap**, 50 MB per file unless Browser settings says otherwise (0 turns video and audio off). The size is
  *   shown under the player before playing; a file known to be bigger gets a line instead of a player, and a download is
  *   cut off the moment it passes the cap. On a metered network the browser asks before downloading more than 10 MB.
  * - **The phone's own decoders.** Playback is the WebView's own player; the app adds no media library.
@@ -60,6 +60,18 @@ object LnsMedia {
         "flac" to "audio/flac",
     )
 
+    private val MIME_TO_EXT = mapOf(
+        "video/mp4" to "mp4",
+        "video/webm" to "webm",
+        "video/ogg" to "ogv",
+        "audio/mpeg" to "mp3",
+        "audio/mp4" to "m4a",
+        "audio/aac" to "aac",
+        "audio/ogg" to "ogg",
+        "audio/wav" to "wav",
+        "audio/flac" to "flac",
+    )
+
     private fun ext(path: String): String =
         path.substringBefore('#').substringBefore('?').substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
 
@@ -67,6 +79,27 @@ object LnsMedia {
     fun mimeForMediaPath(path: String): String? = MEDIA_MIME[ext(path)]
 
     fun isMediaPath(path: String): Boolean = mimeForMediaPath(path) != null
+
+    /** True for a video or audio MIME type this browser plays via [LnsMedia]. */
+    fun isMediaMime(mime: String): Boolean = MIME_TO_EXT.containsKey(mime.substringBefore(';').trim().lowercase(Locale.ROOT))
+
+    /** [Kind.VIDEO] or [Kind.AUDIO] for a supported media MIME type, or null otherwise. */
+    fun kindForMime(mime: String): Kind? {
+        val norm = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
+        if (!MIME_TO_EXT.containsKey(norm)) return null
+        return if (norm.startsWith("audio/")) Kind.AUDIO else Kind.VIDEO
+    }
+
+    /** A safe synthetic site path (e.g. `/clip.mp4`) for a standalone verified media file so it reuses [rewrite]. */
+    fun syntheticPathForMime(mime: String, filenameHint: String? = null): String? {
+        val norm = mime.substringBefore(';').trim().lowercase(Locale.ROOT)
+        val defaultExt = MIME_TO_EXT[norm] ?: return null
+        val cleaned = filenameHint?.substringAfterLast('/')?.substringAfterLast('\\')
+            ?.map { if ((it.isLetterOrDigit() && it.code < 128) || it == '.' || it == '-' || it == '_') it else '_' }
+            ?.joinToString("")?.trim('.')?.take(80).orEmpty()
+        val candidate = if (cleaned.isNotEmpty() && isMediaPath("/$cleaned")) cleaned else "media.$defaultExt"
+        return "/$candidate"
+    }
 
     private val POSTER_EXTS = setOf("png", "jpg", "jpeg", "gif", "webp")
 
@@ -245,9 +278,9 @@ object LnsMedia {
             "${kind.word}, $size. Tap play to download it; it is checked against the site's hash before it plays."
         }
         is Plan.TooBig ->
-            "${kind.word} not loaded: it is ${formatSize(plan.size)}, over this browser's ${formatSize(plan.capBytes)} limit (Settings > Browser)."
+            "${kind.word} not loaded: it is ${formatSize(plan.size)}, over this browser's ${formatSize(plan.capBytes)} limit (Browser settings)."
         Plan.GatewayTooBig ->
-            "${kind.word} not loaded: the public gateway doesn't serve files this big. Your own Storage node can (Settings > Browser)."
+            "${kind.word} not loaded: the public gateway doesn't serve files this big. Your own Storage node can (Browser settings)."
         is Plan.Refused -> "${kind.word} not loaded: ${plan.reason}."
     }
 
@@ -260,7 +293,7 @@ object LnsMedia {
 
     /** The plan for one file, from what is known before the page shows. */
     fun planFor(mime: String, size: Long?, capBytes: Long, gatewayTooBig: Boolean, token: String): Plan = when {
-        capBytes <= 0 -> Plan.Refused("video and audio are off in Settings > Browser")
+        capBytes <= 0 -> Plan.Refused("video and audio are off in Browser settings")
         size != null && size > capBytes -> Plan.TooBig(size, capBytes)
         size == null && gatewayTooBig -> Plan.GatewayTooBig
         else -> Plan.Playable(token, mime, size, capBytes)
@@ -361,7 +394,7 @@ object LnsMedia {
     fun downloadVerified(
         name: String,
         cid: String,
-        sha256: String,
+        sha256: String?,
         pinnedSize: Long?,
         capBytes: Long,
         sources: List<LnsVerifier.ByteSource>,
@@ -370,12 +403,28 @@ object LnsMedia {
         progress: (Long, Long?) -> Unit = { _, _ -> },
         cancelled: () -> Boolean = { false },
     ): Download {
-        if (!LnsUrl.isValidSha256(sha256)) return Download.Unverified("The site's tree pins no SHA-256 hash for this file.")
+        val isLezChunk = LezChunk.hashFromCid(cid) != null
+        if (sha256 != null && !LnsUrl.isValidSha256(sha256)) {
+            return Download.Unverified("The site's tree pins no SHA-256 hash for this file.")
+        }
+        if (sha256 == null && !isLezChunk) {
+            return Download.Unverified("The site's tree pins no SHA-256 hash for this file.")
+        }
         if (capBytes <= 0) return Download.TooBig(capBytes)
         if (pinnedSize != null && pinnedSize > capBytes) return Download.TooBig(capBytes)
-        if (sources.isEmpty()) return Download.Error("No Storage node or gateway is available to fetch this file.")
+        // Route strictly by CID kind: lez-chunk CIDs go only to LEZ, never Storage or the gateway.
+        val eligibleSources = sources.filter { it.isLezSource == isLezChunk }
+        if (eligibleSources.isEmpty()) {
+            return Download.Error(
+                if (isLezChunk) {
+                    "No LEZ RPC is available to fetch this file."
+                } else {
+                    "No Storage node or gateway is available to fetch this file."
+                }
+            )
+        }
         dir.mkdirs()
-        val expected = sha256.lowercase(Locale.ROOT)
+        val expected = sha256?.lowercase(Locale.ROOT)
         val part = File(dir, "$stem.part")
         val done = File(dir, "$stem.media")
         var hashFailure: String? = null
@@ -384,10 +433,13 @@ object LnsMedia {
         var lastError: String? = null
         var sawNotFound = false
 
-        for (src in sources) {
+        for (src in eligibleSources) {
             if (cancelled()) return Download.Cancelled
             val stream = try {
                 src.openStream(name, cid)
+            } catch (e: LnsVerifier.BlobUnverifiedException) {
+                hashFailure = e.message ?: "Refused from ${src.label}: verification failed."
+                continue
             } catch (_: LnsVerifier.SourceTooLargeException) {
                 sourceTooBig = true
                 continue
@@ -436,10 +488,14 @@ object LnsMedia {
                     }
                     val actual = digest.digest().joinToString("") { String.format(Locale.ROOT, "%02x", it.toInt() and 0xFF) }
                     val sizeOk = pinnedSize == null || n == pinnedSize
-                    val hashOk = MessageDigest.isEqual(
-                        expected.toByteArray(StandardCharsets.US_ASCII),
-                        actual.toByteArray(StandardCharsets.US_ASCII),
-                    )
+                    val hashOk = if (expected != null) {
+                        MessageDigest.isEqual(
+                            expected.toByteArray(StandardCharsets.US_ASCII),
+                            actual.toByteArray(StandardCharsets.US_ASCII),
+                        )
+                    } else {
+                        isLezChunk && src.isLezSource
+                    }
                     if (sizeOk && hashOk) {
                         done.delete()
                         if (!part.renameTo(done)) throw IOException("could not keep the checked file")

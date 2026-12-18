@@ -191,6 +191,10 @@ jobs:
         run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/contrast_ui.mjs
       - name: Android app key in a real browser - the page's requests carry the cookie, its scripts can't read it
         run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/app_key_ui.mjs
+      - name: While the node re-checks its saved blocks - last known balances at once, Receive, Send says when it opens, the Node screen, Messages both ways
+        run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/replay_ui.mjs
+      - name: Menus in a real browser - the bar (Wallet, Messages, Browser), Tokens | NFTs, main Settings, Wallet settings, Back up one level, lock restore
+        run: CHROME="$(command -v google-chrome || command -v chromium)" node tests/menus_ui.mjs
   wallet-send:
     # A real transfer through the web app, on a private one-node chain with the node's public test keys.
     runs-on: ubuntu-24.04-arm

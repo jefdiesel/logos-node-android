@@ -12,6 +12,13 @@
 // sender), for the app's own tests; "big <count> <payload bytes> <topic>" delivers that many messages
 // with payloads of that size (base64 "A"s) and then prints "injected <count>".
 //
+// Peers: it starts connected to one peer (PEER_A). Connect fails for an address containing "/fail" (with
+// a reason that needs escaping) and otherwise "connects" every address that ends in /p2p/<id>. Its
+// peer list also holds entries the socket must drop (an id with a quote, an id outside base58, an
+// address with an escape). The peer gate fails for the id PEER_REJECT; mode "all" drops unlisted
+// peers. stdin "peers-fail 1" / "peers-fail 0" makes the peer list fail ("peers-fail 2": a cut-off answer); "gate?" prints "gate <json>",
+// the last JSON the gate was given.
+//
 //   api_socket_harness --config <config.json>   exit 0 if the runner would take the config, 4 if not
 #include "api_socket.h"
 
@@ -20,6 +27,12 @@
 
 static int g_next = 0;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+#define PEER_A "16Uiu2HAmTestPeerA111111111111111111111111111111111"
+#define PEER_REJECT "16Uiu2HAmReject"
+#define MAX_PEERS 32
+static char *g_peer_id[MAX_PEERS], *g_peer_addr[MAX_PEERS];
+static int g_npeers = 0, g_peers_fail = 0;
+static char *g_gate = NULL;
 
 static int st_subscribe(const char *topic, char **err) {
     if (strstr(topic, "/fail/")) { *err = strdup("stand-in: \"no\" to this topic"); return -1; }
@@ -80,7 +93,16 @@ static void *stdin_loop(void *arg) {
     char line[8192], topic[300], payload[7000];
     static int n = 100000;
     while (fgets(line, sizeof line, stdin)) {
-        int count = 0, size = 0;
+        int count = 0, size = 0, on = 0;
+        if (sscanf(line, "peers-fail %d", &on) == 1) {
+            pthread_mutex_lock(&g_mu); g_peers_fail = on; pthread_mutex_unlock(&g_mu);
+            printf("peers-fail %d\n", on);
+            continue;
+        }
+        if (strncmp(line, "gate?", 5) == 0) {
+            pthread_mutex_lock(&g_mu); printf("gate %s\n", g_gate ? g_gate : "-"); pthread_mutex_unlock(&g_mu);
+            continue;
+        }
         if (sscanf(line, "big %d %d %299s", &count, &size, topic) == 3 && count > 0 && size > 0 && size < 4000000) {
             size_t cap = (size_t)size + 512;
             char *big = malloc(cap);
@@ -106,7 +128,73 @@ static void *stdin_loop(void *arg) {
     return NULL;
 }
 
-static const api_backend_t k_stand_in = {st_subscribe, st_unsubscribe, st_send, st_status, st_log};
+
+static void add_peer(const char *id, size_t id_n, const char *addr, size_t addr_n) {
+    for (int i = 0; i < g_npeers; i++) if (strlen(g_peer_id[i]) == id_n && memcmp(g_peer_id[i], id, id_n) == 0) return;
+    if (g_npeers == MAX_PEERS) return;
+    g_peer_id[g_npeers] = strndup(id, id_n);
+    g_peer_addr[g_npeers] = strndup(addr, addr_n);
+    g_npeers++;
+}
+
+static char *st_connected_peers(char **err) {
+    pthread_mutex_lock(&g_mu);
+    if (g_peers_fail == 2) { pthread_mutex_unlock(&g_mu); return strdup("{\"16Uiu2HAmTruncated\":{\"protocols\":[\"/vac"); }
+    if (g_peers_fail) { pthread_mutex_unlock(&g_mu); *err = strdup("stand-in: \"peers\" unavailable"); return NULL; }
+    api_buf_t b = {0};
+    api_puts(&b, "{\"bad\\\"id\":{\"protocols\":[\"/x\"],\"addresses\":[\"/ip4/192.0.2.9/tcp/1\"]},"
+                 "\"16Uiu2HAm0OIl\":{\"protocols\":[],\"addresses\":[]}");
+    for (int i = 0; i < g_npeers; i++) {
+        api_puts(&b, ",\"");
+        api_puts(&b, g_peer_id[i]);
+        api_puts(&b, "\":{\"protocols\":[\"/vac/waku/relay/2.0.0\",\"/bad\\\"proto\",\"/vac/waku/metadata/1.0.0\"],\"addresses\":[\"/ip4/192.0.2.99/tcp/1\\\"x\",\"");
+        api_puts(&b, g_peer_addr[i]);
+        api_puts(&b, "\"],\"extra\":{\"n\":[1,2.5,true,null,\"s\"]}}");
+    }
+    api_puts(&b, ",\"16Uiu2HAmNoAddress11111111111111111111111111111111\":{\"addresses\":[],\"protocols\":[\"/vac/waku/relay/2.0.0\"]}}");
+    pthread_mutex_unlock(&g_mu);
+    return b.s;
+}
+
+static int st_connect(const char *addrs, char **err) {
+    if (strstr(addrs, "/fail")) { *err = strdup("stand-in: \"no\" route \\ to host"); return -1; }
+    pthread_mutex_lock(&g_mu);
+    const char *p = addrs;
+    while (*p) {
+        const char *e = strchr(p, ',');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        char *a = strndup(p, n);
+        char *at = a ? strstr(a, "/p2p/") : NULL;
+        if (at && at[5]) add_peer(at + 5, strlen(at + 5), a, (size_t)(at - a));
+        free(a);
+        if (!e) break;
+        p = e + 1;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return 0;
+}
+
+static int st_set_peer_gate(const char *json, char **err) {
+    pthread_mutex_lock(&g_mu);
+    free(g_gate);
+    g_gate = strdup(json);
+    int fail = strstr(json, "\"" PEER_REJECT "\"") != NULL;
+    if (!fail && strncmp(json, "{\"mode\":\"all\",", 14) == 0) {
+        for (int i = 0; i < g_npeers;) {
+            char q[160];
+            snprintf(q, sizeof q, "\"%s\"", g_peer_id[i]);
+            if (strstr(json, q)) { i++; continue; }
+            free(g_peer_id[i]); free(g_peer_addr[i]);
+            g_peer_id[i] = g_peer_id[--g_npeers]; g_peer_addr[i] = g_peer_addr[g_npeers];
+        }
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (fail) { *err = strdup("stand-in: invalid peer id '" PEER_REJECT "': \"too short\""); return -1; }
+    return 0;
+}
+
+static const api_backend_t k_stand_in = {st_subscribe, st_unsubscribe, st_send, st_status, st_log,
+                                         st_set_peer_gate, st_connect, st_connected_peers};
 
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
@@ -131,6 +219,8 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc != 2) { fprintf(stderr, "usage: %s [--check] <socket path>\n", argv[0]); return 2; }
+    const char *a = "/ip4/192.0.2.1/tcp/60000";
+    add_peer(PEER_A, strlen(PEER_A), a, strlen(a));
     if (api_start(argv[1], &k_stand_in) != 0) return 3;
     printf("ready\n");
     pthread_t t;

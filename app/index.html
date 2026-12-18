@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="app-version" content="__APP_VERSION__">
+<meta name="android-version" content="__ANDROID_VERSION__">
 <meta name="app-embedded" content="__APP_EMBEDDED__">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -109,6 +110,8 @@ h3{font-size:15px;font-weight:650;margin:16px 0 6px}
 .grow .gt small{display:block;font-size:13.5px;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .grow .gt small:empty{display:none}.grow .gt small.warn{color:var(--warn)}
 .grow .gc{flex:none;color:var(--dim);display:inline-flex}
+.grow.wset{margin:18px -16px -18px;width:calc(100% + 32px);border-radius:0 0 14px 14px}
+.grow .gc .sw{pointer-events:none}
 #page-settings section{scroll-margin-top:72px}
 #page-settings h2.vh + div > h3:first-child{margin-top:0}
 .pill{font-size:13px;font-weight:600;padding:4px 10px;border-radius:999px;border:1px solid var(--line);white-space:nowrap}
@@ -133,6 +136,7 @@ button{font:inherit;font-weight:600;border-radius:10px;border:1px solid var(--li
 button.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);width:100%;margin-top:14px}
 button.small{min-height:44px;padding:6px 12px;font-size:14px;font-weight:550}
 button:disabled{opacity:.45;cursor:not-allowed}
+button.wait,button.primary.wait{background:transparent;border-color:var(--field-line);color:var(--ink);font-weight:550;cursor:default}
 .row{display:flex;gap:10px;margin-top:14px}.row button{flex:1;margin-top:0}
 .fpline{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:14px;color:var(--dim)}
 .fpline span{display:flex;align-items:center;gap:8px}.fpline button{min-height:44px;padding:4px 12px;font-size:14px;font-weight:550;color:var(--ink)}
@@ -162,10 +166,10 @@ hr{border:0;border-top:1px solid var(--line);margin:18px 0 6px}
 .hdr{display:flex;align-items:center;gap:2px;margin-right:-6px}
 .gear{min-height:44px;width:44px;padding:0;display:inline-flex;align-items:center;justify-content:center;color:var(--ink);border:0}
 button.notice{display:block;width:100%;text-align:left;margin-top:12px;min-height:44px;padding:8px 12px;font-size:14px;font-weight:500;color:var(--warn);border-color:var(--warn)}
-/* the "add a name" nudge (Jef 2026-11-28): a quiet one-line card, dismissible; a dot on the gear while it stands */
+/* the "add a name" nudge (Jef 2026-11-28): a quiet one-line card, dismissible; a dot on the Wallet settings row while it stands */
 .nudge{display:flex;gap:8px;align-items:stretch;margin-top:12px}.nudge[hidden]{display:none}.nudge button.notice{margin-top:0;flex:1 1 auto;color:var(--ink);border-color:var(--line)}
 .nudge .x{flex:none;min-width:44px;min-height:44px;padding:0 10px}
-#b-gear{position:relative}#b-gear.dot::after{content:"";position:absolute;top:7px;right:7px;width:9px;height:9px;border-radius:50%;background:var(--accent);border:2px solid var(--bg)}
+#go-wallet-set .gi{position:relative}#go-wallet-set.dot .gi::after{content:"";position:absolute;top:7px;right:7px;width:9px;height:9px;border-radius:50%;background:var(--accent);border:2px solid var(--bg)}
 button.notice::after{content:" \203A";font-weight:700}
 .panel{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
 .pop{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:16px;z-index:10}
@@ -246,7 +250,7 @@ html.relock body{visibility:hidden}
     <div id="v-loading" class="note">Loading…</div>
 
     <form id="v-setup" hidden autocomplete="off">
-      <p class="note" style="margin-top:0">Choose a PIN for this wallet. You'll need it to see balances and to send. It protects the wallet from other apps and websites on this device. It can't be recovered if you forget it.</p>
+      <p class="note" style="margin-top:0">Choose a PIN to unlock this wallet, see balances and send. It can't be recovered if you forget it.</p>
       <label for="pin1">New PIN (6 to 12 digits)</label>
       <input id="pin1" class="pin" type="text" inputmode="numeric" pattern="\d{6,12}" maxlength="12" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required>
       <label for="pin2">Repeat the PIN</label>
@@ -258,7 +262,7 @@ html.relock body{visibility:hidden}
     <div id="v-open" hidden>
       <button type="button" class="notice" id="n-bk" hidden>No backup yet. If this device is wiped, the coins are lost.</button>
       <button type="button" class="notice" id="n-upd" hidden></button>
-      <div class="nudge" id="n-name" hidden><button type="button" class="notice" id="n-name-go">Add a name so people can pay you by name ›</button><button type="button" class="x" id="n-name-x" aria-label="Dismiss the reminder to add a name" title="Dismiss">✕</button></div>
+      <div class="nudge" id="n-name" hidden><button type="button" class="notice" id="n-name-go">Add a name so people can pay you by name</button><button type="button" class="x" id="n-name-x" aria-label="Dismiss the reminder to add a name" title="Dismiss">✕</button></div>
       <div class="tok-head"><span id="bal-label">Tokens</span><button type="button" id="b-eye" class="eye" aria-pressed="false"></button></div>
       <div class="toks" id="tokens" role="radiogroup" aria-label="Tokens">
         <button type="button" class="tok" id="tok-logos" role="radio" aria-checked="true">
@@ -327,6 +331,8 @@ html.relock body{visibility:hidden}
         <div id="hist" aria-label="Activity"><p class="note">Loading…</p></div>
       </section>
       <div id="net04" hidden></div>   <!-- LEZ 0.4 (Android app): /net04/net04.js, sending /net04/sign04.js; NFTs are their own screen (/net04/nft.js) -->
+      <!-- the Wallet's own settings (Names, balances), at the end of the Wallet; the gear above is the app's main Settings -->
+      <button type="button" class="grow wset" id="go-wallet-set"><span class="gi"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></g></svg></span><span class="gt"><b>Wallet settings</b><small>Names, balances</small></span><span class="gc"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></button>
     </div>
   </section>
 
@@ -341,6 +347,7 @@ html.relock body{visibility:hidden}
       <p class="card note" id="s-locked" hidden style="margin:0 0 14px">Unlock the wallet to change settings.</p>
       <div class="card groups" id="s-groups"></div>
     </div>
+    <div id="s-whome" hidden><div class="card groups" id="s-wgroups"></div></div>   <!-- Wallet settings: its list -->
     <div id="s-slot"></div>
 
     <section class="card" id="s-nodec" aria-labelledby="h-node">
@@ -419,7 +426,7 @@ html.relock body{visibility:hidden}
       <p class="msg warn" id="bk-state" style="margin-top:0"></p>
       <div id="bk">
         <form id="f-bk" autocomplete="off">
-          <p class="note" id="bk-what">Saves this wallet as an encrypted file. The file is locked with a backup password you choose here, not your PIN. Use a long one you won't forget.</p>
+          <p class="note" id="bk-what">Saves this wallet as an encrypted file, locked with a backup password you choose here (not your PIN). Pick one you won't forget.</p>
           <label for="bk-pw1">Backup password</label>
           <div class="pwrow">
             <input id="bk-pw1" type="password" minlength="8" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required aria-describedby="bk-count">
@@ -452,7 +459,7 @@ html.relock body{visibility:hidden}
     <section class="card" id="s-rs" aria-labelledby="h-s-rs">
       <h2 id="h-s-rs">Restore from a backup</h2>
       <div id="rs">
-        <p class="msg warn">Restoring replaces this wallet's accounts with the ones in a backup file. Coins on the accounts it replaces can then only be reached through a backup of them.</p>
+        <p class="msg warn">Restoring replaces this wallet's accounts with those in the backup. Replaced accounts can only be reached from their own backup.</p>
         <label for="rs-file">Backup file (logos-node-wallet-backup-….json)</label>
         <input id="rs-file" type="file" accept=".json,application/json">
         <div id="rs-step2" hidden>
@@ -477,24 +484,6 @@ html.relock body{visibility:hidden}
     <section class="card" id="s-net" aria-labelledby="h-s-net" hidden>   <!-- filled by /net04/net04.js (Android app) -->
       <h2 id="h-s-net">Network</h2>
     </section>
-    <section class="card" id="s-brw" aria-labelledby="h-s-brw" hidden>
-      <h2 id="h-s-brw">Browser</h2>
-      <p style="margin:0">The LNS Browser checks every file against the hash in the name's on-chain record before it shows it. Nothing to set up.</p>
-      <h3 id="h-s-brw-st">Advanced: own Storage node (optional)</h3>
-      <p class="hint" style="margin-top:0">If you run a Logos Storage node, the browser fetches files from it first. Without one it uses the public gateway. Either way, every file is checked.</p>
-      <label for="brw-st">Storage node API address</label>
-      <input id="brw-st" type="url" inputmode="url" placeholder="http://127.0.0.1:&lt;port&gt;/api/storage/v1" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-      <p class="hint">https://, or http://127.0.0.1 on this phone. Port 8080 isn't allowed. Leave it empty to use none.</p>
-      <button type="button" id="b-brw-st" style="width:100%;margin-top:12px">Save</button>
-      <p class="msg" id="m-brw" role="status"></p>
-      <div id="brw-media-box" hidden>
-        <h3 id="h-s-brw-media">Video and audio</h3>
-        <p class="hint" style="margin-top:0">A site's video or sound plays only when you tap play. It is downloaded first and checked against the site's hash; only then does it play. On mobile data the browser asks before downloading more than 10 MB.</p>
-        <label for="brw-media">Largest file to download</label>
-        <select id="brw-media"><option value="0">Off: don't load video or audio</option><option value="10">10 MB</option><option value="25">25 MB</option><option value="50">50 MB</option><option value="100">100 MB</option><option value="200">200 MB</option></select>
-        <p class="msg" id="m-brw-media" role="status"></p>
-      </div>
-    </section>
     <section class="card" id="s-look" aria-labelledby="h-s-look">
       <h2 id="h-s-look">Appearance</h2>
       <div class="seg" role="radiogroup" aria-labelledby="h-s-look">
@@ -507,7 +496,7 @@ html.relock body{visibility:hidden}
       <h2 id="h-s-about">About</h2>
       <p style="margin:0">Version <b id="about-version">-</b>.</p>
       <p class="note" id="about-upd" hidden></p>
-      <p class="note" id="about-talk">This page is served by the app on this device and talks only to it. The app talks to the node on this device, and reaches out to two places: the project's GitHub repository, to check for updates, and the LNS name service, to look names up. The name service sees an identifier made from a name, not the name, but it can match a name it guesses. Testnet.</p>
+      <p class="note" id="about-talk">This wallet runs on this device, talking to your local node, GitHub for updates, and LNS for names.</p>
     </section>
   </div>
 
@@ -541,10 +530,7 @@ const EMBEDDED = ((document.querySelector('meta[name="app-embedded"]') || {}).co
 const NATIVE = EMBEDDED && typeof window.LogosAndroid === "object" && window.LogosAndroid !== null;
 let nativeFp = false;
 if (EMBEDDED) {
-  const talk = "This page is served by the app on this device and talks only to it. The app talks to the node on this device, " +
-               "and reaches out to the LNS name service to look names up. The name service sees an identifier made from a name, " +
-               "not the name, but it can match a name it guesses. Testnet.";
-  $("about-talk").textContent = talk;
+  $("about-talk").textContent = "This wallet runs on this device. It talks to your local node and looks up LNS names.";
   for (const id of ["upd", "b-upd-check", "m-upd-check", "upd-src"]) $(id).hidden = true;
   $("upd-embedded").hidden = false;
 }
@@ -573,7 +559,7 @@ $("l-amount").textContent = "Amount, in " + UNIT;
 const short = k => k.slice(0, 10) + "…" + k.slice(-8);
 let scanHandler = null;   // where a scan started from the Android app's scanner goes (see startScan)
 let locking = false;      // set by lockedNow(): the page is on its way to a fresh, locked load
-let token = null, nodeState = null, nodeInfo = null, nodeWaiting = null, nodeResync = false, prev = null, accts = [], pending = null, txTimer = null;
+let token = null, nodeState = null, nodeInfo = null, nodeWaiting = null, nodeSync = null, nodeResync = false, prev = null, accts = [], pending = null, txTimer = null;
 try { token = sessionStorage.getItem("session"); } catch (e) {}
 
 // An answer to a request made under a session that has ended since (a lock came in between), GET or POST, is
@@ -656,7 +642,7 @@ function show(view) {
     afterUnlock = true; popItems = []; $("pop").hidden = true;
     for (const id of ["hist", "accts", "accts-more", "from", "pop-list", "recv-qr", "m-scan"]) $(id).replaceChildren();
     $("m-scan").hidden = true; scanHandler = null;   // a scan answered after a lock fills nothing
-    $("bal-total").replaceChildren(phSpan());
+    $("bal-total").replaceChildren(phSpan()); logosTotal = null;
     for (const id of ["r-amount", "r-to", "r-from", "r-name", "s-hash"]) $(id).textContent = "";
     openPanel(null);
     if (window.NET04) window.NET04.lock();                         // the LEZ 0.4 view empties too, NFTs too
@@ -789,8 +775,10 @@ function restoreWhere() {
   if (!w || typeof w !== "object") return;
   if ((w.tab === "msg" || w.tab === "nft") && window.MSG) window.MSG.setTab(w.tab);
   if (typeof w.st === "string") {
-    const g = ST_GROUPS.find(x => x.id === w.st);
-    openSettings();                    // Settings' list first, as when the gear was tapped: Back goes up to it
+    // its list first, as when it was opened from there (Back goes up to it): main Settings, or Wallet settings; a
+    // page's own one-page settings (Messages settings) by itself. (An old "brw": Browser settings are in the Browser now.)
+    const g = ST_GROUPS.find(x => x.id === w.st && x.sections.length);
+    if (!g || g.scope !== "msg") openSettings(w.st === "wallet" || (g && g.scope === "wallet") ? "wallet" : undefined);
     if (g) openSettings(g.sections.find(id => $(id) && !$(id).hidden) || g.sections[0]);
   }
 }
@@ -826,41 +814,54 @@ function settingsUi() {
   const open = !$("v-open").hidden;
   for (const id of ["s-upd", "s-bk", "s-rs", "s-sec", "s-nodec"]) $(id).hidden = !open;
   if (window.NET04) $("s-net").hidden = !open;                            // Network: unlocked only (Android app)
-  if (androidBrowser()) $("s-brw").hidden = !open;                         // Browser: unlocked only (Android app)
   if (window.LNS) window.LNS.settings(open, !$("page-settings").hidden);   // Your name (/net04/name04.js), when there
   $("s-locked").hidden = open; aboutUpdate();
   if (!open) { resetBackup(); resetRestore(); $("upd-pin").value = ""; $("nfp-pin").value = ""; pinButtons(); }
   stRows();
 }
-// The groups of Settings, in the order the home list shows them. Each is one row there and its own page,
-// which holds the sections listed (moved there as they are, ids kept). A group shows only while one of its
-// sections is in the page and not hidden. To add a group, add one line here (and its section to the page).
+// The groups of Settings, in the order their list shows them. Each is one row there and its own page, which holds
+// the sections listed (moved there as they are, ids kept); a group with `act` and no sections is a row that does
+// something instead (e.g. opens one of the app's own screens). A group shows only while one of its sections is in the
+// page and not hidden (or its `avail` says so). `scope`: whose settings (Jef 2026-12-09): none = main Settings (the
+// gear); "wallet" = Wallet settings' list; "msg" = Messages settings (its one page). Each page's own settings ends
+// with "All settings". To add a group, add one line here (and its section to the page).
 const GI = d => '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' + d + "</g></svg>";
 const ST_GROUPS = [
-  { id: "msg", label: "Messages", sections: ["s-msg"], state: () => typeof window.msgSettingsState === "function" ? window.msgSettingsState() : "",
-    icon: GI('<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17A2.5 2.5 0 0 1 4 14.5z"/>') },
-  // Names: Android app only, filled by /net04/name04.js (the row shows only once that file has put s-lns in the page):
-  // registering this phone's name, and the names you hold (moved from the NFTs screen, Jef 2026-11-28)
-  { id: "name", label: "Names", sections: ["s-lns"], state: () => window.LNS ? window.LNS.state() : "",
-    icon: GI('<circle cx="12" cy="12" r="3.6"/><path d="M15.6 12v1.4a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.4 7"/>') },
+  // ---- main Settings (the gear, top right of every screen) ----
+  // Connections: the local mesh (Online / Mesh only / Bridge, paired devices, pairing): the app's own screen, a row
+  // with no page here (Android app only, unlocked; Jef 2026-12-09: out of the Node screen, into Settings)
+  { id: "conn", label: "Connections", sections: [], avail: () => !$("v-open").hidden && bridgeHas("openConnections"), state: connState1,
+    act: g => { g.opening = Date.now(); stRows(); try { window.LogosAndroid.openConnections(); } catch (e) {} },
+    icon: GI('<circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="6" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M8.2 11l7.6-3.9M8.2 13l7.6 3.9"/>') },
+  // the Android app: the native Node screen at once (its "Mobile mode" button comes back to this page); elsewhere this page
   { id: "node", label: "Node", sections: ["s-nodec"], state: nodeState1,
+    act: g => { if (!nativeNode()) return openSettings("s-nodec"); g.opening = Date.now(); try { window.LogosAndroid.openNode(); } catch (e) {} },
     icon: GI('<path d="M12 3.5l7.5 4.2v8.6L12 20.5l-7.5-4.2V7.7z"/><path d="M4.5 7.7L12 12l7.5-4.3M12 12v8.5"/>') },
   // Network: the LEZ 0.4 network in use, and the addresses watched there (Android app only: /net04/net04.js)
   { id: "net", label: "Network", sections: ["s-net"], state: () => window.NET04 ? window.NET04.state() : "",
     icon: GI('<circle cx="12" cy="12" r="8.6"/><path d="M3.6 12h16.8M12 3.4c2.4 2.4 3.6 5.3 3.6 8.6s-1.2 6.2-3.6 8.6c-2.4-2.4-3.6-5.3-3.6-8.6s1.2-6.2 3.6-8.6z"/>') },
   { id: "sec", label: "Security", sections: ["s-sec"], state: secState1,
     icon: GI('<rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>') },
-  { id: "upd", label: "Updates", sections: ["s-upd"], state: updState1,
-    icon: GI('<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>') },
   { id: "bk", label: "Backup & restore", sections: ["s-bk", "s-rs"], state: bkState1,
     icon: GI('<rect x="3.5" y="4.5" width="17" height="4.5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>') },
-  // Browser: Android app only (the LNS Browser's optional own Storage node)
-  { id: "brw", label: "Browser", sections: ["s-brw"], state: () => brwStorage ? "Own Storage node" : "",
-    icon: GI('<rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="M3.5 9h17M7 6.8h.1M9.6 6.8h.1"/>') },
+  { id: "upd", label: "Updates", sections: ["s-upd"], state: updState1,
+    icon: GI('<path d="M12 4v11M7 10.5l5 5 5-5M5 19.5h14"/>') },
   { id: "look", label: "Appearance", sections: ["s-look"], state: () => ({ light: "Light", dark: "Dark" })[document.documentElement.dataset.theme] || "System",
     icon: GI('<circle cx="12" cy="12" r="8.6"/><path d="M12 3.4v17.2" /><path d="M12 3.4a8.6 8.6 0 0 1 0 17.2z" fill="currentColor"/>') },
   { id: "about", label: "About", sections: ["s-about"], state: () => "Version " + (PAGE_VERSION || "-") + " · Testnet",
     icon: GI('<circle cx="12" cy="12" r="8.6"/><path d="M12 11v5.5M12 7.8v.1"/>') },
+  // ---- Wallet settings (the Wallet's own row, at its end) ----
+  // Names: Android app only, filled by /net04/name04.js (the row shows only once that file has put s-lns in the page):
+  // registering this phone's name, and the names you hold (moved from the NFTs screen, Jef 2026-11-28)
+  { id: "name", scope: "wallet", label: "Names", sections: ["s-lns"], state: () => window.LNS ? window.LNS.state() : "",
+    icon: GI('<circle cx="12" cy="12" r="3.6"/><path d="M15.6 12v1.4a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.4 7"/>') },
+  // the Wallet's eye, as a switch: amounts show as dots
+  { id: "bal", scope: "wallet", label: "Hide balances", sections: [], avail: () => !$("v-open").hidden, toggle: () => balHidden,
+    state: () => balHidden ? "On: amounts show as dots" : "Off", act: () => $("b-eye").click(),
+    icon: GI('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>') },
+  // ---- Messages settings (Messages' own row, at the end of its chats): one page, with its own list inside ----
+  { id: "msg", scope: "msg", label: "Messages settings", sections: ["s-msg"], state: () => typeof window.msgSettingsState === "function" ? window.msgSettingsState() : "",
+    icon: GI('<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.2 3.2c-.5.4-1.3 0-1.3-.6V17A2.5 2.5 0 0 1 4 14.5z"/>') },
 ];
 // ---- Settings > Appearance: System (the phone's), Light or Dark, kept on this device; set before the first paint
 // by the script in <head>. The Android app is told the page's background, for its status and navigation bars.
@@ -880,6 +881,8 @@ try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", them
 themeUi();
 // one short line of where each group stands; [text, "warn"] for something to look at
 function nodeState1() {
+  const g = ST_GROUPS.find(x => x.id === "node");
+  if (g.opening && Date.now() - g.opening < 2500) return "Opening…";
   const w = $("pill").textContent.trim();
   return w ? w.charAt(0).toUpperCase() + w.slice(1) + (nodeInfo && nodeInfo.height != null ? " · block " + nfmt(nodeInfo.height) : "") : "";
 }
@@ -888,7 +891,7 @@ function secState1() {
   return (fp ? "Fingerprint on" : "PIN") + " · locks after " + m + " minute" + (m === 1 ? "" : "s");
 }
 function updState1() {
-  if (EMBEDDED) return "Version " + (PAGE_VERSION || "-") + " · comes with the Android app";
+  if (EMBEDDED) return (ANDROID_VERSION ? "App " + ANDROID_VERSION + " · wallet " : "Wallet ") + (PAGE_VERSION || "-");
   return lastAvailable ? ["Version " + lastAvailable + " is available", "warn"] : "Version " + (PAGE_VERSION || "-");
 }
 function bkState1() {
@@ -897,30 +900,65 @@ function bkState1() {
   const t = new Date(lastBackup).getTime();
   return isNaN(t) ? "Last backup " + when(lastBackup) : "Last backup " + ago((Date.now() - t) / 1000) + " ago";
 }
-let stLevel = "home", stDeep = false, stIgnore = 0;
+// Connections' line: the local mesh's mode and its paired devices, as the app keeps them (Android app)
+const bridgeHas = f => typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid[f] === "function";
+/** Settings > Node: the native Node screen (Android app, wallet unlocked: the app refuses it while locked); else the page here. */
+const nativeNode = () => bridgeHas("openNode") && !$("v-open").hidden;
+function connState1() {
+  const g = ST_GROUPS.find(x => x.id === "conn");
+  if (g.opening && Date.now() - g.opening < 2500) return "Opening…";
+  if (!bridgeHas("meshState")) return "";
+  let st = null; try { st = JSON.parse(window.LogosAndroid.meshState()); } catch (e) {}
+  if (!st || typeof st.mode !== "string") return "";
+  if (typeof st.line === "string" && st.line) return st.line.slice(0, 120);   // "Mesh only · Pixel8 connected" (app 0.5.57+)
+  const n = Number(st.paired) || 0;
+  return st.mode + " · " + (n ? n + " paired device" + (n === 1 ? "" : "s") : "no paired devices");
+}
+// Where Settings stands: "home" (main Settings' list), "wallet" (Wallet settings' list) or a group's id. stTrail is
+// the way it came, one entry per history step (opened at a group from elsewhere, e.g. a notice: just that group), so
+// Back, on screen or the phone's, goes up one level the way it came, and from the first level out of Settings.
+let stLevel = "home", stTrail = [], stIgnore = 0, stBrowser = null;
+const ST_LISTS = { home: { title: "Settings", box: "s-home", rows: "s-groups" }, wallet: { title: "Wallet settings", box: "s-whome", rows: "s-wgroups" } };
 const stGroupOf = id => ST_GROUPS.find(g => g.sections.includes(id));
-const stAvail = g => g.sections.some(id => $(id) && !$(id).hidden);
+const stAvail = g => g.avail ? !!g.avail() : g.sections.some(id => $(id) && !$(id).hidden);
+const CHEV = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+/** "All settings": the last row of a page's own settings, up to main Settings (made once per place). */
+function stAllRow(where, box) {
+  let c = $("st-all-" + where);
+  if (!c) {
+    c = document.createElement("div"); c.className = "card groups"; c.id = "st-all-" + where;
+    const b = document.createElement("button"); b.type = "button"; b.className = "grow"; b.id = "go-all-" + where;
+    b.innerHTML = '<span class="gi"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2-1.6a.5.5 0 0 0 .1-.6l-1.9-3.3a.5.5 0 0 0-.6-.2l-2.4 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-3.8a.5.5 0 0 0-.5.4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.4-1a.5.5 0 0 0-.6.2L2.5 8.8a.5.5 0 0 0 .1.6l2 1.6a7.5 7.5 0 0 0 0 2l-2 1.6a.5.5 0 0 0-.1.6l1.9 3.3c.1.2.4.3.6.2l2.4-1c.5.4 1.1.7 1.7 1l.4 2.6c0 .2.3.4.5.4h3.8c.2 0 .5-.2.5-.4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.4 1c.2.1.5 0 .6-.2l1.9-3.3a.5.5 0 0 0-.1-.6zM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></span><span class="gt"><b>All settings</b><small>Connections, node, security and more</small></span><span class="gc">' + CHEV + "</span>";
+    b.addEventListener("click", () => stGo("home"));
+    c.append(b);
+  }
+  if (c.parentNode !== box || c !== box.lastElementChild) box.append(c);
+  return c;
+}
 /** A group's page: made the first time, with the group's sections moved into it in order. */
 function stBox(g) {
   let box = $("st-" + g.id);
   if (!box) { box = document.createElement("div"); box.id = "st-" + g.id; box.hidden = true; $("page-settings").append(box); }
   for (const id of g.sections) {
     const s = $(id); if (!s) continue;
-    if (s.parentNode !== box) box.append(s);
+    if (s.parentNode !== box) box.insertBefore(s, $("st-all-" + g.id));
     const h = s.querySelector("h2");           // a group of one: the bar's title already says it (kept for screen readers)
     if (h) h.classList.toggle("vh", g.sections.length === 1);
   }
+  if (g.scope === "msg") stAllRow(g.id, box);   // a page's own settings end with "All settings"
   return box;
 }
-/** The home list: made once, then each row's state line and whether it shows. */
+/** The lists (main Settings, Wallet settings): made once, then each row's state line and whether it shows. */
 function stRows() {
   for (const g of ST_GROUPS) {
+    if (g.scope === "msg") continue;            // (its one page opens from Messages; no list)
     if (!g.row) {
       const b = document.createElement("button"); b.type = "button"; b.className = "grow"; b.id = "go-" + g.id;
-      b.innerHTML = '<span class="gi"></span><span class="gt"><b></b><small></small></span><span class="gc"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
+      b.innerHTML = '<span class="gi"></span><span class="gt"><b></b><small></small></span><span class="gc">' + (g.toggle ? '<span class="sw" aria-hidden="true"></span>' : CHEV) + "</span>";
       b.querySelector(".gi").innerHTML = g.icon || ""; b.querySelector("b").textContent = g.label;
-      b.addEventListener("click", () => openSettings(g.sections.find(id => $(id) && !$(id).hidden)));
-      $("s-groups").append(b); g.row = b;
+      if (g.toggle) b.setAttribute("role", "switch");
+      b.addEventListener("click", () => g.act ? (g.act(g), stRows()) : openSettings(g.sections.find(id => $(id) && !$(id).hidden)));
+      $(ST_LISTS[g.scope || "home"].rows).append(b); g.row = b;
     }
     const on = stAvail(g), sm = g.row.querySelector("small"); g.row.hidden = !on;
     if (!on) { sm.textContent = ""; g.row.setAttribute("aria-label", g.label); continue; }   // nothing kept (e.g. a name, while locked)
@@ -928,27 +966,35 @@ function stRows() {
     const [text, cls] = Array.isArray(st) ? st : [st, ""];
     if (sm.textContent !== text) sm.textContent = text;
     sm.className = cls || "";
-    g.row.setAttribute("aria-label", g.label + (text ? ". " + text : ""));
+    if (g.toggle) { const v = String(!!g.toggle()); g.row.setAttribute("aria-checked", v); g.row.querySelector(".sw").setAttribute("aria-checked", v); }
+    g.row.setAttribute("aria-label", g.label + (text && !g.toggle ? ". " + text : ""));
   }
+  stAllRow("wallet", $("s-whome"));
 }
-/** Shows Settings' home list ("home") or one group's page. */
+/** Shows a list ("home", "wallet") or one group's page. */
 function stShow(level) {
-  const g = ST_GROUPS.find(x => x.id === level) || null;
-  stLevel = g ? g.id : "home";
-  $("s-home").hidden = !!g;
-  $("h-settings").textContent = g ? g.label : "Settings";
-  for (const x of ST_GROUPS) stBox(x).hidden = x !== g;
+  const g = ST_GROUPS.find(x => x.id === level && x.sections.length) || null;
+  stLevel = g ? g.id : (ST_LISTS[level] ? level : "home");
+  for (const k in ST_LISTS) $(ST_LISTS[k].box).hidden = k !== stLevel;
+  $("h-settings").textContent = g ? g.label : ST_LISTS[stLevel].title;
+  for (const x of ST_GROUPS) if (x.sections.length) stBox(x).hidden = x !== g;
   if (stLevel === "name" && window.NFT04 && window.NFT04.names) window.NFT04.names();   // Names you hold: read now
   stRows();
 }
-// the state lines follow the app while the home list shows
-setInterval(() => { if (!$("page-settings").hidden && stLevel === "home") stRows(); }, 1000);
-// Back, on screen or the phone's: up one level. Settings opened at a group from elsewhere (the node icon, a
-// notice, the Messages gear) goes back there; from the home list, back to the list. Each level is a history
-// step, so the Android app's Back (which goes back in the page's history) does the same.
+// the state lines follow the app while a list shows
+setInterval(() => { if (!$("page-settings").hidden && ST_LISTS[stLevel]) stRows(); }, 1000);
 try { if (history.state && history.state.st) history.replaceState(null, ""); } catch (e) {}   // left from before a reload
 try { history.scrollRestoration = "manual"; } catch (e) {}      // each level starts at its top; the browser doesn't move it
-function stUp() { if (stLevel !== "home" && !stDeep) { stShow("home"); window.scrollTo(0, 0); } else closeSettings(); }
+/** One level down, from where Settings stands: a history step. */
+function stGo(level) {
+  if (level === stLevel) return;
+  stTrail.push(level); history.pushState({ st: level }, ""); stShow(level); window.scrollTo(0, 0);
+}
+function stUp() {
+  stTrail.pop();
+  const up = stTrail[stTrail.length - 1];
+  if (up) { stShow(up); window.scrollTo(0, 0); } else closeSettings();
+}
 function settingsBack() {
   if (typeof window.stSubBack === "function" && window.stSubBack()) return;    // a page inside a group (Messages) goes up first
   if (history.state && history.state.st) { stIgnore++; history.back(); }
@@ -959,17 +1005,25 @@ addEventListener("popstate", e => {
   if ($("page-settings").hidden) return;
   const s = e.state && e.state.st;
   if (!s) return closeSettings();
-  if (s !== stLevel) { stShow(s); window.scrollTo(0, 0); }
+  if (s !== stLevel) {
+    const i = stTrail.lastIndexOf(s);
+    if (i >= 0) stTrail.length = i + 1; else stTrail.push(s);
+    stShow(s); window.scrollTo(0, 0);
+  }
 });
+/** Opens Settings: main Settings' list (no argument), Wallet settings' list ("wallet"), or the page of the group
+ *  holding `section`, with `focusId` focused. From a list, a step down; from elsewhere in Settings, in its place. */
 function openSettings(section, focusId) {
-  const wasOpen = !$("page-settings").hidden, g = section ? stGroupOf(section) : null, level = g ? g.id : "home";
+  const wasOpen = !$("page-settings").hidden, g = section ? stGroupOf(section) : null;
+  const level = g ? g.id : (section === "wallet" ? "wallet" : "home");
   $("page-main").hidden = true; $("page-settings").hidden = false; $("hdr").hidden = true; settingsUi();
-  if (!wasOpen) { stDeep = level !== "home"; history.pushState({ st: level }, ""); }
+  if (!wasOpen) { stTrail = [level]; history.pushState({ st: level }, ""); }
   else if (level !== stLevel) {
-    if (stLevel === "home") history.pushState({ st: level }, ""); else history.replaceState({ st: level }, "");
+    if (ST_LISTS[stLevel]) { stTrail.push(level); history.pushState({ st: level }, ""); }
+    else { stTrail[stTrail.length - 1] = level; history.replaceState({ st: level }, ""); }
   }
   stShow(level);
-  const el = section && !$(section).hidden ? $(section) : null;
+  const el = section && $(section) && !$(section).hidden ? $(section) : null;
   if (!el || !focusId) return window.scrollTo(0, 0);
   // bring the section to the top and put the cursor where the action starts; again on the next frame,
   // once the view switch has been laid out (a phone's keyboard can move things too)
@@ -980,12 +1034,26 @@ function openSettings(section, focusId) {
   };
   go(); requestAnimationFrame(go);
 }
-function closeSettings() { $("page-settings").hidden = true; $("page-main").hidden = false; $("hdr").hidden = false; window.scrollTo(0, 0); }
+function closeSettings() {
+  $("page-settings").hidden = true; $("page-main").hidden = false; $("hdr").hidden = false; stTrail = []; window.scrollTo(0, 0);
+  // opened by the Browser's gear: Back goes back to the Browser, at the site it showed
+  if (stBrowser !== null) { const u = stBrowser; stBrowser = null; if (bridgeHas("openBrowser")) { try { window.LogosAndroid.openBrowser(u); } catch (e) {} } }
+}
+// the Android app: the Browser's gear (or "All settings" in Browser settings) came back here: main Settings
+window.logosOpenSettings = (o) => {
+  // the Node screen's "Mobile mode": Settings > Node here, on top of the Settings it came from (the list, or opened
+  // now); Back goes up to that list, and from there where Settings came from (the Browser too)
+  if (o && o.section === "s-nodec") { if ($("page-settings").hidden) openSettings(); return openSettings("s-nodec", "mm-sel"); }
+  if (!$("page-settings").hidden) closeSettings();
+  openSettings();
+  stBrowser = o && typeof o.browser === "string" ? o.browser : null;
+};
 $("b-gear").addEventListener("click", () => $("page-settings").hidden ? openSettings() : closeSettings());
+$("go-wallet-set").addEventListener("click", () => openSettings("wallet"));
 $("b-settings-back").addEventListener("click", () => settingsBack());   // (closeSettings is late-bound: Messages wraps it)
 $("n-bk").addEventListener("click", () => openSettings("s-bk", "bk-pw1"));
 // "Add a name so people can pay you by name": while this phone's LEZ 0.4 account has no LNS name (sign04.js calls this
-// with each read of it), a one-line card on the Wallet and a dot on the gear; the card opens Settings > Names; ✕ puts
+// with each read of it), a one-line card on the Wallet and a dot on its Wallet settings row; the card opens Wallet settings > Names; ✕ puts
 // both away on this device (Jef 2026-11-28)
 let nameNudgeOff = false;
 try { nameNudgeOff = localStorage.getItem("name-nudge-off") === "1"; } catch (e) {}
@@ -998,8 +1066,8 @@ function nameNudge(v) {
   const on = !nameNudgeOff && Array.isArray(known) && known.length === 0
     && !!(v && v.ready && !v.name && !v.registering && !(v.job && v.job.state === "running" && v.job.kind === "register"));
   $("n-name").hidden = !on;
-  $("b-gear").classList.toggle("dot", on);
-  $("b-gear").setAttribute("aria-label", on ? "Settings: a name to add" : "Settings");
+  $("go-wallet-set").classList.toggle("dot", on);         // (Names is in Wallet settings: the dot is on its row)
+  $("go-wallet-set").setAttribute("aria-label", on ? "Wallet settings: a name to add" : "Wallet settings");
 }
 $("n-name-go").addEventListener("click", () => openSettings("s-lns", "lns-in"));
 $("n-name-x").addEventListener("click", () => {
@@ -1046,22 +1114,30 @@ async function tickStatus() {
   if (r.stale) return;                 // (answered after a lock: says nothing, not "stopped")
   const n = r.ok ? r.data.node : null;
   nodeState = n ? n.state : null; nodeInfo = n; nodeWaiting = r.ok ? r.data.waiting : null; nodeResync = !!(r.ok && r.data.resync);
+  nodeSync = n && r.ok ? r.data.sync || null : null;
   const pill = $("pill");
   if (!n) {
-    const w = r.ok ? r.data.waiting : null;
+    // no answer from the node yet: what it is doing (starting, re-checking its saved blocks after a start, stopped),
+    // and the height it had when it last answered; never "-" in every field
+    const w = r.ok ? r.data.waiting : null, last = w && w.last_height;
+    const replaying = !!(w && !w.stopped && w.running !== false && w.replay);
+    $("height").textContent = last ? nfmt(last.height) : "-"; $("height").hidden = !last;     // (no lone "-")
     $("nodeline").textContent = !w ? "The app on this device isn't answering."
-      : w.stopped ? "The node isn't running."
-      : w.replay ? "Re-checking " + Number(w.replay).toLocaleString("en-US") + " saved blocks before it carries on. This can take a while."
-      : "The node is starting. No answer yet.";
-    pill.textContent = !w || w.stopped ? "stopped" : w.replay ? "re-checking" : "starting";
+      : (last ? "blocks when it last answered, " + atShown(last.at) + ". " : "") + (w.stopped ? "The node isn't running."
+      : replaying ? "The node is re-checking " + nfmt(w.replay) + " saved blocks before it carries on. On a phone this can take 10 minutes or more."
+      : "The node is starting. No answer yet.");
+    pill.textContent = !w || w.stopped ? "stopped" : replaying ? "catching up" : "starting";
     $("syncline").textContent = "";
-    $("state").textContent = "-";
+    $("state").textContent = !w ? "Not known" : w.stopped ? "Stopped" : replaying ? "Catching up: re-checking saved blocks (" + nfmt(w.replay) + ")" : "Starting";
+    $("peers").textContent = w && !w.stopped ? "Not yet" : "None";
+    $("rate").textContent = w && !w.stopped ? "Not yet" : "None";
+    prev = null;
   } else {
     const online = n.state === "Online";
     const sy = syncText(n, r.data.sync);
     pill.textContent = sy.pill;
     $("syncline").textContent = sy.line; $("syncline").className = "syncline " + sy.cls;
-    $("height").textContent = Number(n.height).toLocaleString("en-US");
+    $("height").textContent = Number(n.height).toLocaleString("en-US"); $("height").hidden = false;
     $("nodeline").textContent = "blocks on this device";
     $("state").textContent = n.state === "Bootstrapping" ? "Catching up" : n.state || "-";
     $("peers").textContent = n.peers == null ? "-" : n.peers;
@@ -1100,24 +1176,35 @@ function drawRecvQr() {   // Receive: the first account's wallet address, as it 
   if (!cur || cur.dataset.text !== key) qrSvg(key).then(q => { if (!$("p-recv").hidden) wrap.replaceChildren(q); }).catch(() => wrap.replaceChildren());
 }
 const SCAN = typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.scanQr === "function";
-/** Opens the Android app's scanner; the result goes to `handler` ({ ok(text), fail(msg) }) and nowhere else. */
+/** Opens the Android app's scanner; the result goes to `handler` ({ ok(text), fail(msg), end() }) and nowhere else.
+ *  `end` (optional) runs first on every outcome, a cancel too, so a "Scanning…" button always comes back. */
 function startScan(handler) {
   if (!SCAN) return false;
+  const was = scanHandler; scanHandler = null;
+  if (was && was.end) try { was.end(); } catch (e) {}   // a scan started again: the earlier one ends here
   scanHandler = handler;
-  try { window.LogosAndroid.scanQr(); return true; } catch (e) { scanHandler = null; return false; }
+  // what the scan is for (handler.purpose: "send", "messaging", "safety"): the scanner's line of help (app 0.5.57+)
+  try {
+    if (handler && handler.purpose && typeof window.LogosAndroid.scanQrFor === "function") window.LogosAndroid.scanQrFor(String(handler.purpose));
+    else window.LogosAndroid.scanQr();
+    return true;
+  } catch (e) { scanHandler = null; return false; }
 }
-window.logosScanned = text => { const h = scanHandler; scanHandler = null; if (h) h.ok(typeof text === "string" ? text : ""); };
+const scanEnd = () => { const h = scanHandler; scanHandler = null; if (h && h.end) try { h.end(); } catch (e) {} return h; };
+window.logosScanned = text => { const h = scanEnd(); if (h) h.ok(typeof text === "string" ? text : ""); };
 // no message: the scan was cancelled (Cancel, Back, or no to the camera question), so nothing to say
-window.logosScanFailed = msg => { const h = scanHandler; scanHandler = null; if (h && typeof msg === "string" && msg) h.fail(msg.slice(0, 200)); };
+window.logosScanFailed = msg => { const h = scanEnd(); if (h && typeof msg === "string" && msg) h.fail(msg.slice(0, 200)); };
 const SCAN_BAD = "That code isn't a wallet address or a messaging address.";
-/** What a scanned code holds: { kind: "wallet" | "msg", value: 64 hex }, { kind: "lez", value: "Public/<id>" } or { error }. */
+/** What a scanned code holds: { kind: "wallet" | "msg", value: 64 hex }, { kind: "lez", value: "Public/<id>" or
+ *  "Public/<id> <key>" } or { error }. */
 function parseScan(text) {
   if (typeof text !== "string" || text.length > 200) return { error: SCAN_BAD };
   const raw = text.trim();
-  // a LEZ account, alone or with its public key (LEZ 0.4's Receive gives both as one item): base58, case kept
-  if (/^Public\/[1-9A-HJ-NP-Za-km-z]{32,44}( [0-9a-fA-F]{64})?$/.test(raw)) return { kind: "lez", value: raw };
+  // a LEZ account (base58, case kept), alone or with its key (LEZ 0.4's Receive gives both as one item): the key is
+  // 64 hex on LEZ 0.4.0-rc3, 66 on 0.4.0 and later (its type byte, then the commitment); "Public/" may be left off
+  let m = /^(?:Public\/)?([1-9A-HJ-NP-Za-km-z]{32,44})(?: ([0-9a-fA-F]{64}|[0-9a-fA-F]{66}))?$/.exec(raw);
+  if (m) return { kind: "lez", value: "Public/" + m[1] + (m[2] ? " " + m[2].toLowerCase() : "") };
   const t = raw.toLowerCase();
-  let m;
   if ((m = /^msg:([0-9a-f]{64})$/.exec(t))) return { kind: "msg", value: m[1] };
   if (/^[0-9a-f]{64}$/.test(t)) return { kind: "wallet", value: t };
   return { error: SCAN_BAD };
@@ -1126,7 +1213,10 @@ $("b-scan").hidden = !SCAN;
 $("b-scan").addEventListener("click", () => {
   const m = $("m-scan"); m.hidden = true; m.replaceChildren();
   const say = (cls, ...kids) => { m.className = "msg " + cls; m.replaceChildren(...kids); m.hidden = false; };
+  const b = $("b-scan"); b.disabled = true; b.textContent = "Scanning…";
   const started = startScan({
+    purpose: "send",
+    end: () => { b.disabled = false; b.textContent = "Scan"; },
     ok: text => {
       const p = parseScan(text);
       if (p.error) return say("bad", p.error);
@@ -1143,7 +1233,7 @@ $("b-scan").addEventListener("click", () => {
       $("to").value = p.value; $("to").focus();                       // only fills the box; Review checks it as typed
     },
     fail: msg => say("bad", msg) });
-  if (!started) say("bad", "The scanner didn't open. Type or paste the address instead.");
+  if (!started) { b.disabled = false; b.textContent = "Scan"; say("bad", "The scanner didn't open. Type or paste the address instead."); }
 });
 
 // ---- the node's state as one icon: syncing, up to date, or stopped; the words stay in #pill for the label ----
@@ -1195,45 +1285,9 @@ const ANDROID_NODE = typeof window.LogosAndroid === "object" && window.LogosAndr
 $("b-open-node").hidden = !ANDROID_NODE;
 $("b-open-node").addEventListener("click", () => { try { window.LogosAndroid.openNode(); } catch (e) {} });
 
-// ---- Settings > Browser: the LNS Browser's optional own Storage node (Android app; the app keeps the setting) ----
-// (a function and a var: settingsUi and stRows may run before this point of the script)
-function androidBrowser() { return typeof window.LogosAndroid === "object" && window.LogosAndroid !== null && typeof window.LogosAndroid.setBrowserStorage === "function"; }
-var brwStorage = "";
-if (androidBrowser()) {
-  try { brwStorage = String(window.LogosAndroid.browserStorage() || ""); } catch (e) { brwStorage = ""; }
-  $("brw-st").value = brwStorage;
-  $("b-brw-st").addEventListener("click", () => {
-    const btn = $("b-brw-st"), m = $("m-brw"), v = $("brw-st").value.trim();
-    btn.disabled = true; btn.textContent = "Saving…"; m.className = "msg"; m.textContent = "";
-    let r = "invalid";
-    try { r = String(window.LogosAndroid.setBrowserStorage(v)); } catch (e) { r = "error"; }
-    btn.disabled = false; btn.textContent = "Save";
-    if (r === "saved") { brwStorage = v; m.className = "msg ok"; m.textContent = "Saved. The browser uses it from the next page you open."; }
-    else if (r === "cleared") { brwStorage = ""; m.className = "msg ok"; m.textContent = "Cleared. The browser uses the public gateway."; }
-    else if (r === "invalid") { m.className = "msg bad"; m.textContent = "That address isn't allowed. Use https://, or http://127.0.0.1 on this phone, and not port 8080."; }
-    else { m.className = "msg bad"; m.textContent = "Couldn't save it. Please try again."; }
-    stRows();
-  });
-  // Video and audio: the largest file the browser downloads (the app keeps it; 50 MB unless changed)
-  if (typeof window.LogosAndroid.setBrowserMediaCap === "function") {
-    $("brw-media-box").hidden = false;
-    let cur = "50";
-    try { cur = String(window.LogosAndroid.browserMediaCap() || "50"); } catch (e) { cur = "50"; }
-    $("brw-media").value = cur;
-    $("brw-media").addEventListener("change", () => {
-      const sel = $("brw-media"), m = $("m-brw-media"), v = sel.value;
-      sel.disabled = true; m.className = "msg"; m.textContent = "Saving…";
-      let r = "invalid";
-      try { r = String(window.LogosAndroid.setBrowserMediaCap(v)); } catch (e) { r = "error"; }
-      sel.disabled = false;
-      if (r === "saved") { cur = v; m.className = "msg ok"; m.textContent = v === "0" ? "Saved. Video and audio are off." : "Saved. Up to " + v + " MB per file, from the next page you open."; }
-      else { sel.value = cur; m.className = "msg bad"; m.textContent = "Couldn't save it. Please try again."; }
-    });
-  }
-}
-
 // ---- updates: from the project's GitHub repository, applied by the app on this device ----
 const PAGE_VERSION = (document.querySelector('meta[name="app-version"]') || {}).content || "";
+const ANDROID_VERSION = /^[0-9.]+$/.test((document.querySelector('meta[name="android-version"]') || {}).content || "") ? document.querySelector('meta[name="android-version"]').content : "";
 let lastAvailable = null;
 function aboutUpdate() {   // while locked, About says a newer version exists (the action needs the unlocked wallet)
   const locked = $("v-open").hidden;
@@ -1283,17 +1337,34 @@ $("b-upd-check").addEventListener("click", async () => {
 });
 function syncNote() {
   const online = nodeState === "Online";
-  const w = nodeWaiting;
+  const w = nodeWaiting, known = !!(lastBal && lastBal.logos);
   $("m-sync").textContent = online ? ""
     : nodeResync ? "The node was updated and is syncing the chain again from the start, about an hour. The balance shows when it's done, and sending opens once it's online."
     : nodeInfo ? "The node is catching up, so the balance can be behind. Sending opens when it's online."
     : w && w.stopped ? "The blockchain node is stopped, so the balance can't be read."
       + (window.LogosAndroid && typeof window.LogosAndroid.openNode === "function" ? " Start it in Settings → Node." : "")
-    : w && w.running !== false && w.replay ? "Starting the blockchain node: re-checking " + Number(w.replay).toLocaleString("en-US")
-      + " saved blocks, usually under a minute. The balance shows when it's done, and sending opens once it's online."
-    : "Starting the blockchain node, usually under a minute. The balance shows then, and sending opens once it's online.";
-  $("b-review").disabled = !online;
-  if ($("bal-total").querySelector(".ph, .says")) logosRowWait();       // (the Logos row follows: loading / stopped)
+    : w && w.running !== false && w.replay ? "After every start the node re-checks its saved blocks; on a phone this can take 10 minutes or more. "
+      + (known ? "Everything else works meanwhile, and sending opens when it has caught up." : "The balance shows when it's done, and sending opens once it's online.")
+    : "Starting the blockchain node. " + (known ? "Everything else works meanwhile, and sending opens once it's online." : "The balance shows then, and sending opens once it's online.");
+  // Send's Review: while the node can't send, the button says so, and a press says it again (never a silent press)
+  const b = $("b-review"), wait = !online;
+  b.classList.toggle("wait", wait); b.setAttribute("aria-disabled", String(wait));
+  if (!b.disabled) b.textContent = wait ? SEND_WAIT : "Review";
+  if (!wait && $("m-send").textContent === SEND_WAIT_SAYS) $("m-send").textContent = "";
+  drawLogosRow();                                                       // (the Logos row follows: its line, loading / stopped)
+}
+const SEND_WAIT = "Opens when the node has caught up";
+const SEND_WAIT_SAYS = "Sending opens when the blockchain node on this phone has caught up. Nothing was sent.";
+/** The node while it can't give balances yet, in a few words for the rows' line, or null (online, stopped, not known). */
+function catchingUp() {
+  if (nodeInfo) {
+    if (nodeState === "Online" || (nodeSync && (nodeSync.stage === "uptodate" || nodeSync.stage === "waiting"))) return null;
+    return nodeSync && nodeSync.chain_height && nodeInfo.height != null
+      ? "node catching up (" + nfmt(nodeInfo.height) + " of " + nfmt(nodeSync.chain_height) + ")" : "node catching up";
+  }
+  const w = nodeWaiting;
+  if (!w || w.stopped) return null;
+  return w.running !== false && w.replay ? "node catching up (re-checking " + nfmt(w.replay) + " saved blocks)" : "node starting";
 }
 
 // ---- fingerprint (passkey) ----
@@ -1419,11 +1490,22 @@ function acctNode(a) {   // Receive: the account's name, its address in full, Co
 // The Logos row while its balance isn't a number: "…" (read as "loading") while the node is starting or catching up;
 // "Node stopped" when it was stopped; "Can't reach the node" when the app's own server doesn't answer. Never a bare
 // "—" as a final value (Jef 2026-11-28).
-let logosUnreachable = false;
-function logosRowWait() {
-  const w = nodeWaiting, c = lastBal && lastBal.logos;
+// While the node is starting or re-checking its saved blocks, the last one read stands, marked "Last known · node
+// catching up (re-checking 45,102 saved blocks)".
+let logosUnreachable = false, logosTotal = null;      // logosTotal: the Logos total as this page last read it fresh
+function logosRowWait() { logosTotal = null; drawLogosRow(); }
+function drawLogosRow() {
+  if (!lastBal) return;                               // (not unlocked yet: the row keeps its placeholder)
+  const up = catchingUp(), Up = up && up.charAt(0).toUpperCase() + up.slice(1);
+  if (logosTotal != null) {
+    tokRowShow($("tok-logos"), "Logos", { value: logosTotal, when: Up || "" });
+    $("bal-total").title = balHidden ? "" : logosTotal;                                 // the whole amount, if cut short
+    return;
+  }
+  const w = nodeWaiting, c = lastBal.logos;
   const words = logosUnreachable ? "Can't reach the node" : w && w.stopped ? "Node stopped" : null;
-  tokRowShow($("tok-logos"), "Logos", lastRowState(c, words));
+  tokRowShow($("tok-logos"), "Logos", words || !up ? lastRowState(c, words)
+    : c ? { value: c.amount, when: "Last known · " + up } : { value: null, words: "Not read yet", when: Up });
   $("bal-total").title = "";
 }
 // ---- every token row's balance, the same way on each row (Jef 2026-11-28) ----
@@ -1464,6 +1546,8 @@ function tokRowShow(row, name, st) {
   if (typeof fitAmt === "function") fitAmt(amtEl);
 }
 async function loadAccounts() {
+  // the last balances first, so the rows show them at once, also while the node can't answer
+  if (lastBal === null) { await loadLastBal(); if (window.NET04 && window.NET04.redrawRow) window.NET04.redrawRow(); if (logosTotal == null) drawLogosRow(); }
   const r = await api("/api/wallet/accounts");
   if (r.status === 401) return lockedNow();
   logosUnreachable = !r.ok && !r.stale;
@@ -1476,13 +1560,11 @@ async function loadAccounts() {
   const main = accts.filter((a, i) => i === 0 || (a.balance && a.balance !== "0"));
   // the balance first: the wallet's total, or a placeholder while the node can't tell yet
   const known = accts.filter(a => a.balance != null), tot = $("bal-total");
-  if (lastBal === null) { await loadLastBal(); if (window.NET04 && window.NET04.redrawRow) window.NET04.redrawRow(); }
   if (!accts.length || known.length < accts.length) logosRowWait();
   else {
-    const total = fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString());     // (no unit: the row's name says it)
-    tokRowShow($("tok-logos"), "Logos", { value: total, when: "" });
-    tot.title = balHidden ? "" : total;                                                  // the whole amount, if cut short
-    saveLastBal("logos", total);
+    logosTotal = fmt(known.reduce((n, a) => n + BigInt(a.balance), 0n).toString());     // (no unit: the row's name says it)
+    drawLogosRow();
+    saveLastBal("logos", logosTotal);
   }
   const rest = accts.filter(a => !main.includes(a));
   $("accts").replaceChildren(...(main.length ? main.map(acctNode) : [Object.assign(document.createElement("p"), { className: "note", textContent: "The node hasn't listed this wallet's accounts yet. This can take a minute after it starts." })]));
@@ -1648,6 +1730,7 @@ window.fetch = (url, opt = {}) => String(url) === NAMES_RPC
   ? pageFetch(url, { ...opt, headers: { ...(opt.headers || {}), "X-Session": token || "" } }) : pageFetch(url, opt);
 $("f-send").addEventListener("submit", async e => {
   e.preventDefault(); const m = $("m-send"); m.className = "msg bad"; m.textContent = "";
+  if (nodeState !== "Online") return void (m.className = "msg", m.textContent = SEND_WAIT_SAYS);
   const raw = $("amount").value.replace(/[,\s]/g, "");
   const from = $("from").value || (accts[0] && accts[0].key), acct = accts.find(a => a.key === from);
   if (!acct) return void (m.textContent = "The wallet has no account to send from yet.");

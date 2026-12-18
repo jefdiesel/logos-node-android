@@ -184,7 +184,7 @@ class LnsMediaTest {
 
         val big = rewrite("""<video src="big.mp4" autoplay></video>""", mapOf("/big.mp4" to LnsMedia.Plan.TooBig(80_000_000, cap)))
         assertFalse(big, big.contains("<video"))
-        assertTrue(big, big.contains("Video not loaded: it is 80 MB, over this browser&#39;s 50 MB limit (Settings &gt; Browser)."))
+        assertTrue(big, big.contains("Video not loaded: it is 80 MB, over this browser&#39;s 50 MB limit (Browser settings)."))
         val unknown = rewrite("""<audio src="a.mp3"></audio>""", mapOf("/a.mp3" to LnsMedia.Plan.Playable(token, "audio/mpeg", null, cap)))
         assertTrue(unknown, unknown.contains("<audio controls preload=\"none\" controlslist=\"nodownload\" src=\"/.lns-media/$token/a.mp3\""))
         assertTrue(unknown, unknown.contains("Audio, size not known (up to 50 MB)."))

@@ -24,6 +24,7 @@ object LnsFetchPath {
     enum class Path(val line: String) {
         OWN_NODE("Fetched directly: connected peers can see which site you opened"),
         GATEWAY("Fetched through the LNS gateway: it can see which site you opened"),
+        LEZ("Fetched from LEZ: your LEZ RPC can see which transactions you asked for"),
     }
 
     /** One navigation's record. Safe to mark from any thread (the loader, WebView requests, media taps). */
@@ -51,9 +52,16 @@ object LnsFetchPath {
         override val label: String
             get() = inner.label
 
+        override val isLezSource: Boolean
+            get() = inner.isLezSource
+
         @Throws(IOException::class)
         override fun fetch(name: String, cid: String, maxBytes: Int): ByteArray? =
             inner.fetch(name, cid, maxBytes)?.also { load.mark(path) }
+
+        @Throws(IOException::class)
+        override fun fetchBlob(name: String, cid: String, maxBytes: Int): LnsVerifier.FetchedBlob? =
+            inner.fetchBlob(name, cid, maxBytes)?.also { load.mark(path) }
 
         @Throws(IOException::class)
         override fun openStream(name: String, cid: String): LnsVerifier.BlobStream? =
@@ -61,8 +69,22 @@ object LnsFetchPath {
 
         @Throws(IOException::class)
         override fun probeSize(name: String, cid: String): Long? = inner.probeSize(name, cid)
+        override fun probeManifest(name: String, cid: String): LezChunk.Manifest? = inner.probeManifest(name, cid)
     }
 
     fun wrap(source: LnsVerifier.ByteSource?, path: Path, load: Load): LnsVerifier.ByteSource? =
         source?.let { Recording(it, path, load) }
+
+    /** [inner] unchanged, marking [Path.LEZ] in [load] whenever a LEZ transaction returns bytes. */
+    class RecordingTransactionFetcher(
+        private val inner: LezChunk.TransactionFetcher,
+        private val load: Load,
+    ) : LezChunk.TransactionFetcher {
+        @Throws(IOException::class)
+        override fun fetchTransaction(txHashHex: String): ByteArray? =
+            inner.fetchTransaction(txHashHex)?.also { load.mark(Path.LEZ) }
+    }
+
+    fun wrap(fetcher: LezChunk.TransactionFetcher?, load: Load): LezChunk.TransactionFetcher? =
+        fetcher?.let { RecordingTransactionFetcher(it, load) }
 }

@@ -161,7 +161,7 @@ for (const [label, extra, port] of [["without WAKU_API", { WAKU_API: null }, 809
   check(`${label}, the page's CSP is unchanged (no data: pictures)`, res.headers.get("content-security-policy") ===
     "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; font-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'");
   const page = Buffer.from(await res.arrayBuffer());
-  const want = Buffer.from(indexFile.toString("utf8").replace("__APP_VERSION__", JSON.parse(readFileSync(join(ROOT, "app", "release.json"))).version).replace("__APP_EMBEDDED__", ""));
+  const want = Buffer.from(indexFile.toString("utf8").replace("__APP_VERSION__", JSON.parse(readFileSync(join(ROOT, "app", "release.json"))).version).replace("__APP_EMBEDDED__", "").replace("__ANDROID_VERSION__", ""));
   check(`${label}, the page served is the page file, with only its version filled in`, page.equals(want));
   const bk = await call(c, "/api/wallet/backup", { password: "correct horse battery", pin: "192837" });
   check(`${label}, a backup is still version 1`, bk.code === 200 && bk.d.backup.version === 1 && bk.d.backup.cipher.aad === "logos-node-wallet-backup v1", bk);
@@ -279,8 +279,8 @@ await control("dup/1"); await sleep(1500);
 check("a record delivered twice is kept once", (await inbox(B)).length === 1);
 
 // oversized payloads, and payloads this key can't open
-r = await call(A, "/api/messages/send", { topic: MC.inboxTopic(B.key.publicKey), payload: b64(new Uint8Array(16385)) });
-check("a payload over 16 KiB isn't sent", r.code === 413, r);
+r = await call(A, "/api/messages/send", { topic: MC.inboxTopic(B.key.publicKey), payload: b64(new Uint8Array(18433)) });
+check("a payload over 18 KiB isn't sent", r.code === 413, r);
 await inject(1, MC.inboxTopic(B.key.publicKey), b64(new Uint8Array(20000).fill(1)));
 await inject(1, "/names/1/msg-0000000000000000/proto", b64(new Uint8Array(100).fill(2)));
 await inject(1, MC.inboxTopic(B.key.publicKey), b64(new Uint8Array(80).fill(3)));

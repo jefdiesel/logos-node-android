@@ -38,6 +38,11 @@ class LnsNameResolver(
         val chainId: String? = null,
         /** A pinned zone id (LEZ versions with zones): reads stop unless the RPC's `getZoneId` matches. */
         val zoneId: String? = null,
+        /**
+         * The ChunkTech (`lez-chunk`) program ids this network accepts (`lez_chunk` in lez04.json: a list, or one id
+         * as text in older profiles). A manifest sent to any of them is read; empty means not pinned.
+         */
+        val lezChunkPrograms: List<String> = emptyList(),
     ) {
         val rpcHost: String
             get() = try {
@@ -177,6 +182,7 @@ class LnsNameResolver(
     companion object {
         const val GRACE_MS = 2_592_000_000L // 30 days
         const val MAX_RECORD_SEALED = 12 * 1024
+        const val MAX_VPK_BYTES = 4096
         const val MAX_PAGE_SEALED = 81_920 + 256
         const val MAX_STATE_BYTES = 128 * 1024
         // The RPC sends state as a JSON array of numbers (up to 4 characters a byte), so the reply cap is
@@ -190,11 +196,28 @@ class LnsNameResolver(
          * override from Settings → Network over it. Nothing is built in: with no profile the RPC URL is
          * empty and lookups say the network isn't set (the profile is the only place a chain lives).
          */
+        /**
+         * `lez_chunk` of one profile layer: a JSON array of program ids (lez04.json), or one id as text (profiles from
+         * before the list). Invalid entries are dropped; null when the key is absent, null or has no valid id, so
+         * that layer leaves the list it sits on as it is.
+         */
+        internal fun chunkProgramIds(obj: JSONObject): List<String>? {
+            if (!obj.has("lez_chunk") || obj.isNull("lez_chunk")) return null
+            val raw: List<String> = when (val v = obj.opt("lez_chunk")) {
+                is JSONArray -> (0 until v.length()).mapNotNull { i -> if (v.isNull(i)) null else (v.opt(i) as? String) }
+                is String -> listOf(v)
+                else -> emptyList()
+            }
+            val ids = raw.map { it.trim() }.filter { LezChunk.decodeProgramId(it) != null }.distinct()
+            return ids.ifEmpty { null }
+        }
+
         fun loadConfig(webAppDir: File?, walletDataDir: File?, shippedJson: String? = null): Lez04Config {
             var rpcUrl = ""
             var registry = ""
             var chainId: String? = null
             var zoneId: String? = null
+            var lezChunkPrograms: List<String> = emptyList()
 
             // a JSON null is "not set" (org.json's optString would give the text "null" on Android)
             fun JSONObject.text(key: String): String? =
@@ -205,11 +228,12 @@ class LnsNameResolver(
                 try {
                     val obj = JSONObject(text)
                     // another RPC than the one so far: that chain's pins say nothing about it (as lez04.config)
-                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null } }
+                    obj.text("rpc_url")?.let { if (it != rpcUrl) { chainId = null; zoneId = null; lezChunkPrograms = emptyList() } }
                     obj.text("rpc_url")?.let { rpcUrl = it }
                     obj.text("lns_registry")?.let { registry = it }
                     obj.text("chain_id")?.let { chainId = it }
                     obj.text("zone_id")?.let { zoneId = it }
+                    chunkProgramIds(obj)?.let { lezChunkPrograms = it }
                 } catch (_: Exception) {
                 }
             }
@@ -219,7 +243,13 @@ class LnsNameResolver(
 
             applyJson(read(webAppDir?.let { File(it, "lez04.json") }) ?: shippedJson)
             applyJson(read(walletDataDir?.let { File(it, "wallet-net04-config.json") }))
-            return Lez04Config(rpcUrl = rpcUrl, lnsRegistry = registry, chainId = chainId, zoneId = zoneId)
+            return Lez04Config(
+                rpcUrl = rpcUrl,
+                lnsRegistry = registry,
+                chainId = chainId,
+                zoneId = zoneId,
+                lezChunkPrograms = lezChunkPrograms,
+            )
         }
 
         /**
@@ -282,7 +312,10 @@ class LnsNameResolver(
             val name = r.string(64)
             val account = r.option { LnsCrypto.base58Encode(r.take(32)) }
             val npk = r.option { LnsCrypto.toHex(r.take(32)) }
-            val vpkBytes = r.byteVec(1024)
+            // LEZ 0.4 viewing public keys are ML-KEM-768 encapsulation keys (1184 bytes); the whole sealed record is
+            // already capped at MAX_RECORD_SEALED, so this only bounds a single field (was 1024: every name with a
+            // 0.4 viewing key decoded as "no records", e.g. lns://roykeane showed "no site").
+            val vpkBytes = r.byteVec(MAX_VPK_BYTES)
             val vpk = if (vpkBytes.isEmpty()) null else LnsCrypto.toHex(vpkBytes)
             val count = r.count(256)
             val texts = LinkedHashMap<String, String>(count)

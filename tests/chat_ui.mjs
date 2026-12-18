@@ -27,7 +27,7 @@ const w = await world(18570 + PS, 5);
 const NODE_PORT = 18596 + PS;
 procs.push(spawn("python3", [join(here, "fake_node_api.py"), String(NODE_PORT), "syncing"], { stdio: "ignore" }));
 const nodeMode = async (m) => (await fetch(`http://127.0.0.1:${NODE_PORT}/mode/${m}`, { method: "POST" })).text();
-const A = await app(w, 8111 + PS, w.NODES[0], { NODE_API: `http://127.0.0.1:${NODE_PORT}`, HISTORY_POLL: "1" }), B = await app(w, 8112 + PS, w.NODES[1]), C = await app(w, 8113 + PS, w.NODES[2]);
+const A = await app(w, 8111 + PS, w.NODES[0], { NODE_API: `http://127.0.0.1:${NODE_PORT}`, HISTORY_POLL: "1", MESSAGING_SEND_WAIT_SECONDS: "4" }), B = await app(w, 8112 + PS, w.NODES[1]), C = await app(w, 8113 + PS, w.NODES[2]);
 await person(w, B, "bob", "222333"); await person(w, C, "carol", "333444");
 A.pin = "111222"; A.session = (await A.call("/api/wallet/setup", { pin: A.pin })).d.session;
 
@@ -122,10 +122,11 @@ const bigText = async (where, sel) => {
   await js(`document.body.style.zoom = ""; true`); await sleep(150);
 };
 // Settings: which page shows ("closed", "home", or a group's id)
-const stAt = () => js(`(() => { if (document.getElementById("page-settings").hidden) return "closed"; if (!document.getElementById("s-home").hidden) return "home";
+const stAt = () => js(`(() => { if (document.getElementById("page-settings").hidden) return "closed"; if (!document.getElementById("s-home").hidden) return "home"; if (!document.getElementById("s-whome").hidden) return "wallet";
   const p = [...document.querySelectorAll("#page-settings > [id^=st-]")].filter(b => !b.hidden); return p.length === 1 ? p[0].id.slice(3) : "?" + p.length; })()`);
 const stWait = (name, want) => waitFor(name, `(${JSON.stringify(want)} === "closed" ? document.getElementById("page-settings").hidden
-  : !document.getElementById("page-settings").hidden && (${JSON.stringify(want)} === "home" ? !document.getElementById("s-home").hidden : !document.getElementById("st-" + ${JSON.stringify(want)}).hidden && document.getElementById("s-home").hidden))`);
+  : !document.getElementById("page-settings").hidden && (${JSON.stringify(want)} === "home" ? !document.getElementById("s-home").hidden : ${JSON.stringify(want)} === "wallet" ? !document.getElementById("s-whome").hidden
+  : !document.getElementById("st-" + ${JSON.stringify(want)}).hidden && document.getElementById("s-home").hidden && document.getElementById("s-whome").hidden))`);
 let shotN = 0;
 async function shot(name) {
   for (const scheme of ["light", "dark"]) {
@@ -345,18 +346,36 @@ check("and the wallet is back", await js(`!document.getElementById("page-main").
 await click("#nav-msg");
 await waitFor("no key yet: the turn-on screen", `!document.getElementById("mg-nokey").hidden`);
 check("the turn-on screen never says key", !/\bkey\b/i.test(await js(`document.getElementById("page-msg").innerText`)));
+// (Jef 2026-12-09) the turn-on screen has the main gear too, top right, as on every screen
+check("the turn-on screen: the main gear, top right, 44 px", await js(`(() => { const b = document.getElementById("mg-me0"), r = b.getBoundingClientRect();
+  return b.offsetParent !== null && r.right > innerWidth - 70 && r.top < 140 && r.width >= 44 && r.height >= 44 && b.getAttribute("aria-label") === "Settings"; })()`));
+await click("#mg-me0");
+await stWait("the turn-on screen's gear: main Settings", "home");
+await js(`history.back(); true`);
+await stWait("Back: Settings closes", "closed");
+await waitFor("and the turn-on screen is back", `!document.getElementById("mg-nokey").hidden && !document.getElementById("mg-ntop").hidden`);
 await shot("turn-on");
 await click("#mg-on");
 await waitFor("turned on: the chat list, empty", `!document.getElementById("mg-home").hidden && !!document.querySelector("#mg-rows .empty")`);
+check("turned on: the turn-on screen's gear row is gone (the chat list has its own)", await js(`document.getElementById("mg-ntop").hidden`));
 check("home says no key", !/\bkey\b/i.test(await js(`document.getElementById("page-msg").innerText`)));
 await shot("home-no-name");
 // Settings > Messages: a short list (Name, Address), each row opening its own page inside it
 const mgsAt = () => js(`(() => { if (!document.getElementById("s-msg") || document.getElementById("s-msg").offsetParent === null) return "-";
   if (!document.getElementById("mgs-list").hidden) return "list"; const p = [...document.querySelectorAll("#s-msg > [id^=mgs-]")].filter(e => !e.hidden && e.id !== "mgs-list"); return p.length === 1 ? p[0].id.slice(4) : "?" + p.length; })()`);
 const mgsWait = (name, want) => waitFor(name, `!document.getElementById("page-settings").hidden && !document.getElementById("s-msg").hidden && (${JSON.stringify(want)} === "list" ? !document.getElementById("mgs-list").hidden : !document.getElementById("mgs-" + ${JSON.stringify(want)}).hidden && document.getElementById("mgs-list").hidden)`);
+// (Jef 2026-12-09) Messages' gear, top right as on every screen, is the app's main Settings; Messages settings has its
+// own labelled row at the end of the chats
 await click("#mg-me");
-await waitFor("Settings, at Messages", `!document.getElementById("page-settings").hidden && !document.getElementById("s-msg").hidden`);
-check("the gear opens Settings > Messages at its list", await mgsAt() === "list" && (await text("#h-settings")) === "Messages");
+await stWait("Messages' gear: main Settings", "home");
+check("titled Settings", (await text("#h-settings")) === "Settings");
+await click("#b-settings-back");
+await stWait("Back: Messages", "closed");
+check("the Messages settings row, at the end of the chats", await js(`document.getElementById("go-msg-set").offsetParent !== null && document.getElementById("mg-home").lastElementChild.contains(document.getElementById("go-msg-set"))`));
+await click("#go-msg-set");
+await waitFor("Messages settings", `!document.getElementById("page-settings").hidden && !document.getElementById("s-msg").hidden`);
+check("Messages settings opens at its list", await mgsAt() === "list" && (await text("#h-settings")) === "Messages settings");
+check("it ends with 'All settings'", await js(`document.getElementById("st-msg").lastElementChild.id === "st-all-msg" && document.getElementById("go-all-msg").offsetParent !== null`));
 check("the list: Name, Address, then Requests and Blocked (0.9.14)", JSON.stringify(await js(`[...document.querySelectorAll("#mgs-list .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent)`)) === '["Name","Address","Requests","Blocked"]');
 await shot("settings-messages");
 await click("#mgs-go-name");
@@ -372,7 +391,7 @@ await waitFor("not linked on chain yet: it says so", `document.getElementById("m
 check("the link command is folded away until asked for", await js(`!document.getElementById("mg-link").open`));
 check("the messaging address is hidden until Show", await js(`document.getElementById("mg-addr").hidden`));
 check("no address or key shows in Settings", !/[0-9a-f]{20,}/.test(await js(`document.getElementById("page-settings").innerText`)));
-check("the gear on Messages opens Settings' Messages page", await stAt() === "msg" && await js(`document.getElementById("st-msg").contains(document.getElementById("s-msg"))`));
+check("Messages settings is Settings' Messages page", await stAt() === "msg" && await js(`document.getElementById("st-msg").contains(document.getElementById("s-msg"))`));
 await js(`window.scrollTo(0, 0); document.getElementById("mg-link").open = true; true`);
 await shot("link-your-name");
 await js(`document.getElementById("mg-cmd-d").open = true; true`);
@@ -383,7 +402,8 @@ await click("#mg-check");
 await waitFor("linked: it says messages come here", `document.getElementById("mg-check-m").textContent.includes("linked to this phone")`);
 await click("#b-settings-back");
 await mgsWait("Back from Name returns to the list", "list");
-check("the list's title is Messages again", (await text("#h-settings")) === "Messages");
+check("the list's title is Messages settings again", (await text("#h-settings")) === "Messages settings");
+check("'All settings' only at the list, not on its pages", await js(`document.getElementById("go-all-msg").offsetParent !== null`));
 await waitFor("the Name row says alice is linked", `document.querySelector("#mgs-go-name small").textContent === "alice · linked to this phone"`);
 await click("#mgs-go-addr");
 await mgsWait("Address opens its own page", "addr");
@@ -409,8 +429,9 @@ check("Messages has its own top: no node header, no status pill", await js(`docu
 check("no name linked yet: no name card on Messages home", !(await text("#mg-home")).includes("People reach you"));
 
 // ---- Settings: a home list of groups in a fixed order, each opening its own page; Back goes up one level ----
-const GROUPS = [["msg", "Messages"], ["name", "Names"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["upd", "Updates"], ["bk", "Backup & restore"], ["look", "Appearance"], ["about", "About"]];
-const ANDROID_ONLY = new Set(["name", "net"]); // only inside the Android app (Your name with the LNS signer; checked with erin's app below)
+// main Settings (Jef 2026-12-09): Messages settings and Names (Wallet settings) are the pages' own settings now
+const GROUPS = [["conn", "Connections"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["bk", "Backup & restore"], ["upd", "Updates"], ["look", "Appearance"], ["about", "About"]];
+const ANDROID_ONLY = new Set(["conn", "net"]); // only inside the Android app (Connections with its bridge; the LEZ 0.4 network)
 const LINUX_GROUPS = GROUPS.filter(g => !ANDROID_ONLY.has(g[0]));
 // Everything Settings had in 0.9.7, by id, and the group page it now lives on. `show`: on screen whenever that page is
 // (the rest come and go with the state: fingerprint on or off, an update available, a file picked...).
@@ -440,7 +461,7 @@ const WORDS = {
   sec: ["Fingerprint unlock", "Auto-lock", "Locks after this long without use", "after you leave the app", "Lock now"],
   upd: ["Installed version", "Check for updates", "Updates come from the project's GitHub repository"],
   bk: ["Back up", "Saves this wallet", "Backup password", "At least 8 characters.", "Include message history", "Save backup file", "Restore from a backup", "Restoring replaces this wallet's accounts"],
-  about: ["Version", "This page is served by the app on this device", "Testnet."],
+  about: ["Version", "This wallet runs on this device", "Messages are sealed on this device."],
   look: ["System", "Light", "Dark"],
   name: ["LNS name", "Register this name", "About 20 minutes", "A deposit of 1,000,000 test LEZ"],
 };
@@ -455,7 +476,7 @@ check("its title is Settings, at a normal size", (await text("#h-settings")) ===
 await barOk("Settings", "#page-settings .bar");
 const rowState = (id) => text(`#go-${id} small`);
 await waitFor("each row has one line on where it stands", `[...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).every(b => b.querySelector("small").textContent.length > 0)`);
-for (const [id, want] of [["msg", /^On · linked to alice$/], ["node", /^(Up to date|Online) · block [0-9,]+$/], ["sec", /^PIN · locks after 5 minutes$/], ["upd", /^Version \d+\.\d+\.\d+/], ["bk", /^No backup yet$/], ["look", /^System$/], ["about", /^Version \d+\.\d+\.\d+ · Testnet$/]])
+for (const [id, want] of [["node", /^(Up to date|Online) · block [0-9,]+$/], ["sec", /^PIN · locks after 5 minutes$/], ["upd", /^Version \d+\.\d+\.\d+/], ["bk", /^No backup yet$/], ["look", /^System$/], ["about", /^Version \d+\.\d+\.\d+ · Testnet$/]])
   check(`the ${id} row says ${want}`, want.test(await rowState(id)), await rowState(id));
 check("the rows say no key or address", !/\bkey\b|[0-9a-f]{20,}/i.test(await text("#s-groups")));
 for (const width of [360, 412]) {
@@ -501,14 +522,14 @@ async function msgSubPages() {
     for (const x of inv.all) seen.add(x);
     await click("#b-settings-back");
     await mgsWait(`Back from Messages > ${label} returns to Messages' list`, "list");
-    check("titled Messages", (await text("#h-settings")) === "Messages");
+    check("titled Messages settings", (await text("#h-settings")) === "Messages settings");
     await click(`#mgs-go-${sub}`); await mgsWait(`Messages > ${label} again`, sub);
     await js(`history.back(); true`);
     await mgsWait(`the phone's Back from Messages > ${label} returns to Messages' list too`, "list");
   }
   check(`nothing from 0.9.8's Messages page is lost: ${seen.size} ids, each on one page`, JSON.stringify([...seen].sort()) === JSON.stringify([...INVENTORY.msg.all].sort()));
 }
-async function groupPage(id, label) {
+async function groupPage(id, label, list = "home") {
   await click(`#go-${id}`);
   await stWait(`${label} opens its own page`, id);
   check(`${label}: the title is ${label}`, (await text("#h-settings")) === label);
@@ -543,14 +564,33 @@ async function groupPage(id, label) {
     await msgSubPages();
   }
   await click("#b-settings-back");
-  await stWait(`Back from ${label} returns to the list`, "home");
+  await stWait(`Back from ${label} returns to the list`, list);
   await click(`#go-${id}`);
   await stWait(`${label} again`, id);
   await js(`history.back(); true`);
-  await stWait(`the phone's Back from ${label} returns to the list too`, "home");
+  await stWait(`the phone's Back from ${label} returns to the list too`, list);
 }
 for (const [id, label] of LINUX_GROUPS) await groupPage(id, label);
 check(`nothing from 0.9.7's Settings is lost: ${seenIds.size} ids, each on one group page`, seenIds.size === LINUX_GROUPS.reduce((n, g) => n + INVENTORY[g[0]].all.length, 0));
+// Messages settings: from Messages' own row; every page of it, and "All settings" up to main Settings
+await js(`history.back(); true`);
+await stWait("out of Settings", "closed");
+await click("#nav-msg");
+await waitFor("Messages home", `!document.getElementById("mg-home").hidden`);
+await click("#go-msg-set");
+await stWait("Messages settings", "msg");
+check("Messages settings is the one Settings page holding Messages' settings", await js(`document.getElementById("st-msg").contains(document.getElementById("s-msg")) && document.querySelectorAll("#s-msg").length === 1`));
+await msgSubPages();
+for (const x of INVENTORY.msg.all) seenIds.add(x);
+await click("#go-all-msg");
+await stWait("All settings: main Settings", "home");
+await click("#b-settings-back");
+await stWait("Back: up to Messages settings, where it came from", "msg");
+check("at its list", await mgsAt() === "list" && (await text("#h-settings")) === "Messages settings");
+await click("#b-settings-back");
+await stWait("Back again: Messages", "closed");
+check("on Messages", await js(`!document.getElementById("page-msg").hidden`));
+await click("#nav-wallet"); await click("#b-gear"); await stWait("the gear again", "home");
 check("the not-unlocked note is on the home list", await js(`document.getElementById("s-home").contains(document.getElementById("s-locked"))`));
 await js(`history.back(); true`);
 await stWait("the phone's Back from the list leaves Settings", "closed");
@@ -580,8 +620,8 @@ await stWait("Back from there returns to the wallet", "closed");
 // the gear on Messages and Settings > Messages: one page, Back goes back where it came from
 await click("#nav-msg");
 await waitFor("Messages home", `!document.getElementById("mg-home").hidden`);
-await click("#mg-me");
-await stWait("the gear on Messages opens Settings > Messages", "msg");
+await click("#go-msg-set");
+await stWait("Messages settings (its row on Messages) opens Settings > Messages", "msg");
 check("at its list", await mgsAt() === "list");
 await click("#mgs-go-name");
 await mgsWait("Name", "name");
@@ -593,10 +633,15 @@ await stWait("Back again returns to Messages", "closed");
 check("Messages, as it was", await js(`!document.getElementById("page-msg").hidden && !document.getElementById("mg-home").hidden`));
 // a lock (auto-lock) and unlock comes back to the same Settings page, at its first step (a page inside it, like
 // Messages > Name, starts again from the group's own page)
-for (const [id, label] of [["sec", "Security"], ["msg", "Messages"]]) {
-  await click("#nav-wallet"); await click("#b-gear"); await stWait("Settings", "home");
-  await waitFor(`its ${label} row (after the lock's reload, once the page has read it again)`, `!document.getElementById("go-${id}").hidden`, 15000);
-  await click(`#go-${id}`); await stWait(label, id);
+for (const [id, label] of [["sec", "Security"], ["msg", "Messages settings"]]) {
+  if (id === "msg") {
+    await click("#nav-msg"); await waitFor("Messages home (after the lock's reload, once the page has read it again)", `!document.getElementById("mg-home").hidden`, 15000);
+    await click("#go-msg-set"); await stWait(label, id);
+  } else {
+    await click("#nav-wallet"); await click("#b-gear"); await stWait("Settings", "home");
+    await waitFor(`its ${label} row (after the lock's reload, once the page has read it again)`, `!document.getElementById("go-${id}").hidden`, 15000);
+    await click(`#go-${id}`); await stWait(label, id);
+  }
   if (id === "msg") { await click("#mgs-go-name"); await mgsWait("Messages > Name", "name"); }
   await js(`lockedNow(); true`);
   await waitFor("locked (the page loaded again, into the lock screen)", `!document.getElementById("lock").hidden && !document.documentElement.classList.contains("relock") && !!window.MSG`);
@@ -608,8 +653,10 @@ for (const [id, label] of [["sec", "Security"], ["msg", "Messages"]]) {
   await stWait(`unlocked: back on Settings > ${label}`, id);
   check(`with its title, ${label}`, (await text("#h-settings")) === label);
   if (id === "msg") await mgsWait("at Messages' own list, its first step", "list");
-  await js(`history.back(); true`);
-  await stWait("the phone's Back still goes up one level", "home");
+  if (id !== "msg") {
+    await js(`history.back(); true`);
+    await stWait("the phone's Back still goes up one level", "home");
+  }
   await click("#b-settings-back");
   await stWait("and out", "closed");
 }
@@ -618,15 +665,15 @@ await waitFor("Messages home", `!document.getElementById("mg-home").hidden`);
 // Messages' own top: its title on one line beside New chat, Lock now and Settings, at 320 px with 130% text
 await cdp("Emulation.setDeviceMetricsOverride", { width: 320, height: 700, deviceScaleFactor: 2, mobile: true });
 for (const z of ["1", "1.3"]) {
-  await js(`document.querySelector(".mtop").style.zoom = "${z}"; true`);
+  await js(`document.querySelector("#mg-home .mtop").style.zoom = "${z}"; true`);
   await sleep(250);
   const m = await js(`(() => { const t = document.getElementById("h-chats"), r = t.getBoundingClientRect(), lh = parseFloat(getComputedStyle(t).fontSize) * 1.3;
-    const ic = [...document.querySelectorAll(".mtop .acts button")].filter(b => b.offsetParent).map(b => b.getBoundingClientRect());
+    const ic = [...document.querySelectorAll("#mg-home .mtop .acts button")].filter(b => b.offsetParent).map(b => b.getBoundingClientRect());
     return { n: ic.length, oneLine: r.height <= lh * 1.6 * ${z}, clear: ic.every(b => b.left >= r.right - 1), icons: ic.every(b => b.height >= 44 * ${z} - 1 && b.width >= 44 * ${z} - 1), inside: ic.every(b => b.right <= innerWidth + 1), noScroll: document.documentElement.scrollWidth <= innerWidth,
       lock: document.getElementById("mg-lock").getAttribute("aria-label") }; })()`);
   check(`Messages' top at 320 px and ${Math.round(z * 100)}% text: its title on one line, clear of its three 44 px icons (one is Lock now)`, m.n === 3 && m.oneLine && m.clear && m.icons && m.inside && m.noScroll && m.lock === "Lock now", m);
 }
-await js(`document.querySelector(".mtop").style.zoom = ""; true`);
+await js(`document.querySelector("#mg-home .mtop").style.zoom = ""; true`);
 await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
 
 // ---- new chat: not registered, no msg entry, found ----
@@ -644,6 +691,20 @@ await noOldHeader("New chat");
 await js(`[...document.querySelectorAll("#mg-found button")].find(b => b.textContent === "Start chat").click(); true`);
 await waitFor("the chat opens", `!!document.querySelector(".ov .cmp")`);
 await shot("chat-new");
+// (0.9.52) no safety-code prompt in a new chat: it is a small quiet button in their profile, and it shows the code at once
+check("a new chat has no safety-code prompt", await js(`!document.getElementById("cv-teach") && !/safety code/i.test(document.querySelector(".ov .cv-in").innerText)`));
+await click(".ov .who");
+await waitFor("bob's profile, from the new chat", `!!document.getElementById("pv-safety")`);
+check("Compare safety code: a small quiet button in view, not in the closed Details", await js(`(() => {
+  const b = document.getElementById("pv-safety"), r = b.getBoundingClientRect(), cs = getComputedStyle(b);
+  return !b.closest("details") && r.width > 0 && r.height >= 44 && b.classList.contains("small") && !b.classList.contains("primary")
+    && cs.backgroundColor !== getComputedStyle(document.documentElement).getPropertyValue("--accent"); })()`));
+await click("#pv-safety");
+await waitFor("tapping it shows the code at once", `!!document.querySelector(".ov[aria-label='Safety code'] #sf-code") && document.querySelectorAll("#sf-code span").length === 12`);
+await js(`history.back(); true`);
+await waitFor("back on the profile", `!document.querySelector(".ov[aria-label='Safety code']") && !!document.getElementById("pv-safety")`);
+await js(`history.back(); true`);
+await waitFor("back in the new chat", `!!document.querySelector(".ov .cmp") && !document.getElementById("pv-note")`);
 
 // ---- a conversation: yesterday's messages, replies both ways, a long one ----
 const bob = await chatOf(w, B), carol = await chatOf(w, C);
@@ -885,8 +946,97 @@ check("Details: not checked", (await js(`document.getElementById("pv-checked").t
 await js(`history.back(); true`); await sleep(200);
 await js(`history.back(); true`);
 await waitFor("back on the list", `!document.querySelector(".ov")`);
+// ---- no internet (a local mesh): the name service can't be reached; the messaging node forgets a send ----
+{
+  let nameMode = "pass"; const held = [];
+  const onPause = (e) => { const m = JSON.parse(e.data); if (m.method !== "Fetch.requestPaused" || !/\/api\/names\/rpc/.test(m.params.request.url)) return;
+    const q = m.params;
+    if (nameMode === "fail") cdp("Fetch.failRequest", { requestId: q.requestId, errorReason: "InternetDisconnected" });
+    else if (nameMode === "hang") held.push(q.requestId);
+    else cdp("Fetch.continueRequest", { requestId: q.requestId }); };
+  ws.addEventListener("message", onPause);
+  await cdp("Fetch.enable", { patterns: [{ urlPattern: "*/api/names/rpc*" }] });
+  const errBefore = errors.length;
+  nameMode = "hang";                                   // a name service that never answers
+  await load();                                        // the page opened again: no name read in it yet
+  if (await js(`!document.getElementById("v-locked").hidden`)) await unlock();
+  await js(`tellVisibility("visible").then(() => true)`);   // (the reload told the app "hidden": it would lock after the grace)
+  await click("#nav-msg");
+  await waitFor("Messages, with the name service unreachable", `document.querySelectorAll("#mg-rows .crow").length >= 1`, 20000);
+  await openChat("Bob (meetup)");
+  const typeIt = (t) => js(`(() => { const x = document.querySelector(".cmp textarea"); x.value = ${JSON.stringify(t)}; x.dispatchEvent(new Event("input")); return !document.querySelector(".cmp .go").disabled; })()`);
+  check("while bob's name is still being read: Send works from the text alone", await typeIt("sent with no name service"));
+  // what the line under the messages says from the press on, with the time (ms after the press)
+  await js(`(() => { const l = document.querySelector(".cmp-line"), t0 = performance.now(); window.__line = [];
+    const note = () => window.__line.push([Math.round(performance.now() - t0), l.hidden ? "(hidden)" : l.textContent]);
+    note(); new MutationObserver(note).observe(l, { childList: true, characterData: true, subtree: true, attributes: true }); return true; })()`);
+  await click(".cmp .go");
+  await sleep(8000);
+  const line = await js(`JSON.stringify(window.__line)`);
+  console.log("     composer line after the press, name service hanging:", line);
+  const said = JSON.parse(line).filter(([, t]) => t !== "(hidden)" && t !== "");
+  check("the name service hanging: 'Sending…' on the composer as the first thing, at once, then the result after the 5 s wait", said.length >= 2 && said[0][1] === "Sending…" && said[0][0] < 1500 && said[said.length - 1][0] < 9000 && /^Couldn't reach the name service/.test(said[said.length - 1][1]), line);
+  await waitFor("then: sent to bob's saved address, said in one plain line", `/^Couldn't reach the name service\\. Sent to Bob \\(meetup\\)'s saved address\\.$/.test(document.querySelector(".cmp-line").textContent) && document.querySelector(".cmp textarea").value === ""`, 15000);
+  await shot("sent-offline-saved-address");
+  await until("bob gets it, from alice's name, verified", async () => { await bob.sync(); const x = bob.messages("d:alice").find(y => y.text === "sent with no name service"); return x && bob.trust(x) === "ok"; });
+  nameMode = "fail";                                   // the name service refusing at once
+  await typeIt("and with the name service refusing");
+  await click(".cmp .go");
+  await waitFor("a refusing name service: sent to the saved address as well", `/^Couldn't reach the name service\\. Sent to Bob/.test(document.querySelector(".cmp-line").textContent) && document.querySelector(".cmp textarea").value === ""`, 15000);
+  nameMode = "pass"; for (const id of held.splice(0)) await cdp("Fetch.continueRequest", { requestId: id });
+  await cdp("Fetch.disable"); ws.removeEventListener("message", onPause);
+  const noise = errors.splice(errBefore).filter(e => !/names\/rpc|INTERNET_DISCONNECTED/.test(e)); errors.push(...noise);
+  // the messaging node forgets a send (it restarted): quiet "Sent? Not confirmed" with Send again, never a red Not sent
+  const mine = (t) => `[...document.querySelectorAll(".cv-in .bub")].find(b => b.innerText.includes(${JSON.stringify(t)}))`;
+  // the status line under that message (null when it has none: sent, inside a run)
+  const META = (t) => `(() => { let e = ${mine(t)}; e = e && e.nextElementSibling; while (e && !e.classList.contains("meta") && !e.classList.contains("bub")) e = e.nextElementSibling; return e && e.classList.contains("meta") ? e : null; })()`;
+
+  await w.control("sendmode/0", { mode: "silent" });
+  await typeIt("said while the runner restarts"); await click(".cmp .go");
+  await waitFor("no answer from the node: 'Sent? Not confirmed' and 'Send again', not red", `(() => { const e = ${META("said while the runner restarts")}; 
+    return !!e && !!e.querySelector(".unconf") && e.querySelector(".unconf").textContent === "Sent? Not confirmed" && !e.querySelector(".bad") && [...e.querySelectorAll("button")].map(x => x.textContent).join() === "Send again"; })()`, 25000);
+  await bigTargets("a message not confirmed");
+  await shot("sent-not-confirmed");
+  await w.control("sendmode/0", { mode: "ok" });
+  const again = await js(`(() => { const e = ${META("said while the runner restarts")}; const x = e.querySelector("button"); x.click(); return x.textContent + "|" + x.disabled; })()`);
+  check("Send again: 'Sending…' at once", again === "Sending…|true", again);
+  await waitFor("…then sent: no warning left", `(() => { const e = ${META("said while the runner restarts")}; return !e || !e.querySelector(".unconf, .bad, button"); })()`, 20000);
+  await sleep(1500); await bob.sync();
+  check("bob has it once (the same sealed message, kept once)", bob.messages("d:alice").filter(y => y.text === "said while the runner restarts").length === 1);
+  await w.control("sendmode/0", { mode: "silent" });
+  await typeIt("unanswered, then bob writes"); await click(".cmp .go");
+  await waitFor("not confirmed again", `(() => { const e = ${META("unanswered, then bob writes")}; return !!e && !!e.querySelector(".unconf"); })()`, 25000);
+  await w.control("sendmode/0", { mode: "ok" });
+  await sleep(1100); await bob.send("d:alice", "got it, thanks");
+  await waitFor("bob writes after it: it shows as sent, the warning gone", `document.querySelector(".cv-in").innerText.includes("got it, thanks") && (() => { const e = ${META("unanswered, then bob writes")}; return !e || !e.querySelector(".unconf"); })()`, 20000);
+  await w.control("sendmode/0", { mode: "error" });
+  await typeIt("this one the network refuses"); await click(".cmp .go");
+  await waitFor("a real error from the network: red 'Not sent', with Retry", `(() => { const e = ${META("this one the network refuses")}; return !!e && !!e.querySelector(".bad") && e.querySelector(".bad").textContent === "Not sent" && [...e.querySelectorAll("button")].some(x => x.textContent === "Retry"); })()`, 20000);
+  await shot("not-sent-error");
+  await w.control("sendmode/0", { mode: "ok" });
+  await js(`(() => { const e = ${META("this one the network refuses")}; [...e.querySelectorAll("button")].find(x => x.textContent === "Retry").click(); return true; })()`);
+  await waitFor("Retry with the network back: sent", `(() => { const e = ${META("this one the network refuses")}; return !e || !e.querySelector(".bad"); })()`, 20000);
+  await js(`history.back(); true`);
+  await waitFor("back on the list", `!document.querySelector(".ov")`);
+}
+// ---- one chat per person: bob's messaging address, scanned into New chat, opens the chat with bob ----
+{
+  const chatsBefore = await js(`document.querySelectorAll("#mg-rows .crow").length`);
+  await click("#mg-new");
+  // (typed here; a scan fills the field and looks it up the same way, findNow)
+  await js(`document.getElementById("mg-to").value = ${JSON.stringify("msg:" + hex(B.id.publicKey))}; document.getElementById("mg-find").requestSubmit(); true`);
+  await waitFor("bob's address in New chat: it is bob's saved address, his chat is offered", `[...document.querySelectorAll("#mg-found button")].some(b => b.textContent === "Open chat with Bob (meetup)") && document.getElementById("mg-found").innerText.includes("saved for bob")`, 15000);
+  check("no Start chat (no second chat) on offer", await js(`![...document.querySelectorAll("#mg-found button")].some(b => /Start chat/.test(b.textContent))`));
+  await shot("new-chat-known-address");
+  await js(`[...document.querySelectorAll("#mg-found button")].find(b => b.textContent === "Open chat with Bob (meetup)").click(); true`);
+  await waitFor("it opens the chat with bob", `!!document.querySelector(".ov") && document.querySelector(".ov .ov-top").innerText.includes("Bob (meetup)") && [...document.querySelectorAll(".cv-in .bub")].some(b => b.innerText.includes("sent with no name service"))`, 15000);
+  await js(`history.back(); true`);
+  await waitFor("back on the list", `!document.querySelector(".ov")`);
+  if (await js(`document.getElementById("mg-home").hidden`)) { await js(`history.back(); true`); await sleep(300); }
+  await waitFor("and no second chat in the list", `!document.getElementById("mg-home").hidden && document.querySelectorAll("#mg-rows .crow").length === ${chatsBefore}`, 10000);
+}
 // a lock clears all of it from the page (with Requests and Blocked filled in first)
-await click("#mg-me"); await stWait("Settings > Messages", "msg");
+await click("#go-msg-set"); await stWait("Settings > Messages", "msg");
 await click("#mgs-go-blocked"); await mgsWait("Blocked", "blocked");
 await click("#b-settings-back"); await mgsWait("Back", "list");
 await click("#mgs-go-req"); await mgsWait("Requests", "req");
@@ -965,11 +1115,14 @@ await waitFor("the wallet loads", `!document.getElementById("v-open").hidden || 
 if (await js(`!document.getElementById("v-locked").hidden`)) await unlock();
 await click("#b-gear");
 await stWait("Settings", "home");
+// (Jef 2026-12-09) in the app, Settings > Node is the app's Node screen at once; its "Mobile mode" comes back to this page
 await click("#go-node");
-await waitFor("Settings > Node has Open node with the bridge", `!document.getElementById("b-open-node").hidden && !document.getElementById("st-node").hidden`);
+check("Settings > Node, with the bridge: the app's Node screen (LogosAndroid.openNode()), Settings stays", await js(`window.__opened === 1`) && await stAt() === "home");
+await js(`window.logosOpenSettings({ section: "s-nodec" }); true`);
+await waitFor("the Node screen's Mobile mode: Settings > Node here, with Open node", `!document.getElementById("b-open-node").hidden && !document.getElementById("st-node").hidden`);
 await shot("settings-android");
 await js(`document.getElementById("b-open-node").click(); true`);
-check("it calls LogosAndroid.openNode()", await js(`window.__opened === 1`));
+check("Open node calls LogosAndroid.openNode()", await js(`window.__opened === 2`));
 await click("#b-settings-back"); await stWait("Back to the list", "home");
 await click("#b-settings-back"); await stWait("and out of Settings", "closed");
 await click("#nav-msg");
@@ -1087,27 +1240,31 @@ await waitFor("unlocked with the PIN", `!document.getElementById("v-open").hidde
 E.session = await js("token");
 await click("#b-gear"); await stWait("Settings in the Android app", "home");
 await waitFor("Security says fingerprint is on", `document.querySelector("#go-sec small").textContent.startsWith("Fingerprint on · locks after")`);
-check("Updates says they come with the Android app", (await text("#go-upd small")).includes("comes with the Android app"), await text("#go-upd small"));
-// (erin's Messages row comes and goes with her messages state; the order is the list's own: Your name right after Messages)
-const rowsNow = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent))`)).filter(l => l !== "Messages");
-const wantRows = JSON.stringify(GROUPS.map(g => g[1]).filter(l => l !== "Messages"));
+check("Updates shows the version that came with the Android app", /^(App [0-9.]+ · wallet|Wallet) [0-9.]+$/.test(await text("#go-upd small")), await text("#go-upd small"));
+// (this stand-in bridge has no openConnections: no Connections row; menus_ui.mjs checks it)
+const rowsNow = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll("#s-groups .grow")].filter(b => !b.hidden).map(b => b.querySelector("b").textContent))`));
+const wantRows = JSON.stringify(GROUPS.filter(g => g[0] !== "conn").map(g => g[1]));
 for (let i = 0; i < 50 && JSON.stringify(await rowsNow()) !== wantRows; i++) await sleep(200);
-check("in the Android app with the signer, the list has Your name first after Messages: " + GROUPS.map(g => g[1]).join(", "),
-  JSON.stringify(await rowsNow()) === wantRows && await js(`(() => { const r = [...document.querySelectorAll("#s-groups .grow")]; return r.indexOf(document.getElementById("go-name")) === r.indexOf(document.getElementById("go-msg")) + 1; })()`), await rowsNow());
-await waitFor("the Your name row says where it stands", `document.querySelector("#go-name small").textContent === "No name yet"`);
-await groupPage("name", "Names");
+check("in the Android app, main Settings: " + GROUPS.map(g => g[1]).join(", "), JSON.stringify(await rowsNow()) === wantRows, await rowsNow());
+check("Names isn't in main Settings: it is the Wallet's", await js(`!document.querySelector("#s-groups #go-name")`));
+await click("#b-settings-back"); await stWait("out of Settings", "closed");
+await click("#go-wallet-set"); await stWait("Wallet settings, from the Wallet's own row", "wallet");
+check("titled Wallet settings", (await text("#h-settings")) === "Wallet settings");
+await waitFor("Wallet settings has Names, saying where it stands", `!document.getElementById("go-name").hidden && document.querySelector("#go-name small").textContent === "No name yet"`);
+await groupPage("name", "Names", "wallet");
 check("Your name's ids are all on its page", [...seenIds].filter(x => INVENTORY.name.all.includes(x)).length === INVENTORY.name.all.length);
 await click("#b-settings-back"); await stWait("out of Settings", "closed");
-// the bar in the Android app: Wallet | NFTs | Messages, three line-style icons of one size and stroke
-check("the bar in the Android app: Wallet, NFTs, Messages, in that order", await js(`JSON.stringify([...document.querySelectorAll("#nav button")].map(b => b.id))`) === JSON.stringify(["nav-wallet", "nav-nft", "nav-msg"]));
+// the bar in the Android app: Wallet | Messages (| Browser with its bridge), line-style icons of one size and stroke;
+// NFTs are in the Wallet (Jef 2026-12-09)
+check("the bar in the Android app: Wallet, Messages, in that order", await js(`JSON.stringify([...document.querySelectorAll("#nav button")].map(b => b.id))`) === JSON.stringify(["nav-wallet", "nav-msg"]));
 check("its icons: line-style, the same size and stroke", await js(`(() => {
   const sw = e => (e.querySelector("[stroke-width]") || {}).getAttribute ? e.querySelector("[stroke-width]").getAttribute("stroke-width") : null;
-  const [w, n, m] = ["nav-wallet", "nav-nft", "nav-msg"].map(id => document.querySelector("#" + id + " svg"));
-  return !!(w && n && m) && [w, n].every(x => x.getAttribute("width") === m.getAttribute("width") && sw(x) === sw(m)) && sw(m) === "1.9"; })()`));
-await click("#nav-nft");
-await waitFor("NFTs: their own screen, the Wallet hidden, the header kept", `!document.getElementById("page-nft").hidden && document.getElementById("page-main").hidden && !document.getElementById("hdr").hidden && document.getElementById("nav-nft").getAttribute("aria-current") === "page"`);
-await click("#nav-wallet");
-await waitFor("back on the Wallet, NFTs hidden", `!document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden`);
+  const [w, m] = ["nav-wallet", "nav-msg"].map(id => document.querySelector("#" + id + " svg"));
+  return !!(w && m) && w.getAttribute("width") === m.getAttribute("width") && sw(w) === sw(m) && sw(m) === "1.9"; })()`));
+await click("#wv-nft");
+await waitFor("NFTs: in the Wallet, the tokens step aside, the header kept", `!document.getElementById("page-nft").hidden && !document.getElementById("page-main").hidden && document.getElementById("tokens").offsetParent === null && !document.getElementById("hdr").hidden && document.getElementById("nav-wallet").getAttribute("aria-current") === "page"`);
+await click("#wv-tok");
+await waitFor("back on the Tokens, NFTs hidden", `!document.getElementById("page-main").hidden && document.getElementById("page-nft").hidden`);
 await click("#nav-msg");
 // (0.9.14) bob wrote first: his message is a request until erin accepts it, here in the Android app's page
 await waitFor("bob's request on erin's phone: one line", `!document.getElementById("mg-req-line").hidden && !/bob|hi erin/.test(document.getElementById("page-msg").innerText)`, 15000);
@@ -1149,7 +1306,8 @@ await openOwn("zed, pointed now");
 await waitFor("now: zed · messages come to this phone", `document.getElementById("mg-own-m").textContent === "zed · messages come to this phone"`, 20000);
 await until("and messages go out under zed", async () => (await E.call("/api/messages/key")).d.name === "zed", 10000);
 await js(`closeSettings(); true`); await js(`openSettings("s-lns"); true`);
-await waitFor("Your name shows the same state", `document.getElementById("n4n-msg").textContent === "Messages to zed come to this phone."`, 15000);
+// 0.9.47: zed was registered here with msg only (no msg.pq.*), so Your name says the post-quantum key is missing
+await waitFor("Your name shows the same state, and that its post-quantum key is missing", `document.getElementById("n4n-msg").textContent === "Messages to zed come to this phone, without its post-quantum key yet. Point it again to add it (one change)."`, 15000);
 await js(`closeSettings(); true`); await click("#nav-msg");
 await waitFor("back on Messages with erin's chats", `[...document.querySelectorAll("#mg-rows .crow")].some(r => r.innerText.includes("bob"))`, 15000);
 await js(`[...document.querySelectorAll("#mg-rows .crow")].find(r => r.innerText.includes("bob")).click(); true`);

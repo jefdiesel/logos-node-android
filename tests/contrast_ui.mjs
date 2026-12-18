@@ -81,12 +81,14 @@ for (const s of ["light", "dark"]) {
   await click("#t-send"); await screen(s + ": Wallet, Logos, Send");
   await click("#t-recv"); await screen(s + ": Wallet, Logos, Receive");
   await click("#tok-lez04"); await sleep(1500); await screen(s + ": Wallet, LEZ");
-  await click("#n4-recv"); await screen(s + ": Wallet, LEZ, Receive");
+  await click("#n4-receive"); await screen(s + ": Wallet, LEZ, Receive");
   await click("#tok-logos");
   await js(`openSettings(); true`); await waitFor(s + ": Settings", `!document.getElementById("page-settings").hidden`);
   await screen(s + ": Settings (every section)");
   await js(`closeSettings(); true`);
-  await click("#nav-nft"); await sleep(1500); await screen(s + ": NFTs");
+  await click("#nav-wallet"); await click("#wv-nft"); await sleep(1500); await screen(s + ": NFTs (in the Wallet)");
+  await js(`openSettings("wallet"); true`); await waitFor(s + ": Wallet settings", `!document.getElementById("s-whome").hidden`);
+  await screen(s + ": Wallet settings"); await js(`closeSettings(); true`);
   await click("#nav-msg"); await sleep(1000); await screen(s + ": Messages");
   await click("#nav-wallet");
 }

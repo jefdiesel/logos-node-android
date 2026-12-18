@@ -127,7 +127,7 @@ const PATHS = [
   ["a POST's 401 (the activity report)", async () => { await serverLock(); await js(`lastActivity = 0; dispatchEvent(new Event("pointerdown")); true`); }],
   ["the poll's 401 with LEZ 0.4 showing", async () => {
     await js(`window.NET04.reload(); true`);
-    await waitFor("LEZ 0.4 shows the phone's account", `document.getElementById("n4-accts").textContent.includes(${JSON.stringify(OWN)})`, 20000);
+    await waitFor("LEZ 0.4 shows the phone's account", `!!document.querySelector('#n4-accts [data-id=${JSON.stringify(OWN)}]')`, 20000);
     await serverLock(); await js(`loadHistory(); true`); }],
 ];
 for (const [how, lock] of PATHS) {
