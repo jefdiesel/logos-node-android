@@ -624,6 +624,7 @@
     }
     if (p.kind === "wallet") return { error: "That's a Logos wallet address, for Logos coins: " + what + " can't go to it. Ask for their LEZ account (the code on their LEZ Receive)." };
     if (p.kind === "msg") return { error: "That's a messaging address, for Messages: " + what + " can't go to it. Ask for their LEZ account (the code on their LEZ Receive)." };
+    if (p.pair) return { error: p.error };
     return { error: "That code isn't a LEZ account. Ask them for the code on their LEZ Receive." };
   }
   // `get()` gives { btn, input, msg, set } as they are drawn when the answer comes (NFTs may be drawn again meanwhile);

@@ -79,7 +79,7 @@ try:
         code, _ = call(path)
         check("%s loads without the key (public file)" % path, code == 200, code)
     for path in ("/api/wallet", "/api/status", "/cryptarchia/info", "/network/info", "/api/wallet/accounts",
-                 "/api/messages/key", "/api/messages/status", "/wallet-events.log", "/nothing",
+                 "/api/messages/key", "/api/messages/status", "/api/messages/remote/inbox", "/wallet-events.log", "/nothing",
                  "/api/wallet/net04", "/api/wallet/net04/nft", "/api/wallet/net04/network", "/api/wallet/lez04"):
         code, d = call(path)
         check("GET %s without the key is refused" % path, code == 403 and d.get("app_key") is False, (code, d))
@@ -93,7 +93,7 @@ try:
         check("a wrong app key is refused (%s)" % what, code == 403, (code, d))
     for path, body in (("/api/wallet/unlock", {"pin": "000000"}), ("/api/wallet/lock", {}),
                        ("/api/wallet/send", {}), ("/api/wallet/visibility", {"state": "hidden"}),
-                       ("/api/names/rpc", {}), ("/api/messages/send", {}), ("/api/wallet/passkey/challenge", {}),
+                       ("/api/names/rpc", {}), ("/api/messages/send", {}), ("/api/messages/remote/send", {}), ("/api/messages/remote/done", {}), ("/api/wallet/passkey/challenge", {}),
                        ("/api/wallet/net04/nft", {"add_name": "alice"}), ("/api/wallet/lez04/register", {"name": "alice"}),
                        ("/api/wallet/net04/network", {"rpc_url": "https://evil.example/", "chain_id": "ee" * 32})):
         code, d = call(path, body)

@@ -844,6 +844,10 @@ const ST_GROUPS = [
   // Network: the LEZ 0.4 network in use, and the addresses watched there (Android app only: /net04/net04.js)
   { id: "net", label: "Network", sections: ["s-net"], state: () => window.NET04 ? window.NET04.state() : "",
     icon: GI('<circle cx="12" cy="12" r="8.6"/><path d="M3.6 12h16.8M12 3.4c2.4 2.4 3.6 5.3 3.6 8.6s-1.2 6.2-3.6 8.6c-2.4-2.4-3.6-5.3-3.6-8.6s1.2-6.2 3.6-8.6z"/>') },
+  // Your computer: this phone paired with Names in Basecamp (/remote/remote-ui.js, started by Messages: the row shows
+  // only once that has put its section in the page, unlocked, and the app can scan)
+  { id: "remote", label: "Your computer", sections: ["s-remote"], state: () => typeof window.remoteState === "function" ? window.remoteState() : "",
+    icon: GI('<rect x="3.5" y="5" width="17" height="11" rx="1.6"/><path d="M8.5 19.5h7M12 16v3.5"/>') },
   { id: "sec", label: "Security", sections: ["s-sec"], state: secState1,
     icon: GI('<rect x="5" y="10.5" width="14" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>') },
   { id: "bk", label: "Backup & restore", sections: ["s-bk", "s-rs"], state: bkState1,
@@ -1205,9 +1209,10 @@ window.logosScanned = text => { const h = scanEnd(); if (h) h.ok(typeof text ===
 window.logosScanFailed = msg => { const h = scanEnd(); if (h && typeof msg === "string" && msg) h.fail(msg.slice(0, 200)); };
 const SCAN_BAD = "That code isn't a wallet address or a messaging address.";
 /** What a scanned code holds: { kind: "wallet" | "msg", value: 64 hex }, { kind: "lez", value: "Public/<id>" or
- *  "Public/<id> <key>" } or { error }. */
+ *  "Public/<id> <key>" } or { error } (with `pair` for a computer's pairing code, which only Settings > Your computer takes). */
 function parseScan(text) {
   if (typeof text !== "string" || text.length > 200) return { error: SCAN_BAD };
+  if (/^\s*names-pair:/i.test(text)) return { pair: true, error: "That's a code for connecting this phone to your computer. Use it in Settings, Your computer." };
   const raw = text.trim();
   // a LEZ account (base58, case kept), alone or with its key (LEZ 0.4's Receive gives both as one item): the key is
   // 64 hex on LEZ 0.4.0-rc3, 66 on 0.4.0 and later (its type byte, then the commitment); "Public/" may be left off

@@ -12,7 +12,7 @@ phone. Unofficial community work, testnet only.
   Messages screen (`messages.js`) and its model (`chat-core.js`); `msg-crypto.js` and the `noble-*` folders
   are vendored (see `app/messages/VENDORED.txt`); `messages.js` also draws the bar (Wallet | Messages, and in the
   Android app Wallet | Messages | Browser) and the Wallet's Tokens | NFTs switch. Menus (2026-12-09): one main
-  Settings behind the gear, top right of every screen (Connections, Node, Network, Security, Backup & restore,
+  Settings behind the gear, top right of every screen (Connections, Node, Network, Your computer, Security, Backup & restore,
   Updates, Appearance, About; `ST_GROUPS` in `index.html`, a group's `scope` says whose it is); each page has its own
   settings from a labelled row at its end (Wallet settings: Names, Hide balances; Messages settings), ending in "All
   settings"; Browser settings are native, inside the Browser (`BrowserSettingsScreen.kt`): its gear opens a small menu,
@@ -125,6 +125,10 @@ node tests/chat_test.mjs                  # chats: 1:1, history, key changes, ba
 node tests/msg_v2_test.mjs                # Requests, padding, safety codes, store and inbox safety
 node tests/msg_hostile_test.mjs           # hostile sender names never stop the chats
 CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headless Chrome
+node tests/remote_core_test.mjs           # Names Remote: pairing, requests, late and doubled frames, restarts
+python3 tests/messaging_remote_test.py    # Names Remote: its frames are never messages (server.py)
+node tests/remote_peer_test.mjs           # Names Remote: the command-line phone, tools/remote-peer.mjs
+CHROME=/path/to/chrome node tests/remote_ui.mjs  # Settings > Your computer in headless Chrome
 ```
 
 - `chat_test.mjs`, `msg_v2_test.mjs` and `chat_ui.mjs` take `PORT_SHIFT=<n>` to move their ports when the
@@ -139,6 +143,23 @@ CHROME=/path/to/chrome node tests/chat_ui.mjs   # the Messages screen in headles
   `fake_chain04.py`). `tests/lez_versions_test.py` checks the shipped profile itself.
 - A change to any file in `app/` needs `python3 tools/release.py write` (or `bump <version>` for a release),
   and `python3 tools/release.py check` must pass.
+
+### Names Remote (Settings > Your computer)
+
+The phone paired with Names in Basecamp by a QR code: it sees the balances the computer allows and asks for payments
+that are approved on the computer. The contract both halves follow is `REMOTE-V1.md` in the names project
+(`docs/remote/`); don't change the wire format on one side only. In `app/remote/`:
+
+- `remote-crypto.js`: the frames, the QR offer, the link key and the six digits, pinned by `tests/remote_vectors.json`.
+- `remote-core.js`: everything else without a page (injected storage, transport, clock, random). Rules to keep: a
+  payment is saved before its frame goes out and goes out once; after that only `status` is asked; what can't be found
+  out is "unknown", never "not sent", with no second try offered; an older `at` never wins; a frame counts only with
+  the link key and the paired computer's key.
+- `remote-ui.js`: the screen, started by `messages.js`. Its state (link key included) is `remote` in the encrypted
+  saved chats, so it is also in a wallet backup.
+- `server.py` keeps frames (first byte 0x10) in `inbox["frames"]`, never in `inbox["items"]`: nothing that counts,
+  sorts, drops, notifies or backs up messages sees them. Routes: `/api/messages/remote/inbox`, `/done`, `/send`.
+- `tools/remote-peer.mjs`: the same phone on the command line, to test against a real Basecamp (its top lines say how).
 
 ### Android journeys (the real app on the emulator)
 

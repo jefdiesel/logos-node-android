@@ -118,7 +118,7 @@ await waitFor("Tokens again", `${vis("#tokens")} && !window.NFT04.open()`);
 await click("#b-gear");
 await waitFor("the gear opens main Settings", `!document.getElementById("page-settings").hidden && document.getElementById("h-settings").textContent === "Settings"`);
 const main = await rowsOf("s-groups");
-check("main Settings: Connections, Node, Network, Security, Backup & restore, Updates, Appearance, About", JSON.stringify(main) === JSON.stringify(["go-conn", "go-node", "go-net", "go-sec", "go-bk", "go-upd", "go-look", "go-about"]), main);
+check("main Settings: Connections, Node, Network, Your computer, Security, Backup & restore, Updates, Appearance, About", JSON.stringify(main) === JSON.stringify(["go-conn", "go-node", "go-net", "go-remote", "go-sec", "go-bk", "go-upd", "go-look", "go-about"]), main);
 check("no page's own settings in it (Messages, Names, Browser)", await js(`!document.querySelector("#s-groups #go-msg, #s-groups #go-name, #s-groups #go-brw")`));
 await waitFor("Connections says the mesh's mode and its paired devices", `document.querySelector("#go-conn small").textContent === "Bridge · 2 paired devices"`);
 check("rows are left-aligned, 44 px or more, with an icon and a chevron", await js(`[...document.querySelectorAll("#s-groups > .grow:not([hidden])")].every(b => b.getBoundingClientRect().height >= 44 && getComputedStyle(b).textAlign === "left" && b.querySelector(".gi svg") && b.querySelector(".gc svg"))`));

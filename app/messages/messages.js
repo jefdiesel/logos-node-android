@@ -12,6 +12,7 @@
 import { Chat, convoIdOf, isAddressId, parseAddress, shortFp, shareable, MAX_TEXT, safetyGroups, safetyQr, readSafetyScan } from "./chat-core.js";
 import { icon } from "./icon.js";
 import { newIdentity } from "./identity.js";
+import { remoteUi } from "../remote/remote-ui.js";
 import { toHex, fromHex, mlkemKeysFromSeed, pqEntries, PQ_TEXT_KEYS } from "./msg-crypto.js";
 
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter(k => k != null && k !== false)); return e; };
@@ -249,9 +250,9 @@ else { tab = "wallet"; navWallet.setAttribute("aria-current", "page"); nav.hidde
 // Settings is its own view; going back returns to the screen it came from
 const pageOpenSettings = window.openSettings, pageCloseSettings = window.closeSettings;
 window.openSettings = (...a) => {
-  msgSettingsUi(true);
+  msgSettingsUi(true); remote.draw();
   if (a[0] === "s-msg") mgsShow("list");
-  pageOpenSettings(...a); page.hidden = true; nav.hidden = true; document.body.classList.remove("has-nav");
+  pageOpenSettings(...a); if (a[0] === "s-remote") { remote.draw(); refresh(); } page.hidden = true; nav.hidden = true; document.body.classList.remove("has-nav");
   if (nfts && nfts.open()) nfts.show(false);
 };
 window.closeSettings = () => { pageCloseSettings(); nav.hidden = false; document.body.classList.add("has-nav"); setTab(tab); };
@@ -455,6 +456,12 @@ $("mg-lock").addEventListener("click", () => lockNowTap());
 // room for "New group" next to New chat once groups exist; nothing is shown for it until then
 
 let chat = null, me = null, status = null, view = "home", loading = null;
+// Settings > Your computer (a paired Basecamp, ../remote/): its frames come on the messaging inbox, its state is kept
+// in the saved chats
+const remote = remoteUi({ $, el, api, bgApi, unlocked: () => unlocked(), session: () => ({ chat, me, status }), turnOn: () => turnOn(), lookup: resolve,
+  startScan, parseScan, SCAN, lockedNow: () => lockedNow(), confirmSheet, hidden: () => balHidden });
+$("s-slot").append(remote.box); remote.wire();
+window.remoteState = () => remote.state();
 const forget = () => {        // nothing of the chats stays in the page while it is locked
   chat = null; me = null; loading = null; closeAll(); loadFails = 0; loadNext = 0;
   for (const id of ["mg-rows", "mg-found", "mg-hint", "mg-addr-qr", "mg-req-rows", "mg-blk-rows", "mg-req-line", "mg-lost"]) $(id).replaceChildren();
@@ -462,7 +469,7 @@ const forget = () => {        // nothing of the chats stays in the page while it
   $("mg-req-line").hidden = true; $("mg-req-dropped").textContent = ""; $("mg-req-dropped").hidden = true; $("mg-only").setAttribute("aria-checked", "false");
   for (const id of ["mg-to", "mg-name"]) $(id).value = "";
   for (const id of ["mg-cmd", "mg-addr", "mg-check-m", "mg-name-m", "mg-addr-m", "mg-own-m"]) $(id).textContent = "";
-  own = null;
+  own = null; remote.forget();
   badge.hidden = true; msgSettingsUi();
 };
 function home() { if (view === "new" && stack.length && stack[stack.length - 1].name === "new") popOv(); view = "home"; $("mg-newv").hidden = true; render(); }
@@ -506,6 +513,7 @@ async function refresh() {
   if (!status.key) { me = null; chat = null; }
   if (loading) { await loading; loading = null; }
   else if (chat) { try { if (await chat.sync()) changed(); } catch (e) { if (e.status === 401) return lockedNow(); } }
+  await remote.sync();
   render(); msgSettingsUi();
 }
 function changed() { if (cv.id) renderConvo(); }       // a profile isn't redrawn under someone typing a note
@@ -871,12 +879,18 @@ $("mg-copy").addEventListener("click", async () => {
   setTimeout(() => { $("mg-copy").textContent = "Copy command"; }, 2000);
 });
 $("mg-check").addEventListener("click", () => checkMine(true));
-$("mg-on").addEventListener("click", async () => {
+/** Makes this phone's messaging address. Gives "" when messages are on, else what went wrong. */
+async function turnOn() {
   const id = newIdentity();
   const r = await api("/api/messages/key", { seed: toHex(id.seed), secret: toHex(id.secretKey), public: toHex(id.publicKey) });
-  if (locked401(r)) return;
-  if (!r.ok) return void ($("mg-on-m").textContent = r.data.error || "Couldn't turn messages on.");
-  await refresh(); home();
+  if (locked401(r)) return "";
+  if (!r.ok) return r.data.error || "Couldn't turn messages on.";
+  await refresh(); return "";
+}
+$("mg-on").addEventListener("click", async () => {
+  const bad = await turnOn();
+  if (bad) return void ($("mg-on-m").textContent = bad);
+  if (status && status.key) home();
 });
 
 // ---- overlays: a conversation, a profile, a sheet; the phone's back button closes them --------------------
@@ -1541,7 +1555,7 @@ window.fetch = (url, opt = {}) => {
 let tick = 0;
 setInterval(() => {                 // every 4 s on the Messages screen, every 16 s on the wallet (for the badge)
   if (!unlocked() || document.visibilityState !== "visible") return;
-  if (tab === "msg" || cv.id || ++tick % 4 === 0) refresh().then(() => { if (cv.id && cv.node) checkSendLater(); });
+  if (tab === "msg" || cv.id || remote.wants() || ++tick % 4 === 0) refresh().then(() => { if (cv.id && cv.node) checkSendLater(); });
 }, 4000);
 let lastCheck = 0;
 function checkSendLater() { if (Date.now() - lastCheck > 60000) { lastCheck = Date.now(); checkSend(false, true); } }

@@ -369,7 +369,7 @@ export class Remote {
     s.at = at;
     s.tx = readTx(b.value) || s.tx;
     // the computer doesn't have it: it may still be on its way there, until it is too late for it to be taken
-    if (byStatus && b.state === "unknown" && s.state === "asking" && this.now() < s.exp) return "res";
+    if (byStatus && b.state === "unknown" && s.state === "asking" && !s.tx && this.now() < s.exp) return "res";
     s.state = b.state;
     s.error = b.state === "refused" ? (typeof b.error === "string" && own(REFUSED, b.error) ? b.error : "bad_request") : b.state === "failed" ? cleanText(b.error, 200) : "";
     return "res";
