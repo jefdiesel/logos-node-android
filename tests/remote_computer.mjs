@@ -7,17 +7,21 @@ const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 export class Computer {
   /** post(topic, frame): puts a frame on the network. on(body): what to do with the phone's requests. */
   constructor({ post, on = () => {} }) {
-    Object.assign(this, { post, on, got: [], phone: null, link: null, at: Date.now() });
+    Object.assign(this, { post, on, got: [], checks: true, phone: null, link: null, at: Date.now() });
     this.secret = rnd(32); this.pub = publicKeyOf(this.secret); this.topic = inboxTopic(this.pub);
   }
   offer(minutes = 10) { this.once = rnd(32); this.link = this.phone = null; return C.encodeOffer({ computer: this.pub, secret: this.once, exp: Math.floor(Date.now() / 1000) + minutes * 60 }); }
-  code() { return C.pairCode(this.once, this.pub, this.phone); }
+  code() { return C.pairCode(this.once, this.pub, this.phone, this.nonce); }
+  check(nonce = this.nonce) { return this.send({ t: "pair.check", re: this.got.findLast(b => b.t === "pair.request").id, nonce: toHex(nonce) }); }
   async frame(bytes) {
     const psk = this.link || this.once, f = psk && C.openFrame({ secret: this.secret, psk, frame: bytes });
     if (!f) return;
     if (!this.link) {
       if (f.body.t !== "pair.request") return;
-      this.phone = f.from; this.link = C.linkKey(this.once, this.pub, this.phone);
+      this.phone = f.from; this.link = C.linkKey(this.once, this.pub, this.phone); this.nonce = rnd(32);
+      this.got.push(f.body);
+      if (this.checks) await this.check();
+      return void await this.on(f.body, this);
     } else if (toHex(f.from) !== toHex(this.phone)) return;
     this.got.push(f.body); await this.on(f.body, this);
   }

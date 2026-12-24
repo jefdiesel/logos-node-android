@@ -142,8 +142,8 @@ export class Remote {
   view() {
     const r = this.state(), l = r.link, open = r.sends.filter(s => !s.seen), s = open[open.length - 1];
     return {
-      offer: this.offer ? { code: this.offer.code, key: shortFp(this.offer.computer) } : null,
-      waiting: r.pair ? { code: r.pair.code, exp: r.pair.exp } : null,
+      offer: this.offer ? { key: shortFp(this.offer.computer) } : null,
+      waiting: r.pair ? { code: r.pair.code, allowed: !!(r.pair.code && r.pair.accept), exp: r.pair.exp } : null,
       link: l ? { name: l.name, read: l.perms.read, ask: l.perms.ask, paused: l.paused, since: l.since } : null,
       balances: l && l.perms.read ? r.balances : null, reading: r.reads.length ? r.reads[r.reads.length - 1].at : 0, readError: r.readError,
       send: s ? { id: s.id, to: s.to, who: s.who, amount: s.amount, at: s.iat, exp: s.exp, asked: s.asked, state: s.state, tx: s.tx, error: s.error } : null,
@@ -153,7 +153,7 @@ export class Remote {
   }
 
   // ---- pairing ----
-  /** A scanned code: checked, kept in memory, nothing sent. Returns { code, key } to show; throws in plain words. */
+  /** A scanned code: checked, kept in memory, nothing sent. Returns { key } to show; throws in plain words. */
   scan(text) {
     this.offer = null;
     const r = this.state(), t = typeof text === "string" ? text.trim() : "";
@@ -165,8 +165,8 @@ export class Remote {
     if (computer === this.hex) fail("own");
     if (canonKey(computer) !== computer || !onCurve(computer)) fail("damaged");
     this.offerClock(o.exp);
-    this.offer = { computer, secret: o.secret, exp: o.exp, code: pairCode(o.secret, o.computer, this.pub) };
-    return { code: this.offer.code, key: shortFp(computer) };
+    this.offer = { computer, secret: o.secret, exp: o.exp };
+    return { key: shortFp(computer) };
   }
   offerClock(exp) {
     const left = exp * 1000 - this.now();
@@ -174,7 +174,7 @@ export class Remote {
     if (left > OFFER_MAX) fail("offer_clock");
   }
   dropOffer() { this.offer = null; }
-  /** The person compared the code and tapped Connect: asks the computer. `name` is what the computer calls this phone. */
+  /** The person tapped Connect: asks the computer, which answers with what the six digits are made from. `name` is what the computer calls this phone. */
   connect(name) {
     return this.alone(async () => {
       const o = this.offer;
@@ -183,8 +183,8 @@ export class Remote {
       const id = this.id(), iat = this.now(), exp = Math.min(o.exp * 1000 + ARRIVE, iat + LIFE);
       const frame = this.seal(o.computer, o.secret, { v: 1, t: "pair.request", id, iat, exp, name: cleanText(name, 40) || "Phone" });
       const link = toHex(linkKey(o.secret, fromHex(o.computer), this.pub));
-      // (from here on the link key is enough: the one-time secret is never saved)
-      if (!await this.update(r => { if (r.link || r.pair) return false; r.pair = { id, computer: o.computer, link, code: o.code, exp, perms: null }; r.note = ""; })) fail("already");
+      // (the one-time secret is kept only until the computer's check has come: the six digits need it, a reload in between too)
+      if (!await this.update(r => { if (r.link || r.pair) return false; r.pair = { id, computer: o.computer, link, secret: toHex(o.secret), code: "", shown: false, exp, perms: null, accept: null }; r.note = ""; })) fail("already");
       const out = await this.post(o.computer, frame, false);
       if (out.sent === false) {
         await this.update(r => { if (!r.pair || r.pair.id !== id) return false; r.pair = null; });
@@ -194,6 +194,14 @@ export class Remote {
       return id;
     });
   }
+  /** The six digits are on the screen: only then does the computer's "allowed" connect by itself. */
+  codeShown() {
+    const p = this.state().pair;
+    if (!p || !p.code || p.shown || p.accept) return Promise.resolve(false);
+    return this.alone(() => this.update(r => { const q = r.pair; if (!q || q.id !== p.id || q.shown || q.accept) return false; q.shown = true; }, true));
+  }
+  /** The computer allowed this phone before the digits were on the screen; now the person has compared them. */
+  confirm() { return this.alone(() => this.update(r => { if (!r.pair || !r.pair.code || !r.pair.accept) return false; this.join(r); })); }
   /** Stops waiting for the computer's answer, and tells it. */
   cancel() { return this.alone(() => this.end("")); }
   /** Disconnects: at once here, whether or not the computer hears it. */
@@ -292,7 +300,7 @@ export class Remote {
 
   // ---- what comes in ----
   /**
-   * One frame off the inbox. Returns what it was ("accept", "refuse", "perms", "unpair", "res", "late") or "" when it
+   * One frame off the inbox. Returns what it was ("check", "accept", "early" for an accept that waits for the digits, "refuse", "perms", "unpair", "res", "late") or "" when it
    * isn't from this phone's computer, is old, or came before. Throws only when the change couldn't be saved: the
    * caller keeps the frame and tries it again.
    */
@@ -315,7 +323,7 @@ export class Remote {
         }
         return "";
       }
-      const on = { "pair.accept": this.onAccept, "pair.refuse": this.onRefuse, perms: this.onPerms, unpair: this.onUnpair, res: this.onRes };
+      const on = { "pair.check": this.onCheck, "pair.accept": this.onAccept, "pair.refuse": this.onRefuse, perms: this.onPerms, unpair: this.onUnpair, res: this.onRes };
       const act = typeof b.t === "string" ? own(on, b.t) : null;
       let what = "";
       if (act) await this.update(x => {
@@ -326,14 +334,26 @@ export class Remote {
       return what;
     });
   }
+  onCheck(r, b) {                                      // the first one counts; the digits never change after that
+    const p = r.pair;
+    if (!p || b.re !== p.id || p.code || typeof b.nonce !== "string" || !/^[0-9a-f]{64}$/.test(b.nonce)) return "";
+    p.code = pairCode(fromHex(p.secret), fromHex(p.computer), this.pub, fromHex(b.nonce));
+    p.secret = "";
+    return "check";
+  }
   onAccept(r, b) {
     const perms = readPerms(b.perms), p = r.pair;
-    if (!p || b.re !== p.id || !perms) return "";
-    const now = p.perms;                              // (a `perms` that overtook this frame)
-    r.link = { computer: p.computer, key: p.link, name: cleanText(b.name, 40) || "Your computer", perms: now ? now.perms : perms,
+    if (!p || b.re !== p.id || !perms || p.accept) return "";
+    p.accept = { name: cleanText(b.name, 40) || "Your computer", perms };
+    if (!p.code || !p.shown) return "early";          // never connected before the person could compare the digits
+    this.join(r);
+    return "accept";
+  }
+  join(r) {
+    const p = r.pair, now = p.perms;                  // (a `perms` that overtook the accept)
+    r.link = { computer: p.computer, key: p.link, name: p.accept.name, perms: now ? now.perms : p.accept.perms,
                paused: now ? now.paused : false, permsAt: now ? now.at : 0, since: this.now() };
     r.pair = null; r.note = "";
-    return "accept";
   }
   onRefuse(r, b) {
     if (!r.pair || b.re !== r.pair.id) return "";
@@ -385,8 +405,8 @@ export class Remote {
   tick() {
     return this.alone(async () => {
       const now = this.now(), r = this.state();
-      // (an answer may still be on its way in when the page has just opened)
-      if (r.pair && now > r.pair.exp + MIN && now - this.started > 90000) { await this.end("timeout", true); return; }
+      // (an answer may still be on its way in when the page has just opened; an allowed one waits for the person)
+      if (r.pair && !(r.pair.code && r.pair.accept) && now > r.pair.exp + MIN && now - this.started > 90000) { await this.end("timeout", true); return; }
       const over = s => !isFinal(s.state) && s.state !== "unknown" && now > s.exp + GRACE;
       if (r.sends.some(over) || r.reads.some(x => now > x.exp) || r.gone.some(g => now > g.until)) await this.update(x => {
         for (const s of x.sends) if (over(s)) s.state = "unknown";

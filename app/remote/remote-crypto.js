@@ -68,8 +68,10 @@ export function decodeOffer(text) {
 const derive = (secret, computer, phone, info, n) => hkdf(sha256, secret, join(computer, phone), info, n);
 /** The key every frame after pair.request is sealed with. */
 export const linkKey = (secret, computer, phone) => derive(secret, computer, phone, L.link, 32);
-/** Six digits shown on both screens; the person compares them. */
-export function pairCode(secret, computer, phone) {
-  const b = derive(secret, computer, phone, L.code, 8);
+/** Six digits shown on both screens; the person compares them. `check` is the computer's random 32 bytes (pair.check),
+ *  made only once the phone's key is fixed, so nobody can search for a key that gives another phone's code. */
+export function pairCode(secret, computer, phone, check) {
+  if (!is32(check)) throw new Error("bad check");
+  const b = derive(join(secret, check), computer, phone, L.code, 8);
   return String(new DataView(b.buffer, b.byteOffset, 8).getBigUint64(0) % 1000000n).padStart(6, "0");
 }

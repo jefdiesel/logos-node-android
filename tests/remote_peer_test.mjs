@@ -52,7 +52,7 @@ for (const kind of ["files", "waku-rest"]) {
   await sleep(700); ok(kind + ": and the computer hears that it is off", pc.got.at(-1).t === "unpair", pc.got.at(-1));
   mode = "accept"; qr = pc.offer(); secrets.push(qr);
   r = await run(["pair", "-", "--name", "Pixel"], qr + "\n");
-  ok(kind + ": paired, with the computer's code", r.code === 0 && r.lines[0].code === pc.code() && r.lines[1].event === "paired" && r.lines[1].name === "Mac mini" && pc.got.findLast(b => b.t === "pair.request").name === "Pixel", r);
+  ok(kind + ": paired, with the computer's code", r.code === 0 && r.lines[0].event === "waiting" && !r.lines[0].code && r.lines[1].event === "code" && r.lines[1].code === pc.code() && r.lines[2].event === "paired" && r.lines[2].name === "Mac mini" && pc.got.findLast(b => b.t === "pair.request").name === "Pixel", r);
   secrets.push(JSON.parse(readFileSync(state, "utf8")).remote.link.key);
   r = await run(["accounts"]); ok(kind + ": accounts", r.code === 0 && r.lines.at(-1).accounts[0].balance === "1000", r);
   mode = "pay"; r = await run(["send", "alice", "1,000"]);

@@ -29,8 +29,11 @@ function world({ skew = 0 } = {}) {
   w.last = () => w.read(w.out.at(-1)).body;
   w.frame = (body, { psk = w.link(), from = w.pc } = {}) => C.sealFrame({ to: w.phPub, fromSecret: from, psk, body: { v: 1, ...body } });
   w.give = (body, how) => w.p.receive(w.frame(body, how));
+  w.nonce = rnd(32); w.code = () => C.pairCode(w.secret, w.pcPub, w.phPub, w.nonce);
+  /** The computer's check, and the digits on the phone's screen. */
+  w.check = async id => { assert.equal(await w.give({ t: "pair.check", re: id, nonce: toHex(w.nonce) }), "check"); assert.equal(await w.p.codeShown(), true); };
   w.pair = async (perms = { read: true, ask: true }) => {
-    w.p.scan(w.offer()); const id = await w.p.connect("Pixel 8");
+    w.p.scan(w.offer()); const id = await w.p.connect("Pixel 8"); await w.check(id);
     assert.equal(await w.give({ t: "pair.accept", re: id, name: "Mac mini", perms }), "accept"); return id;
   };
   w.res = (re, at, state, more = {}) => w.give({ t: "res", re, at, ok: ["pending", "running", "done"].includes(state), state, ...more });
@@ -68,16 +71,17 @@ await test("codes that aren't for connecting are refused in plain words, and not
   assert.equal(w.out.length, 0); assert.equal(w.saved, null);
 });
 
-await test("pairing: the code matches, the request is right, the one-time secret isn't saved", async () => {
+await test("pairing: the request is right, the code comes with the check and matches, the one-time secret goes then", async () => {
   const w = world(), got = w.p.scan(w.offer());
-  assert.equal(got.code, C.pairCode(w.secret, w.pcPub, w.phPub)); assert.match(got.code, /^\d{6}$/);
+  assert.deepEqual(Object.keys(got), ["key"], "no code from the QR alone"); assert.deepEqual(Object.keys(w.p.view().offer), ["key"]);
   assert.equal(w.saved, null, "nothing kept before Connect");
   const id = await w.p.connect("Pixel\n8");
   const b = w.read(w.out[0], w.secret).body;
   assert.deepEqual(Object.keys(b), ["v", "t", "id", "iat", "exp", "name"]); assert.equal(b.id, id); assert.equal(b.t, "pair.request"); assert.equal(b.name, "Pixel 8");
   assert.ok(b.exp - b.iat <= LIFE);
-  assert.ok(!JSON.stringify(w.saved).includes(toHex(w.secret)));
-  assert.equal(w.p.view().waiting.code, got.code);
+  assert.equal(w.p.view().waiting.code, "", "none while waiting"); assert.equal(await w.p.codeShown(), false);
+  await w.check(id); assert.equal(w.p.view().waiting.code, w.code()); assert.match(w.code(), /^\d{6}$/);
+  assert.ok(!JSON.stringify(w.saved).includes(toHex(w.secret)), "not needed any more"); assert.ok(!JSON.stringify(w.p.view()).includes(toHex(w.secret)));
   assert.ok(!JSON.stringify(w.p.view()).includes(toHex(w.link())), "the view holds no key");
   // not from this computer, not for this request, not whole: nothing happens
   const ok = { t: "pair.accept", re: id, name: "Mac", perms: { read: true, ask: false } };
@@ -91,6 +95,38 @@ await test("pairing: the code matches, the request is right, the one-time secret
   assert.deepEqual([w.p.view().link.name, w.p.view().link.read, w.p.view().link.ask], ["Mac", true, false]);
   assert.equal(await w.give(ok), "", "the same answer again");
   await code(() => w.p.scan(w.offer()), "already");
+});
+
+await test("the check: only this computer's, for this request, whole, and only the first", async () => {
+  const w = world(); w.p.scan(w.offer()); const id = await w.p.connect("P"), ok = { t: "pair.check", re: id, nonce: toHex(w.nonce) };
+  assert.equal(await w.give({ ...ok, re: "0".repeat(32) }), "", "another request"); assert.equal(await w.give({ t: "pair.check", nonce: ok.nonce }), "");
+  assert.equal(await w.give(ok, { from: rnd(32) }), "", "another sender"); assert.equal(await w.give(ok, { psk: w.secret }), "", "sealed with the QR's secret");
+  for (const nonce of [undefined, 5, "", ok.nonce.slice(2), ok.nonce + "00", "zz" + ok.nonce.slice(2), "AB" + ok.nonce.slice(2), [ok.nonce]]) assert.equal(await w.give({ ...ok, nonce }), "", String(nonce));
+  assert.equal(w.p.view().waiting.code, "");
+  assert.equal(await w.give(ok), "check"); assert.equal(w.p.view().waiting.code, w.code());
+  assert.equal(await w.give({ ...ok, nonce: toHex(rnd(32)) }), "", "a second one"); assert.equal(await w.give(ok), "", "the same again");
+  w.p = w.open(); assert.equal(await w.give({ ...ok, nonce: toHex(rnd(32)) }), "", "a second one after a restart"); assert.equal(w.p.view().waiting.code, w.code());
+  await w.p.codeShown(); await w.give({ t: "pair.accept", re: id, name: "M", perms: { read: true, ask: true } });
+  assert.equal(await w.give({ ...ok, nonce: toHex(rnd(32)) }), "", "or once connected"); assert.ok(w.p.view().link);
+});
+
+await test("allowed before the digits were on the screen: never connected silently, across restarts too", async () => {
+  const w = world(); w.p.scan(w.offer()); const id = await w.p.connect("P"), yes = { t: "pair.accept", re: id, name: "Mac", perms: { read: true, ask: false } };
+  assert.equal(await w.give(yes), "early"); assert.equal(w.p.view().link, null); assert.deepEqual([w.p.view().waiting.code, w.p.view().waiting.allowed], ["", false]);
+  assert.equal(await w.p.confirm(), false, "nothing to compare yet"); await code(() => w.p.send("alice", "5"), "not_linked");
+  w.p = w.open(); assert.equal(await w.give({ ...yes, perms: { read: true, ask: true } }), "", "the first answer stands");
+  assert.equal(await w.give({ t: "pair.check", re: id, nonce: toHex(w.nonce) }), "check", "after a restart the digits can still be made");
+  assert.deepEqual([w.p.view().waiting.code, w.p.view().waiting.allowed, w.p.view().link], [w.code(), true, null]);
+  assert.equal(await w.p.codeShown(), false); assert.equal(w.p.view().link, null, "showing them isn't comparing them");
+  w.p = w.open(); w.t += 60 * MIN; await w.p.tick(); w.t += 2 * MIN; await w.p.tick(); assert.ok(w.p.view().waiting.allowed, "it waits for the person");
+  assert.equal(await w.p.confirm(), true); assert.deepEqual([w.p.view().link.name, w.p.view().link.read, w.p.view().link.ask], ["Mac", true, false]); assert.equal(await w.p.confirm(), false);
+  // both in one go, before the screen could show anything
+  const v = world(); v.p.scan(v.offer()); const id2 = await v.p.connect("P"); await v.give({ t: "pair.check", re: id2, nonce: toHex(v.nonce) });
+  assert.equal(await v.give({ ...yes, re: id2 }), "early"); assert.equal(v.p.view().link, null); await v.p.cancel(); assert.deepEqual(v.last(), { v: 1, t: "unpair" }); assert.equal(v.p.view().link, null);
+  assert.equal(await v.give({ ...yes, re: id2 }), "late");
+  // allowed, and the check never comes
+  const u = world(); u.p.scan(u.offer()); const id3 = await u.p.connect("P"); await u.give({ ...yes, re: id3 });
+  u.t += 13 * MIN + 1; await u.p.tick(); assert.equal(u.p.view().note, "timeout"); assert.deepEqual(u.last(), { v: 1, t: "unpair" }); assert.equal(u.p.view().link, null);
 });
 
 await test("pairing refused, or never answered", async () => {
@@ -124,14 +160,14 @@ await test("a pairing given up here and allowed late is undone on the computer, 
 await test("an answer that waited in the inbox while the app was closed still connects", async () => {
   const w = world(); w.p.scan(w.offer()); const id = await w.p.connect("P");
   w.t += 5 * 60 * MIN; w.p = w.open(); await w.p.tick();
-  assert.ok(w.p.view().waiting, "not given up the moment the page opens");
+  assert.ok(w.p.view().waiting, "not given up the moment the page opens"); await w.check(id);
   assert.equal(await w.give({ t: "pair.accept", re: id, name: "Mac", perms: { read: false, ask: true } }), "accept");
 });
 
 await test("messages offline: a pairing and a payment surely not sent leave nothing behind", async () => {
   const w = world(); w.answer = { sent: false, error: "Messages are offline." };
   w.p.scan(w.offer()); await code(() => w.p.connect("P"), "offline"); assert.equal(w.p.view().waiting, null); assert.ok(w.p.view().offer, "Connect can be tapped again");
-  w.answer = { sent: true }; const id = await w.p.connect("P"); await w.give({ t: "pair.accept", re: id, name: "M", perms: { read: true, ask: true } });
+  w.answer = { sent: true }; const id = await w.p.connect("P"); await w.check(id); await w.give({ t: "pair.accept", re: id, name: "M", perms: { read: true, ask: true } });
   w.answer = { sent: false, error: "Messages are offline." };
   await code(() => w.p.send("alice", "5"), "offline"); assert.equal(w.send(), null);
   await code(() => w.p.accounts(), "offline"); assert.equal(w.p.view().reading, 0);
@@ -150,7 +186,7 @@ await test("perms: the newest counts, out of order or twice, also one that overt
   await P(600, false, true); assert.equal(w.p.view().balances, null, "balances go with the permission");
   const v = world(); v.p.scan(v.offer()); const id = await v.p.connect("P");
   assert.equal(await v.give({ t: "perms", at: 9, perms: { read: true, ask: false }, paused: true }), "perms"); assert.equal(v.p.view().link, null);
-  await v.give({ t: "pair.accept", re: id, name: "M", perms: { read: false, ask: true } });
+  await v.check(id); await v.give({ t: "pair.accept", re: id, name: "M", perms: { read: false, ask: true } });
   assert.deepEqual([v.p.view().link.read, v.p.view().link.ask, v.p.view().link.paused], [true, false, true]);
 });
 

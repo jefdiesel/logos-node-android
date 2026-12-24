@@ -21,15 +21,15 @@ const HTML = `
   </div>
   <div class="card" id="rm-code" hidden>
     <h3 id="rm-code-h" style="margin-top:0">Connect to this computer?</h3>
-    <p class="big" id="rm-digits" style="margin:12px 0 4px"></p>
-    <p class="note" style="margin-top:0" id="rm-code-n"></p>
+    <p class="big" id="rm-digits" style="margin:12px 0 4px" hidden></p>
+    <p class="note" style="margin-top:0" id="rm-code-n" role="status"></p>
     <div id="rm-confirm">
       <label for="rm-name">What your computer calls this phone</label>
       <input id="rm-name" type="text" maxlength="40" autocomplete="off" autocorrect="off" spellcheck="false">
       <p class="hint">Computer's key: <span class="hash" id="rm-key"></span></p>
       <div class="row"><button type="button" id="rm-no">Cancel</button><button type="button" class="primary" id="rm-yes">Connect</button></div>
     </div>
-    <div id="rm-wait"><button type="button" id="rm-stop" style="width:100%;margin-top:14px">Cancel</button></div>
+    <div id="rm-wait"><button type="button" class="primary" id="rm-same" hidden>It's the same code</button><button type="button" id="rm-stop" style="width:100%;margin-top:14px">Cancel</button></div>
     <p class="msg" id="rm-code-m" role="status"></p>
   </div>
   <div id="rm-linked" hidden>
@@ -154,11 +154,16 @@ export function remoteUi(deps) {
     if (!v) return;
     $("rm-note").hidden = !NOTES[v.note]; set("rm-note", NOTES[v.note] || "");
     if (v.offer || v.waiting) {
-      const w = !!v.waiting, code = (v.waiting || v.offer).code;
-      set("rm-digits", code.slice(0, 3) + " " + code.slice(3)); $("rm-digits").setAttribute("aria-label", [...code].join(" "));
-      set("rm-code-h", w ? "Waiting for your computer…" : "Connect to this computer?");
-      set("rm-code-n", w ? "Check that your computer shows the same code, then allow this phone there. This can take a minute or more. If the code is different, tap Cancel."
-        : "Tap Connect. Then check that your computer shows the same code.");
+      const w = !!v.waiting, code = w ? v.waiting.code : "", allowed = w && v.waiting.allowed;
+      $("rm-digits").hidden = !code; set("rm-digits", code ? code.slice(0, 3) + " " + code.slice(3) : "");
+      if (code) $("rm-digits").setAttribute("aria-label", [...code].join(" ")); else $("rm-digits").removeAttribute("aria-label");
+      set("rm-code-h", !w ? "Connect to this computer?" : code ? "Is it the same code?" : "Waiting for your computer…");
+      set("rm-code-n", !w ? "Tap Connect. Then both screens show a code to compare."
+        : !code ? "This can take a minute or more. Keep Names open on the computer. A code shows here next."
+        : allowed ? "Check that your computer shows the same code. If it is different, tap Cancel."
+        : "Check that your computer shows the same code, then allow this phone there. If it is different, tap Cancel.");
+      $("rm-same").hidden = !allowed;
+      if (code && !allowed && document.visibilityState === "visible") c.codeShown().catch(() => {});
       $("rm-confirm").hidden = w; $("rm-wait").hidden = !w;
       if (v.offer) set("rm-key", v.offer.key);
     }
@@ -222,6 +227,7 @@ export function remoteUi(deps) {
       throw e;
     })));
     $("rm-stop").addEventListener("click", () => press("rm-stop", "Stopping…", "rm-code-m", () => need().cancel()));
+    $("rm-same").addEventListener("click", () => press("rm-same", "Connecting…", "rm-code-m", () => need().confirm()));
     $("rm-unpair").addEventListener("click", () => {
       const c = model(), v = c && c.view(); if (!v || !v.link) return;
       const waiting = v.send && !isFinal(v.send.state) ? " A payment you asked for can still go out if it was approved: check on the computer." : "";

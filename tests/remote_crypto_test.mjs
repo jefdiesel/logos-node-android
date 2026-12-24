@@ -7,7 +7,9 @@ const h = fromHex, secrets = { [v.computer]: h(v.computer_secret), [v.phone]: h(
 const o = R.decodeOffer(v.qr);
 assert.equal(toHex(o.computer), v.computer); assert.equal(toHex(o.secret), v.secret); assert.equal(o.exp, v.exp);
 assert.equal(toHex(R.linkKey(o.secret, o.computer, h(v.phone))), v.link);
-assert.equal(R.pairCode(o.secret, o.computer, h(v.phone)), v.code);
+assert.equal(R.pairCode(o.secret, o.computer, h(v.phone), h(v.check_nonce)), v.code);
+assert.equal(R.pairCode(...[0x11, 0x22, 0x33, 0x44].map(n => new Uint8Array(32).fill(n))), "192325");      // the check value of REMOTE-V1.md
+assert.throws(() => R.pairCode(o.secret, o.computer, h(v.phone)));      // never from the QR alone
 for (const f of v.frames) {
   const made = R.sealFrame({ to: h(f.to), fromSecret: h(f.from_secret), psk: h(f.psk), body: f.body, eph: h(f.eph_secret), nonce: h(f.nonce) });
   assert.equal(toHex(made), f.frame, f.name);

@@ -151,6 +151,8 @@ that are approved on the computer. The contract both halves follow is `REMOTE-V1
 (`docs/remote/`); don't change the wire format on one side only. In `app/remote/`:
 
 - `remote-crypto.js`: the frames, the QR offer, the link key and the six digits, pinned by `tests/remote_vectors.json`.
+  The digits need the computer's `pair.check`: none is shown before it, only the first one counts, and an accept never
+  connects before the digits were on the screen (`codeShown`, or `confirm` when the accept came first).
 - `remote-core.js`: everything else without a page (injected storage, transport, clock, random). Rules to keep: a
   payment is saved before its frame goes out and goes out once; after that only `status` is asked; what can't be found
   out is "unknown", never "not sent", with no second try offered; an older `at` never wins; a frame counts only with

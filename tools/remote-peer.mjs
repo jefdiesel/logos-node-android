@@ -4,8 +4,9 @@
 //
 //   node tools/remote-peer.mjs init                      makes a new throwaway messaging identity (a 0600 state file)
 //   node tools/remote-peer.mjs pair "names-pair:1:..."   asks to connect; "-" reads the code from standard input, which
-//                                                        keeps it out of the shell's history. Shows the six digits, then
-//                                                        waits for the answer; not answered in time, it is cancelled
+//                                                        keeps it out of the shell's history. Prints the six digits when
+//                                                        the computer has sent its check, then waits for the answer;
+//                                                        not answered in time, it is cancelled
 //   node tools/remote-peer.mjs accounts                  the balances the computer allows
 //   node tools/remote-peer.mjs send <to> <amount>        asks for a payment and follows it to its end. A REAL payment
 //                                                        once somebody approves it on that computer
@@ -137,13 +138,14 @@ const core = new Remote({
 const payment = id => (S.remote && S.remote.sends || []).find(s => s.id === id);
 const shown = s => ({ id: s.id, to: s.to, amount: s.amount, state: s.state, ...(s.tx ? { tx: s.tx } : {}), ...(s.error ? { error: s.error } : {}) });
 /** Reads what came in and lets time do its part, until `over()` or the wait is up. */
-async function follow(over, ms = WAIT) {
+async function follow(over, ms = WAIT, each = null) {
   for (const until = Date.now() + ms; ; await sleep(kind === "files" ? 200 : 1000)) {
     const frames = await net.read();
     for (const f of frames) {
       const what = f[0] === 0x10 ? await core.receive(f) : ""; net.done(1);
       if (cmd === "listen" && what) { const v = core.view(); say({ event: what, link: v.link, ...(what === "res" ? { balances: v.balances, payments: S.remote.sends.map(shown) } : {}) }); }
     }
+    if (each) await each();
     await core.tick();
     if (over()) return true;
     if (Date.now() >= until) return false;
@@ -155,9 +157,13 @@ try {
   if (cmd === "pair") {
     const got = core.scan(rest[0] === "-" ? readFileSync(0, "utf8") : rest[0]);
     const id = await core.connect(opt.name);
-    say({ event: "waiting", id, code: got.code, computer: got.key });
+    say({ event: "waiting", id, computer: got.key });
     if (!WAIT) end(2);
-    await follow(() => !core.view().waiting);
+    let shown = false;
+    const digits = async () => { const w = core.view().waiting; if (!w || !w.code) return;       // printed is this phone's "on the screen"
+      if (!shown) { shown = true; say({ event: "code", code: w.code }); }
+      if (w.allowed) await core.confirm(); else await core.codeShown(); };
+    await follow(() => !core.view().waiting, WAIT, digits);
     const v = core.view();
     if (v.link) { say({ event: "paired", ...v.link }); end(0); }
     if (v.waiting) await core.cancel();

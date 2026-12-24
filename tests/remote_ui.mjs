@@ -87,7 +87,8 @@ await scan("#rm-scan", pc.offer(-1)); await says("an old code", "#rm-idle-m", /h
 await js(`window.logosScanFailed("The camera is off."); true`);
 const qr = pc.offer();
 await scan("#rm-scan", qr);
-await waitFor("a right one: the code shows", () => vis("#rm-confirm"));
+await waitFor("a right one: Connect?", () => vis("#rm-confirm"));
+check("no digits yet", !await vis("#rm-digits") && !/\d{3} \d{3}/.test(await text("#rm-code")));
 check("nothing has gone out yet", pc.got.length === 0);
 check("the phone's own name is filled in", (await js(`document.getElementById("rm-name").value`)) === "Pixel 8");
 await look("confirm");
@@ -95,19 +96,31 @@ await click("#rm-no"); await waitFor("Cancel: back, nothing sent", async () => a
 
 // ---- waiting, refused ----
 await scan("#rm-scan", qr); await waitFor("scanned again", () => vis("#rm-confirm"));
-const digits = (await text("#rm-digits")).replace(/\s/g, "");
+pc.checks = false;
 await click("#rm-yes"); check("Connect answers at once", /Connecting/.test(await text("#rm-yes")) || await vis("#rm-wait"));
 await waitFor("the computer gets the request", () => pc.got.length === 1 && pc.got[0].name === "Pixel 8");
-await waitFor("waiting", () => vis("#rm-wait"));
-check("both show the same six digits", digits === pc.code() && (await text("#rm-digits")).replace(/\s/g, "") === pc.code(), [digits, pc.code()]);
+await says("waiting, and no digits before the computer's check", "#rm-code-h", /^Waiting for your computer/);
+check("(none on the screen)", !await vis("#rm-digits") && !await vis("#rm-same")); await look("waiting");
+await pc.check();
+await says("the check came: both show the same six digits", "#rm-digits", new RegExp("^" + pc.code().slice(0, 3) + "\\s" + pc.code().slice(3) + "$"));
 await says("it says to check them", "#rm-code-n", /Check that your computer shows the same code/);
-await look("waiting");
+await look("code");
 await pc.refuse(); await says("refused", "#rm-note", /said no/); await look("refused");
 
 // ---- connected ----
-answers = { "pair.request": (b, c) => c.accept({ read: true, ask: true }, "Mac\u202e mini"),
+// allowed before the check came: held until the person has compared the digits, over a reload too
+await scan("#rm-scan", pc.offer()); await click("#rm-yes"); await waitFor("asked again", () => pc.got.filter(b => b.t === "pair.request").length === 2);
+await pc.accept({ read: true, ask: true }, "Mac\u202e mini"); await until("the early answer is read", async () => (await A.call("/api/messages/remote/inbox")).d.frames.length === 0);
+await sleep(4500); check("allowed before the check: not connected, still waiting, no digits", !await vis("#rm-pc") && await vis("#rm-wait") && !await vis("#rm-digits") && !await vis("#rm-same"));
+await openPage(); await openRemote(); await says("the same after a reload", "#rm-code-h", /^Waiting for your computer/);
+await pc.check(); await says("then the check: the digits, to compare first", "#rm-digits", new RegExp("^" + pc.code().slice(0, 3)));
+check("not connected before the person says so", await vis("#rm-same") && !await vis("#rm-pc")); await look("compare first");
+await pc.check(new Uint8Array(32).fill(9)); await until("a second check is read", async () => (await A.call("/api/messages/remote/inbox")).d.frames.length === 0);
+await sleep(300); check("and changes nothing", (await text("#rm-digits")).replace(/\s/g, "") === pc.code());
+pc.checks = true;
+answers = {
   accounts: (b, c) => c.res(b.id, "done", { value: { network: "test", accounts: [{ account: "Public/" + ACCT, label: "Main <b>x</b>", balance: "1234567" }, { account: "Public/" + ACCT, label: "", balance: null }] } }) };
-await scan("#rm-scan", pc.offer()); await click("#rm-yes");
+await click("#rm-same");
 await says("connected, with the computer's name cleaned", "#rm-pc", /^Connected to Mac mini$/);
 await says("the balances come by themselves", "#rm-rows", /1,234,567 LEZ[\s\S]*Not read yet/);
 check("a label is text, never markup", /Main <b>x<\/b>/.test(await text("#rm-rows")) && await js(`!document.querySelector("#rm-rows b")`));
@@ -171,7 +184,8 @@ await waitFor("Disconnect asks first", async () => /Disconnect from Mac mini\?/.
 await js(`[...document.querySelectorAll(".sheet button")].find(b => b.textContent === "Cancel").click(); true`); await sleep(300); check("Cancel keeps it", await vis("#rm-unpair") && pc.got.at(-1).t !== "unpair");
 await click("#rm-unpair"); await js(`[...document.querySelectorAll(".sheet button")].find(b => b.textContent === "Disconnect").click(); true`);
 await waitFor("disconnected", () => vis("#rm-scan")); await waitFor("and the computer is told", () => pc.got.at(-1).t === "unpair");
-await scan("#rm-scan", pc.offer()); await click("#rm-yes"); await says("connected again", "#rm-pc", /Connected to/);
+await scan("#rm-scan", pc.offer()); await click("#rm-yes"); await says("the digits by themselves", "#rm-digits", /^\d{3}\s\d{3}$/);
+await sleep(500); await pc.accept(); await says("connected again, in the usual order without another tap", "#rm-pc", /Connected to/);
 await pc.send({ t: "unpair" }); await says("the computer can end it too", "#rm-note", /disconnected this phone/);
 
 const kept = readdirSync(A.data).filter(f => /\.(json|log)$/.test(f)).map(f => readFileSync(join(A.data, f), "utf8")).join("\n");
