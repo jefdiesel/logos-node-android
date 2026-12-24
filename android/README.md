@@ -62,7 +62,8 @@ It is a debug build for testing, not something to publish.
   an app update (`MY_PACKAGE_REPLACED`), after the phone restarts (`BOOT_COMPLETED`) and when the wallet is opened
   and the node isn't running. A phone updated from a build without that file counts as `on` when the node has a
   database. A fresh install never starts the node by itself (a first sync from block 0 can't finish on a phone);
-  after Stop it stays stopped until Start. The Wallet's node line reads the same file (`server.node_waiting`): with no
+  after Stop it stays stopped until Start. The messaging node comes back at the same three moments whenever its switch is
+  on, also when the blockchain node is off or was never started. The Wallet's node line reads the same file (`server.node_waiting`): with no
   node process it says "Starting the blockchain node…" unless the node was stopped (`off`, or a fresh install), so a
   node between restarts isn't called stopped. Android 15's limit on starting services from `BOOT_COMPLETED` doesn't
   cover `specialUse`.

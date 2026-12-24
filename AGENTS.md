@@ -168,6 +168,9 @@ that are approved on the computer. The contract both halves follow is `REMOTE-V1
   (400, 404, 413, 429, and the runner's own 503 "busy" on its socket); every other failure is `null`, "nobody knows".
 - `tools/remote-peer.mjs`: the same phone on the command line, to test against a real Basecamp (its top lines say how).
   Scripts pass `--yes-same-code`; otherwise it asks on the terminal.
+- On a phone that already has the app, test with a copy under its own id: an install under the real id replaces the app
+  in every profile. In a throwaway copy of the source give the debug build an `applicationIdSuffix` and change the three
+  fixed ports (`LogosApp.kt` `PORT`, `Messaging.kt` `TCP_PORT` and `DISCV5_UDP_PORT`), then `adb install --user <id>`.
 
 ### Android journeys (the real app on the emulator)
 
