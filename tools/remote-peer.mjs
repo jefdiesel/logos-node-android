@@ -5,8 +5,9 @@
 //   node tools/remote-peer.mjs init                      makes a new throwaway messaging identity (a 0600 state file)
 //   node tools/remote-peer.mjs pair "names-pair:1:..."   asks to connect; "-" reads the code from standard input, which
 //                                                        keeps it out of the shell's history. Prints the six digits when
-//                                                        the computer has sent its check, then waits for the answer;
-//                                                        not answered in time, it is cancelled
+//                                                        the computer has sent its check and asks on the terminal if
+//                                                        the computer shows the same ("no" cancels), then waits for
+//                                                        the answer; not answered in time, it is cancelled
 //   node tools/remote-peer.mjs accounts                  the balances the computer allows
 //   node tools/remote-peer.mjs send <to> <amount>        asks for a payment and follows it to its end. A REAL payment
 //                                                        once somebody approves it on that computer
@@ -23,11 +24,15 @@
 //                                           waku-rest:http://127.0.0.1:8645). Reading its events takes them away from
 //                                           every other reader: give this phone a node of its own, not the computer's
 //   --name TEXT        what the computer calls this phone (pair; default "Test phone")
+//   --yes-same-code    says "It's the same code" by itself when the digits come (pair, listen), for scripts that compare
+//                      the printed digits themselves. Without it and without a terminal, pair doesn't start
 //   --wait SECONDS     how long to wait for an answer (pair 840, send 1500, others 120); 0 doesn't wait
 //
 // One JSON object per line on stdout, never a key, a link or the pairing code's text. Exit: 0 it worked, 1 refused or
 // not possible, 2 no answer or nobody knows.
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { ReadStream } from "node:tty";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,9 +46,11 @@ const { Remote, isFinal } = await import(pathToFileURL(join(copy, "remote", "rem
 const { inboxTopic, publicKeyOf, toHex, fromHex } = await import(pathToFileURL(join(copy, "messages", "msg-crypto.js")));
 
 const opt = { state: "remote-peer.json", transport: "waku-rest:http://127.0.0.1:8645", name: "Test phone", wait: null }, args = [];
+let yes = false;
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i], k = a.slice(2);
-  if (a.startsWith("--") && Object.hasOwn(opt, k) && i + 1 < process.argv.length) opt[k] = process.argv[++i];
+  if (a === "--yes-same-code") yes = true;
+  else if (a.startsWith("--") && Object.hasOwn(opt, k) && i + 1 < process.argv.length) opt[k] = process.argv[++i];
   else if (a.startsWith("--")) { console.error("unknown option, or no value for it: " + a); process.exit(1); }
   else args.push(a);
 }
@@ -113,7 +120,8 @@ function wakuRest(base) {
     async send(topic, frame) {
       const r = await call("POST", "/messages", { payload: Buffer.from(frame).toString("base64"), contentTopic: topic, ephemeral: false });
       if (r.code === 200 && r.d && typeof r.d.requestId === "string") return { sent: true };
-      return r.code === 0 || r.code === 200 || (r.code >= 500 && r.code !== 503) ? { sent: null } : { sent: false, error: "The messaging node didn't take it (" + r.code + ")." };
+      // surely not sent only where the node refuses before it hands anything on; a 503 can be an error in the middle of the send
+      return ![400, 404, 413, 429].includes(r.code) ? { sent: null } : { sent: false, error: "The messaging node didn't take it (" + r.code + ")." };
     },
     async read() {
       await subscribed();
@@ -138,22 +146,45 @@ const core = new Remote({
 });
 const payment = id => (S.remote && S.remote.sends || []).find(s => s.id === id);
 const shown = s => ({ id: s.id, to: s.to, amount: s.amount, state: s.state, ...(s.tx ? { tx: s.tx } : {}), ...(s.error ? { error: s.error } : {}) });
-let printed = false;
-/** The six digits, once the computer's check has come: printed is this phone's "on the screen", so it also confirms. */
+/** The terminal, also when standard input is something else; null without one. */
+let tty; const terminal = () => { if (tty === undefined) try { tty = openSync("/dev/tty", "r+"); } catch { tty = null; } return tty; };
+let printed = false, compared = false;
+/** The six digits, once the computer's check has come: printed, and compared by the person (or --yes-same-code). */
 async function digits() {
   const w = core.view().waiting; if (!w || !w.code) return;
-  if (!printed) { printed = true; say({ event: "code", code: w.code }); }
-  if (w.allowed) { if (await core.confirm() && cmd === "listen") say({ event: "paired", ...core.view().link }); } else await core.codeShown();
+  if (!printed) {
+    printed = true; say({ event: "code", code: w.code });
+    if (yes || w.same) compared = true;
+    else if (terminal() === null) say({ event: "not_compared", note: "no terminal to ask on: compare the digits, then run listen --yes-same-code" });
+    else {
+      writeSync(tty, "Does the computer show " + w.code.slice(0, 3) + " " + w.code.slice(3) + "? Type yes or no: ");
+      createInterface({ input: new ReadStream(tty) }).on("line", l => {
+        const t = l.trim().toLowerCase();
+        if (["y", "yes"].includes(t)) compared = true; else if (["n", "no"].includes(t)) compared = null; else writeSync(tty, "Type yes or no: ");
+      });
+    }
+  }
+  if (compared === null) { await core.cancel(); say({ event: "cancelled", note: "not the same code" }); end(1); }
+  if (compared && !w.same && await core.confirm()) say({ event: "same_code" });
 }
+/** Takes in what came. Returns how many frames there were. */
+async function take() {
+  const frames = await net.read();
+  for (const f of frames) {
+    const what = f[0] === 0x10 ? await core.receive(f) : ""; net.done(1);
+    if (cmd === "listen" && what) { const v = core.view(); say({ event: what, link: v.link, ...(what === "res" ? { balances: v.balances, payments: S.remote.sends.map(shown) } : {}) }); }
+  }
+  return frames.length;
+}
+/** Before a request: what waits already, such as the computer's newest permissions. */
+async function readFirst() { for (let i = 0; i < 5 && await take(); i++); }
 /** Reads what came in and lets time do its part, until `over()` or the wait is up. */
 async function follow(over, ms = WAIT) {
   for (const until = Date.now() + ms; ; await sleep(kind === "files" ? 200 : 1000)) {
-    const frames = await net.read();
-    for (const f of frames) {
-      const what = f[0] === 0x10 ? await core.receive(f) : ""; net.done(1);
-      if (cmd === "listen" && what) { const v = core.view(); say({ event: what, link: v.link, ...(what === "res" ? { balances: v.balances, payments: S.remote.sends.map(shown) } : {}) }); }
-    }
+    const was = core.view().link;
+    await take();
     if (cmd === "pair" || cmd === "listen") await digits();
+    if (cmd === "listen" && !was && core.view().link) say({ event: "paired", ...core.view().link });
     await core.tick();
     if (over()) return true;
     if (Date.now() >= until) return false;
@@ -163,6 +194,7 @@ async function follow(over, ms = WAIT) {
 try {
   await net.start();
   if (cmd === "pair") {
+    if (!yes && WAIT && terminal() === null) stop("no terminal to ask on whether the computer shows the same code: use --yes-same-code");
     const got = core.scan(rest[0] === "-" ? readFileSync(0, "utf8") : rest[0]);
     const id = await core.connect(opt.name);
     say({ event: "waiting", id, computer: got.key });
@@ -173,6 +205,7 @@ try {
     if (v.waiting) await core.cancel();
     say({ event: v.waiting || v.note === "timeout" ? "timeout" : "refused" }); end(v.note === "refused" ? 1 : 2);
   } else if (cmd === "accounts") {
+    await readFirst();
     const id = await core.accounts();
     if (!id) stop("asked less than a minute ago and not answered yet");
     say({ event: "asked", id });
@@ -183,6 +216,7 @@ try {
   } else if (cmd === "send" || cmd === "status") {
     let id = rest[0], at = 0;
     if (cmd === "send") {
+      await readFirst();
       const old = core.view().send; if (old) await core.dismiss(old.id);       // (one still under way stays, and refuses this)
       id = await core.send(rest[0], rest[1]);
       say({ event: "asked", id });

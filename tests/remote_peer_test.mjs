@@ -24,10 +24,17 @@ async function fileComputer(on) {
 for (const kind of ["files", "waku-rest"]) {
   const state = join(dir, kind + ".json"), transport = kind === "files" ? "files:" + join(dir, "net") : "waku-rest:http://127.0.0.1:" + NODES[0];
   let output = "";
-  const run = (args, input) => new Promise(done => {
-    const p = spawn(process.execPath, [join(here, "../tools/remote-peer.mjs"), ...args, "--state", state, "--transport", transport], { stdio: ["pipe", "pipe", "pipe"] });
+  const run = (args, input) => new Promise(done => {                // (detached: no terminal, wherever this test runs)
+    const p = spawn(process.execPath, [join(here, "../tools/remote-peer.mjs"), ...args, "--state", state, "--transport", transport], { stdio: ["pipe", "pipe", "pipe"], detached: true });
     let out = "", err = ""; p.stdout.on("data", d => out += d); p.stderr.on("data", d => err += d); p.stdin.end(input || "");
     p.on("exit", code => { output += out + err; done({ code, err, lines: out.trim().split("\n").filter(Boolean).map(l => JSON.parse(l)) }); });
+  });
+  /** The same on a terminal of its own (python's pty). Waits for the question, looks a second if it connected by itself, then types. */
+  const onTerminal = (args, question, answer) => new Promise(done => {
+    const p = spawn("python3", ["-c", "import pty,sys,os; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))", process.execPath, join(here, "../tools/remote-peer.mjs"), ...args, "--state", state, "--transport", transport], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+    let out = "", asked = false, before = null;
+    p.stdout.on("data", async d => { out += d; if (asked || !question.test(out)) return; asked = true; await sleep(1000); before = !!JSON.parse(readFileSync(state, "utf8")).remote.link; p.stdin.write(answer + "\n"); });
+    p.on("exit", code => { output += out; done({ code, asked, before, out }); });
   });
   let mode = "accept";
   const on = async (b, pc) => {
@@ -46,24 +53,37 @@ for (const kind of ["files", "waku-rest"]) {
   r = await run(["accounts"]); ok(kind + ": nothing before pairing", r.code === 1 && /isn't connected/.test(r.lines[0].error), r);
   r = await run(["pair", "msg:" + "ab".repeat(32)]); ok(kind + ": another code is refused", r.code === 1 && r.lines[0].event === "error", r);
   mode = "refuse"; let qr = pc.offer(); secrets.push(qr);
-  r = await run(["pair", qr]); ok(kind + ": refused on the computer", r.code === 1 && r.lines.at(-1).event === "refused", r);
+  r = await run(["pair", qr]); ok(kind + ": no terminal and no --yes-same-code: not even started", r.code === 1 && /--yes-same-code/.test(r.lines[0].error) && r.lines.length === 1 && !pc.got.length, r);
+  r = await run(["pair", qr, "--yes-same-code"]); ok(kind + ": refused on the computer", r.code === 1 && r.lines.at(-1).event === "refused", r);
   mode = "silent"; qr = pc.offer(); secrets.push(qr);
-  r = await run(["pair", qr, "--wait", "1"]); ok(kind + ": not answered", r.code === 2 && r.lines.at(-1).event === "timeout", r);
+  r = await run(["pair", qr, "--wait", "1", "--yes-same-code"]); ok(kind + ": not answered", r.code === 2 && r.lines.at(-1).event === "timeout", r);
   await sleep(700); ok(kind + ": and the computer hears that it is off", pc.got.at(-1).t === "unpair", pc.got.at(-1));
   mode = "accept"; qr = pc.offer(); secrets.push(qr);
-  r = await run(["pair", "-", "--name", "Pixel"], qr + "\n");
-  ok(kind + ": paired, with the computer's code", r.code === 0 && r.lines[0].event === "waiting" && !r.lines[0].code && r.lines[1].event === "code" && r.lines[1].code === pc.code() && r.lines[2].event === "paired" && r.lines[2].name === "Mac mini" && pc.got.findLast(b => b.t === "pair.request").name === "Pixel", r);
+  r = await run(["pair", "-", "--name", "Pixel", "--yes-same-code"], qr + "\n");
+  ok(kind + ": paired, with the computer's code", r.code === 0 && r.lines[0].event === "waiting" && !r.lines[0].code && r.lines[1].event === "code" && r.lines[1].code === pc.code() && r.lines[2].event === "same_code" && r.lines[3].event === "paired" && r.lines[3].name === "Mac mini" && pc.got.findLast(b => b.t === "pair.request").name === "Pixel", r);
   if (kind === "files") {                       // a pairing left waiting is finished by listen
     await run(["unpair"]); mode = "silent"; qr = pc.offer(); secrets.push(qr);
     r = await run(["pair", qr, "--wait", "0"]); ok("files: pair, not waited for", r.code === 2 && r.lines.length === 1 && r.lines[0].event === "waiting", r);
     await sleep(500); await pc.accept();        // (the check and the accept are both there before anybody looks)
-    r = await run(["listen", "--wait", "2"]);
+    r = await run(["listen", "--wait", "1"]);
+    ok("files: listen without a terminal prints the code and connects nothing", r.lines.some(l => l.event === "code" && l.code === pc.code()) && r.lines.at(-1).event === "not_compared", r);
+    r = await run(["listen", "--wait", "2", "--yes-same-code"]);
     ok("files: listen prints the code, then connects", r.lines.some(l => l.event === "code" && l.code === pc.code()) && r.lines.at(-1).event === "paired", r);
+  }
+  if (kind === "files") for (const answer of ["no", "yes"]) {      // asked on the terminal, with the pairing code on the arguments
+    await run(["unpair"]); mode = "accept"; qr = pc.offer(); secrets.push(qr);
+    r = await onTerminal(["pair", qr, "--wait", "30"], /Does the computer show (\d{3}) (\d{3})\?/, answer);
+    const linked = !!JSON.parse(readFileSync(state, "utf8")).remote.link; await sleep(300);
+    ok("files: the person says " + answer + " on the terminal", r.asked && r.before === false && (answer === "yes" ? r.code === 0 && linked : r.code === 1 && !linked && pc.got.at(-1).t === "unpair"), r);
   }
   secrets.push(JSON.parse(readFileSync(state, "utf8")).remote.link.key);
   r = await run(["accounts"]); ok(kind + ": accounts", r.code === 0 && r.lines.at(-1).accounts[0].balance === "1000", r);
-  mode = "pay"; r = await run(["send", "alice", "1,000"]);
-  ok(kind + ": a payment to its end", r.code === 0 && r.lines.at(-1).state === "done" && r.lines.at(-1).tx === "ab".repeat(32) && pc.last("send").args.amount === "1000", r);
+  // what waits is read first: paused in the state file, resumed since; and the other way round
+  const asks = () => pc.got.filter(b => b.t === "req").length;
+  await pc.perms(true, true, true); await sleep(300); r = await run(["accounts"]); ok(kind + ": paused meanwhile: known before asking", r.code === 1 && /paused/.test(r.lines[0].error) && asks() === 1, r);
+  r = await run(["send", "alice", "1"]); ok(kind + ": (and still)", r.code === 1 && /paused/.test(r.lines[0].error) && asks() === 1, r);
+  await pc.perms(true, true); await sleep(300); mode = "pay"; r = await run(["send", "alice", "1,000"]);
+  ok(kind + ": resumed meanwhile: a payment to its end", r.code === 0 && r.lines.at(-1).state === "done" && r.lines.at(-1).tx === "ab".repeat(32) && pc.last("send").args.amount === "1000", r);
   mode = "reject"; r = await run(["send", "alice", "5"]); ok(kind + ": rejected", r.code === 1 && r.lines.at(-1).state === "rejected", r);
   mode = "silent"; r = await run(["send", "bob", "5", "--wait", "0"]); const id = r.lines[0].id;
   ok(kind + ": sent, not waited for", r.code === 2 && id && r.lines.at(-1).event === "sent_not_waiting", r);
