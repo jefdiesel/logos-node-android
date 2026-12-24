@@ -430,8 +430,8 @@ check("no name linked yet: no name card on Messages home", !(await text("#mg-hom
 
 // ---- Settings: a home list of groups in a fixed order, each opening its own page; Back goes up one level ----
 // main Settings (Jef 2026-12-09): Messages settings and Names (Wallet settings) are the pages' own settings now
-const GROUPS = [["conn", "Connections"], ["node", "Node"], ["net", "Network"], ["sec", "Security"], ["bk", "Backup & restore"], ["upd", "Updates"], ["look", "Appearance"], ["about", "About"]];
-const ANDROID_ONLY = new Set(["conn", "net"]); // only inside the Android app (Connections with its bridge; the LEZ 0.4 network)
+const GROUPS = [["conn", "Connections"], ["node", "Node"], ["net", "Network"], ["remote", "Your computer"], ["sec", "Security"], ["bk", "Backup & restore"], ["upd", "Updates"], ["look", "Appearance"], ["about", "About"]];
+const ANDROID_ONLY = new Set(["conn", "net", "remote"]); // only inside the Android app (Connections with its bridge; the LEZ 0.4 network; Your computer with its scanner)
 const LINUX_GROUPS = GROUPS.filter(g => !ANDROID_ONLY.has(g[0]));
 // Everything Settings had in 0.9.7, by id, and the group page it now lives on. `show`: on screen whenever that page is
 // (the rest come and go with the state: fingerprint on or off, an update available, a file picked...).
