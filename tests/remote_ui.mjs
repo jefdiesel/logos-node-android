@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { world, app, check, until, sleep, procs, stopAll } from "./chat_world.mjs";
 import { wakuComputer } from "./remote_computer.mjs";
+import { inboxTopic, publicKeyOf } from "../app/messages/msg-crypto.js";
 import { noGreenOrBlue } from "./hue_check.mjs";
 import { aaContrast } from "./contrast_check.mjs";
 
@@ -66,6 +67,13 @@ async function look(name) {
   check(`${name}: 44 px controls, left aligned, nothing sideways, no ".lez"`, bad.length === 0, bad);
 }
 await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__scans = []; window.LogosAndroid = { scanQr() { __scans.push(''); }, scanQrFor(p) { __scans.push(p); }, setTheme() {} };" });
+// the page's clock can be put forward (__ahead, kept over a reload), and what the server says waits in the inbox replaced:
+// "none" (the page doesn't see what came), "flood" (more than one page of junk, every time)
+await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `{ const now = Date.now.bind(Date), f = window.fetch.bind(window);
+  Date.now = () => { try { return now() + Number(sessionStorage.getItem("ahead") || 0); } catch { return now(); } };
+  window.fetch = async (u, o) => { if (String(u) !== "/api/messages/remote/inbox" || !window.__inbox) return f(u, o);
+    return new Response(JSON.stringify({ frames: window.__inbox === "flood" ? Array.from({ length: 45 }, (_, i) => ({ n: 1e6 + i, payload: btoa("x".repeat(585)) })) : [] }), { status: 200, headers: { "Content-Type": "application/json" } }); }; }` });
+const ahead = ms => js(`sessionStorage.setItem("ahead", String(Number(sessionStorage.getItem("ahead") || 0) + ${ms})); true`);
 const scan = async (sel, t) => { await click(sel); const busy = await text(sel); await js(`window.logosScanned(${Q(t)}); true`); return busy; };
 const openPage = async () => { await cdp("Page.navigate", { url: A.base + "/" }); await sleep(300); await js(`sessionStorage.setItem("session", ${Q(A.session)}); true`); await cdp("Page.navigate", { url: A.base + "/" });
   await waitFor("the wallet is open", () => js(`document.readyState === "complete" && !document.getElementById("v-open").hidden && !!document.getElementById("s-remote")`)); };
@@ -104,7 +112,10 @@ check("(none on the screen)", !await vis("#rm-digits") && !await vis("#rm-same")
 await pc.check();
 await says("the check came: both show the same six digits", "#rm-digits", new RegExp("^" + pc.code().slice(0, 3) + "\\s" + pc.code().slice(3) + "$"));
 await says("it says to check them", "#rm-code-n", /Check that your computer shows the same code/);
-await look("code");
+check("and asks if it is the same", /Is it the same code\?/.test(await text("#rm-code-h")) && await vis("#rm-same")); await look("code");
+await click("#rm-same"); await says("tapped: it waits for the computer, the digits stay", "#rm-code-h", /^Waiting for your computer/);
+check("and says what to do there", /Now allow this phone on the computer/.test(await text("#rm-code-n")) && !await vis("#rm-same") && await vis("#rm-digits") && await vis("#rm-stop")); await look("same code tapped");
+await openPage(); await openRemote(); await says("the same after a reload", "#rm-code-n", /Now allow this phone on the computer/);
 await pc.refuse(); await says("refused", "#rm-note", /said no/); await look("refused");
 
 // ---- connected ----
@@ -124,10 +135,20 @@ await click("#rm-same");
 await says("connected, with the computer's name cleaned", "#rm-pc", /^Connected to Mac mini$/);
 await says("the balances come by themselves", "#rm-rows", /1,234,567 LEZ[\s\S]*Not read yet/);
 check("a label is text, never markup", /Main <b>x<\/b>/.test(await text("#rm-rows")) && await js(`!document.querySelector("#rm-rows b")`));
-await look("connected");
+await says("with the time it asked and the network", "#rm-bal-n", /Asked your computer at \d{1,2}:\d\d [AP]M\. Network: test\./);
+check("Refresh waits a minute", (await text("#rm-refresh")) === "Wait a minute to refresh again" && await js(`document.getElementById("rm-refresh").disabled`)); await look("connected");
+await ahead(61000); await waitFor("then it is there again", async () => (await text("#rm-refresh")) === "Refresh");
 answers.accounts = (b, c) => c.res(b.id, "refused", { error: "too_many" });
 await click("#rm-refresh"); check("Refresh answers at once", /Asking/.test(await text("#rm-refresh")));
 await says("an unanswerable refresh says why", "#rm-bal-m", /Too many requests/);
+// what came while the page wasn't looking is read before a request, not after it
+await ahead(61000); await waitFor("Refresh again", async () => (await text("#rm-refresh")) === "Refresh");
+const hold = async () => { await js(`window.__inbox = "none"; true`); await sleep(500); }, waits = () => until("the server has it", async () => (await A.call("/api/messages/remote/inbox")).d.frames.length > 0);
+const reqs = () => pc.got.filter(b => b.t === "req").length;
+await hold(); await pc.perms(true, true, true); await waits(); let asked = reqs();
+await js(`window.__inbox = ""; document.getElementById("rm-refresh").click(); true`); await says("paused meanwhile: Refresh reads that first", "#rm-perms", /Paused on the computer/);
+await sleep(700); check("and asks nothing", reqs() === asked);
+await pc.perms(true, true); await waitFor("resumed", () => vis("#rm-ask"));
 await js(`document.getElementById("b-eye").click(); true`);
 await says("hidden balances are hidden here too", "#rm-rows", /••••/); await js(`document.getElementById("b-eye").click(); true`);
 
@@ -140,10 +161,16 @@ await scan("#rm-to-scan", qr); await says("a computer's code isn't somebody to p
 await scan("#rm-to-scan", ACCT + " 00" + "ab".repeat(32)); check("an account's Receive code is", (await js(`document.getElementById("rm-to").value`)).startsWith("Public/" + ACCT));
 await ask("alice", "1,000"); await says("Review", "#rm-q", /send 1,000 LEZ to alice\?/); check("no warning for a name that is there", (await text("#rm-q-w")) === "");
 await look("review");
+await hold(); await pc.perms(true, false); await waits(); asked = reqs();
+await js(`window.__inbox = ""; document.getElementById("rm-go").click(); true`); await waitFor("not allowed any more: Ask to send reads that first", async () => !await vis("#rm-ask")); await sleep(700); check("and asks for nothing", reqs() === asked);
+await pc.perms(true, true); await waitFor("allowed again: the question is still there", () => vis("#rm-go"));
 await click("#rm-go"); await waitFor("the computer is asked", () => pc.last("send"));
 const s1 = pc.last("send"); check("for exactly that", s1.args.to === "alice" && s1.args.amount === "1000" && s1.args.asset === "LEZ", s1);
 await says("asking", "#rm-st", /Asking your computer/);
 await pc.res(s1.id, "pending"); await says("waiting for the approval", "#rm-st", /Approve it on your computer/); await look("approve");
+// more frames waiting than one look reads, every time: time still does its part
+await js(`window.__inbox = "flood"; true`); await sleep(5000); check("(no question about it yet)", !pc.last("status")); await ahead(61000);
+await waitFor("asked about the payment, with the inbox always full", () => pc.last("status"), 15000); await js(`window.__inbox = ""; true`);
 check("no way to ask again meanwhile", !await vis("#rm-ask") && !await vis("#rm-ok"));
 
 // ---- a lock and a reload in the middle ----
@@ -184,9 +211,23 @@ await waitFor("Disconnect asks first", async () => /Disconnect from Mac mini\?/.
 await js(`[...document.querySelectorAll(".sheet button")].find(b => b.textContent === "Cancel").click(); true`); await sleep(300); check("Cancel keeps it", await vis("#rm-unpair") && pc.got.at(-1).t !== "unpair");
 await click("#rm-unpair"); await js(`[...document.querySelectorAll(".sheet button")].find(b => b.textContent === "Disconnect").click(); true`);
 await waitFor("disconnected", () => vis("#rm-scan")); await waitFor("and the computer is told", () => pc.got.at(-1).t === "unpair");
-await scan("#rm-scan", pc.offer()); await click("#rm-yes"); await says("the digits by themselves", "#rm-digits", /^\d{3}\s\d{3}$/);
-await sleep(500); await pc.accept(); await says("connected again, in the usual order without another tap", "#rm-pc", /Connected to/);
-await pc.send({ t: "unpair" }); await says("the computer can end it too", "#rm-note", /disconnected this phone/);
+const again = async () => { await scan("#rm-scan", pc.offer()); await click("#rm-yes"); await says("the digits", "#rm-digits", new RegExp("^\\d{3}\\s\\d{3}$")); };
+await again(); await sleep(500); await pc.accept(); await until("the accept is read", async () => (await A.call("/api/messages/remote/inbox")).d.frames.length === 0); await sleep(4500);
+check("allowed after the digits showed: still not without the tap", await vis("#rm-same") && !await vis("#rm-pc")); await click("#rm-same"); await says("connected again", "#rm-pc", /Connected to/);
+await pc.send({ t: "unpair" }); await says("the computer can end it too", "#rm-note", /^Your computer disconnected this phone\.$/);
+// with a payment open
+await again(); await click("#rm-same"); await says("tapped first", "#rm-code-h", /^Waiting/); await pc.accept(); await says("connected by the accept", "#rm-pc", /Connected to/);
+answers.status = null; await ask("alice", "7"); await waitFor("Review (7)", () => vis("#rm-go")); await click("#rm-go"); await waitFor("asked (7)", () => pc.last("send").args.amount === "7"); const s7 = pc.last("send").id;
+await pc.res(s7, "running"); await says("on its way", "#rm-st", /Approved/); await pc.send({ t: "unpair" });
+await says("disconnected with a payment open: said plainly", "#rm-note", /A payment you asked for may still have gone out\. Check on your computer\./); check("once, not twice", !await vis("#rm-left")); await look("disconnected with a payment open");
+// another computer: the payment is no hindrance there, and isn't forgotten
+const first = { secret: pc.secret, pub: pc.pub, topic: pc.topic }, listen = () => fetch(`http://127.0.0.1:${w.NODES[1]}/messaging/v1/subscriptions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify([pc.topic]) });
+pc.secret = crypto.getRandomValues(new Uint8Array(32)); pc.pub = publicKeyOf(pc.secret); pc.topic = inboxTopic(pc.pub); await listen();
+await again(); await click("#rm-same"); await pc.accept({ read: false, ask: true }, "Laptop"); await says("another computer", "#rm-pc", /Connected to Laptop/);
+await says("says what the first one still has open", "#rm-left2", /You asked Mac mini to send 7 LEZ to alice\. This phone doesn't know how it ended/); check("and can ask this one", await vis("#rm-ask") && !await vis("#rm-sent")); await look("another computer");
+await pc.send({ t: "unpair" }); await says("ended there", "#rm-note", /^Your computer disconnected this phone\.$/); check("still said", await vis("#rm-left"));
+Object.assign(pc, first); answers.status = (b, c) => c.res(b.id, "done", { value: { tx: "ef".repeat(32) } });
+await again(); await click("#rm-same"); await pc.accept(); await says("the first one again: it goes on, to its end", "#rm-st", /Sent/, 30000); check("asked about, never sent again", pc.last("status").args.id === s7 && pc.last("send").id === s7 && !await vis("#rm-left2"));
 
 const kept = readdirSync(A.data).filter(f => /\.(json|log)$/.test(f)).map(f => readFileSync(join(A.data, f), "utf8")).join("\n");
 check("the server's files hold no link key, no name and no code", !kept.includes(Buffer.from(pc.link).toString("hex")) && !kept.includes("Mac mini") && !kept.includes("names-pair"));

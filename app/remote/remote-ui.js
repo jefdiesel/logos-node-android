@@ -14,6 +14,7 @@ const HTML = `
   </div>
   <div class="card" id="rm-idle" hidden>
     <p class="msg warn" id="rm-note" role="status" style="margin:0 0 12px" hidden></p>
+    <p class="msg warn" id="rm-left" style="margin:0 0 12px;overflow-wrap:anywhere" hidden></p>
     <p style="margin:0">See your balances from Names on your computer, and ask it to send. You approve each payment on the computer.</p>
     <p class="note">On the computer, open Names and choose to connect a phone. It shows a code. Scan it here.</p>
     <button type="button" class="primary" id="rm-scan">Connect</button>
@@ -36,6 +37,7 @@ const HTML = `
     <div class="card">
       <h3 style="margin-top:0;overflow-wrap:anywhere" id="rm-pc"></h3>
       <p class="note" style="margin-top:4px" id="rm-perms"></p>
+      <p class="msg warn" id="rm-left2" style="overflow-wrap:anywhere" hidden></p>
     </div>
     <div class="card" id="rm-sent" hidden>
       <h3 style="margin-top:0">Your request</h3>
@@ -75,6 +77,7 @@ const NOTES = {
   refused: "Your computer said no, so this phone isn't connected.",
   timeout: "Your computer didn't answer, so this phone isn't connected. Open Names on it and make a new code.",
   ended: "Your computer disconnected this phone.",
+  ended_send: "Your computer disconnected this phone. A payment you asked for may still have gone out. Check on your computer.",
 };
 const READ_WORDS = {
   late: "Your computer didn't answer. Is Names open on it?",
@@ -84,6 +87,7 @@ const READ_WORDS = {
   too_many: "Too many requests. Wait a while, then try again.",
 };
 const PAGE = 40;                          // frames read in one go
+const TICK = 60000;                       // time does its part at least this often, however many frames wait
 
 /** The app's encrypted saved chats as remote-core.js's storage: one part of them, `remote`, always replaced whole. */
 export function chatStorage(chat) {
@@ -115,14 +119,14 @@ export function remoteUi(deps) {
   const { $, el, api, bgApi, unlocked, session, startScan, parseScan, SCAN, lockedNow, confirmSheet } = deps;
   const box = el("section", { id: "s-remote", hidden: true });
   box.setAttribute("aria-labelledby", "h-s-remote"); box.innerHTML = HTML;
-  let core = null, forChat = null, busy = false, pend = null, doing = "";
+  let core = null, forChat = null, looking = null, ticked = 0, pend = null, doing = "";
   const ready = () => { const { chat } = session(); return !!(unlocked() && chat && chat.ready && chat.storeOk); };
   /** The model of the chats loaded now; null while they aren't. */
   function model() {
     const { chat, me } = session();
     if (!ready()) return null;
     if (forChat !== chat) {
-      forChat = chat;
+      forChat = chat; ticked = Date.now();
       core = new Remote({ me: { secret: me.secret }, storage: chatStorage(chat), transport: async (topic, frame, bg) => {
         const r = await (bg ? bgApi : api)("/api/messages/remote/send", { topic, payload: b64(frame) });
         if (r.ok) return { sent: true };
@@ -135,6 +139,8 @@ export function remoteUi(deps) {
   const here = () => !$("page-settings").hidden && !!$("st-remote") && !$("st-remote").hidden;
   const say = (id, text, cls = "") => { const m = $(id); m.className = "msg" + (cls ? " " + cls : ""); if (m.textContent !== text) m.textContent = text; };
   const set = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+  /** "3:41 PM", with the day when it isn't today. */
+  const when = t => { const d = new Date(t), time = { hour: "numeric", minute: "2-digit" }; return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], time) : d.toLocaleString([], { month: "short", day: "numeric", ...time }); };
   const lez = n => BigInt(n).toLocaleString("en-US") + " LEZ";
 
   function draw() {
@@ -153,17 +159,18 @@ export function remoteUi(deps) {
     line.className = "msg " + (bad && !/…$/.test(bad) ? "bad" : "");
     if (!v) return;
     $("rm-note").hidden = !NOTES[v.note]; set("rm-note", NOTES[v.note] || "");
+    const e = v.note === "ended_send" ? null : v.elsewhere;                    // (that note says it already)
+    for (const id of ["rm-left", "rm-left2"]) { $(id).hidden = !e; set(id, e ? "You asked " + e.name + " to send " + lez(e.amount) + " to " + e.who + ". This phone doesn't know how it ended. Check on that computer, or connect to it again." : ""); }
     if (v.offer || v.waiting) {
-      const w = !!v.waiting, code = w ? v.waiting.code : "", allowed = w && v.waiting.allowed;
+      const w = !!v.waiting, code = w ? v.waiting.code : "", same = w && v.waiting.same;
       $("rm-digits").hidden = !code; set("rm-digits", code ? code.slice(0, 3) + " " + code.slice(3) : "");
       if (code) $("rm-digits").setAttribute("aria-label", [...code].join(" ")); else $("rm-digits").removeAttribute("aria-label");
-      set("rm-code-h", !w ? "Connect to this computer?" : code ? "Is it the same code?" : "Waiting for your computer…");
+      set("rm-code-h", !w ? "Connect to this computer?" : code && !same ? "Is it the same code?" : "Waiting for your computer…");
       set("rm-code-n", !w ? "Tap Connect. Then both screens show a code to compare."
         : !code ? "This can take a minute or more. Keep Names open on the computer. A code shows here next."
-        : allowed ? "Check that your computer shows the same code. If it is different, tap Cancel."
-        : "Check that your computer shows the same code, then allow this phone there. If it is different, tap Cancel.");
-      $("rm-same").hidden = !allowed;
-      if (code && !allowed && document.visibilityState === "visible") c.codeShown().catch(() => {});
+        : same ? "Now allow this phone on the computer. This can take a minute or more after that."
+        : "Check that your computer shows the same code. If it is different, tap Cancel.");
+      $("rm-same").hidden = !code || same;
       $("rm-confirm").hidden = w; $("rm-wait").hidden = !w;
       if (v.offer) set("rm-key", v.offer.key);
     }
@@ -184,8 +191,9 @@ export function remoteUi(deps) {
     }
     const waiting = v.reading && Date.now() - v.reading < 90000;
     set("rm-bal-n", !b ? (waiting ? "Asking your computer… This can take a minute or more." : "") : !b.list.length ? "No accounts are shared with this phone. Choose them on the computer."
-      : (b.list.some(a => a.balance === null) ? "Some aren't read yet: refresh in a moment. " : "") + "From your computer at " + new Date(b.got).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + ".");
-    $("rm-refresh").disabled = !!waiting || doing === "read"; set("rm-refresh", waiting || doing === "read" ? "Asking…" : "Refresh");
+      : (b.list.some(a => a.balance === null) ? "Some aren't read yet: refresh in a minute. " : "") + "Asked your computer at " + when(b.at) + "." + (b.network ? " Network: " + b.network + "." : ""));
+    $("rm-refresh").disabled = !!waiting || doing === "read" || !!v.readWait;
+    set("rm-refresh", waiting || doing === "read" ? "Asking…" : v.readWait === "read_hour" ? "Wait a while to refresh again" : v.readWait ? "Wait a minute to refresh again" : "Refresh");
     if (!waiting && doing !== "read" && (v.readError || !$("rm-bal-m").dataset.own)) { say("rm-bal-m", v.readError ? READ_WORDS[v.readError] || "Your computer couldn't read them. Try again." : "", v.readError ? "bad" : ""); delete $("rm-bal-m").dataset.own; }
     const s = v.send;
     $("rm-sent").hidden = !s;
@@ -259,6 +267,7 @@ export function remoteUi(deps) {
     $("rm-back").addEventListener("click", () => { step(1); say("rm-ask-m", ""); });
     $("rm-go").addEventListener("click", () => press("rm-go", "Asking…", "rm-ask-m", async () => {
       const p = pend; if (!p) return;
+      await catchUp();
       await need().send(p.to, p.amount);
       step(1); $("rm-to").value = $("rm-amt").value = ""; window.scrollTo(0, 0);      // (the request shows at the top)
     }));
@@ -267,7 +276,7 @@ export function remoteUi(deps) {
   async function read(bg) {
     if (doing) return;
     doing = "read"; delete $("rm-bal-m").dataset.own; say("rm-bal-m", ""); draw();
-    try { await need().accounts(bg); }
+    try { if (!bg) { need(); await catchUp(); } await need().accounts(bg); }
     catch (e) { if (e.status === 401) return lockedNow(); if (!bg) { say("rm-bal-m", e.message, "bad"); $("rm-bal-m").dataset.own = "1"; } }
     finally { doing = ""; draw(); }
   }
@@ -279,22 +288,29 @@ export function remoteUi(deps) {
   }
 
   let auto = 0;
-  /** Reads the frames that came in, then lets time do its part. Part of the page's own refresh; never the user. */
-  async function sync() {
-    const c = model();
-    if (!c || busy) return draw();
-    busy = true;
+  /** Reads the frames that came in, then lets time do its part. Part of the page's own refresh; never the user. True when more wait. */
+  function sync() { return looking || (looking = look().finally(() => { looking = null; draw(); })); }
+  /**
+   * Before a request the person makes: what waits already is read first, so it goes by what the computer allows now, not by
+   * what it allowed when this page was last open. Not without end: somebody may be filling the inbox.
+   */
+  async function catchUp() { await looking; for (let i = 0; i < 10 && await sync(); i++); }
+  async function look() {
+    const c = model(); let more = false;
+    if (!c) return more;
     try {
       const r = await bgApi("/api/messages/remote/inbox"), got = r.ok && Array.isArray(r.data.frames) ? r.data.frames : null;
       const ids = [];
-      try { for (const f of (got || []).slice(0, PAGE)) { if (model() !== c) return; await c.receive(unb64(f.payload)); ids.push(f.n); } }
+      try { for (const f of (got || []).slice(0, PAGE)) { if (model() !== c) return false; await c.receive(unb64(f.payload)); ids.push(f.n); } }
       finally { if (ids.length && model() === c) await bgApi("/api/messages/remote/done", { ids }); }
-      if (got && got.length <= PAGE && model() === c) await c.tick();
+      if (!got || model() !== c) return more;
+      more = got.length > PAGE;
+      if (!more || Date.now() - ticked >= TICK) { ticked = Date.now(); await c.tick(); }
       // the first balances come by themselves, once the screen shows
       const v = c.view();
       if (here() && v.link && v.link.read && !v.link.paused && !v.balances && !v.reading && !v.readError && Date.now() - auto > 60000) { auto = Date.now(); await read(true); }
     } catch (e) { if (e.status === 401) lockedNow(); }     // (a frame that couldn't be saved stays, for the next time)
-    finally { busy = false; draw(); }
+    return more;
   }
   /** The wallet locked: nothing of it stays in the page. */
   function forget() {
@@ -303,7 +319,7 @@ export function remoteUi(deps) {
     step(1); box.hidden = true;
     for (const id of ["rm-off", "rm-idle", "rm-code", "rm-linked"]) $(id).hidden = true;
     for (const id of ["rm-to", "rm-amt", "rm-name"]) $(id).value = "";
-    for (const id of ["rm-digits", "rm-key", "rm-pc", "rm-perms", "rm-rows", "rm-bal-n", "rm-q", "rm-q-to", "rm-q-w", "rm-st", "rm-st-n", "rm-tx", "rm-note", "rm-idle-m", "rm-code-m", "rm-pc-m", "rm-bal-m", "rm-ask-m"]) $(id).textContent = "";
+    for (const id of ["rm-digits", "rm-key", "rm-pc", "rm-perms", "rm-rows", "rm-bal-n", "rm-q", "rm-q-to", "rm-q-w", "rm-st", "rm-st-n", "rm-tx", "rm-note", "rm-left", "rm-left2", "rm-idle-m", "rm-code-m", "rm-pc-m", "rm-bal-m", "rm-ask-m"]) $(id).textContent = "";
     $("rm-digits").removeAttribute("aria-label"); delete $("rm-rows").dataset.key; delete $("rm-bal-m").dataset.own;
   }
   return {

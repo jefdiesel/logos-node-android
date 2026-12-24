@@ -151,17 +151,23 @@ that are approved on the computer. The contract both halves follow is `REMOTE-V1
 (`docs/remote/`); don't change the wire format on one side only. In `app/remote/`:
 
 - `remote-crypto.js`: the frames, the QR offer, the link key and the six digits, pinned by `tests/remote_vectors.json`.
-  The digits need the computer's `pair.check`: none is shown before it, only the first one counts, and an accept never
-  connects before the digits were on the screen (`codeShown`, or `confirm` when the accept came first).
+  The digits need the computer's `pair.check`: none is shown before it, only the first one counts, and nothing connects
+  without the person's "It's the same code" (`confirm`), whichever of it and the accept comes first.
 - `remote-core.js`: everything else without a page (injected storage, transport, clock, random). Rules to keep: a
   payment is saved before its frame goes out and goes out once; after that only `status` is asked; what can't be found
   out is "unknown", never "not sent", with no second try offered; an older `at` never wins; a frame counts only with
-  the link key and the paired computer's key.
-- `remote-ui.js`: the screen, started by `messages.js`. Its state (link key included) is `remote` in the encrypted
+  the link key and the paired computer's key. A payment belongs to the computer it was asked of (`sends[].computer`):
+  only that one is asked about it, can answer for it, or is blocked by it; it goes on when that computer is linked
+  again. `refused` counts only as a payment's first answer. Balance questions: one a minute, 20 an hour, because
+  payments share the computer's 30 an hour with them.
+- `remote-ui.js`: the screen, started by `messages.js`. Refresh and Ask to send read the waiting frames first (`catchUp`). Its state (link key included) is `remote` in the encrypted
   saved chats, so it is also in a wallet backup.
 - `server.py` keeps frames (first byte 0x10) in `inbox["frames"]`, never in `inbox["items"]`: nothing that counts,
   sorts, drops, notifies or backs up messages sees them. Routes: `/api/messages/remote/inbox`, `/done`, `/send`.
+- `POST /api/messages/remote/send` answers `"sent": false` only where the node's code refuses before it hands anything on
+  (400, 404, 413, 429, and the runner's own 503 "busy" on its socket); every other failure is `null`, "nobody knows".
 - `tools/remote-peer.mjs`: the same phone on the command line, to test against a real Basecamp (its top lines say how).
+  Scripts pass `--yes-same-code`; otherwise it asks on the terminal.
 
 ### Android journeys (the real app on the emulator)
 

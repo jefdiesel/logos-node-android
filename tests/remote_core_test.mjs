@@ -21,7 +21,7 @@ function world({ skew = 0 } = {}) {
     update: async fn => { const s = structuredClone(w.saved || {}); if (fn(s) === false) return false; if (w.failSave) throw new Error("disk full"); w.saved = s; w.saves++; return true; },
   };
   w.open = () => new Remote({ me: { secret: w.ph }, storage, now: () => w.t + skew,
-    transport: async (topic, frame, bg) => { assert.equal(topic, inboxTopic(w.pcPub)); w.out.push({ frame, bg, savedThen: structuredClone(w.saved) }); if (w.answer instanceof Error) throw w.answer; return w.answer; } });
+    transport: async (topic, frame, bg) => { assert.ok([w.pcPub, w.pc2Pub].some(k => k && topic === inboxTopic(k))); w.out.push({ frame, topic, bg, savedThen: structuredClone(w.saved) }); if (w.answer instanceof Error) throw w.answer; return w.answer; } });
   w.p = w.open();
   w.offer = (left = 10 * MIN) => { w.secret = rnd(32); return C.encodeOffer({ computer: w.pcPub, secret: w.secret, exp: Math.floor((w.t + left) / 1000) }); };
   w.link = () => C.linkKey(w.secret, w.pcPub, w.phPub);
@@ -30,14 +30,16 @@ function world({ skew = 0 } = {}) {
   w.frame = (body, { psk = w.link(), from = w.pc } = {}) => C.sealFrame({ to: w.phPub, fromSecret: from, psk, body: { v: 1, ...body } });
   w.give = (body, how) => w.p.receive(w.frame(body, how));
   w.nonce = rnd(32); w.code = () => C.pairCode(w.secret, w.pcPub, w.phPub, w.nonce);
-  /** The computer's check, and the digits on the phone's screen. */
-  w.check = async id => { assert.equal(await w.give({ t: "pair.check", re: id, nonce: toHex(w.nonce) }), "check"); assert.equal(await w.p.codeShown(), true); };
+  /** The computer's check, and the person's "It's the same code". */
+  w.check = async id => { assert.equal(await w.give({ t: "pair.check", re: id, nonce: toHex(w.nonce) }), "check"); assert.equal(await w.p.confirm(), true); };
   w.pair = async (perms = { read: true, ask: true }) => {
     w.p.scan(w.offer()); const id = await w.p.connect("Pixel 8"); await w.check(id);
     assert.equal(await w.give({ t: "pair.accept", re: id, name: "Mac mini", perms }), "accept"); return id;
   };
   w.res = (re, at, state, more = {}) => w.give({ t: "res", re, at, ok: ["pending", "running", "done"].includes(state), state, ...more });
   w.send = () => w.p.view().send;
+  /** Another computer from here on; w.swap() again goes back. */
+  w.swap = () => { w.pc2 ||= rnd(32); w.pc2Pub ||= publicKeyOf(w.pc2); [w.pc, w.pc2] = [w.pc2, w.pc]; [w.pcPub, w.pc2Pub] = [w.pc2Pub, w.pcPub]; };
   return w;
 }
 const ACCT = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
@@ -79,7 +81,7 @@ await test("pairing: the request is right, the code comes with the check and mat
   const b = w.read(w.out[0], w.secret).body;
   assert.deepEqual(Object.keys(b), ["v", "t", "id", "iat", "exp", "name"]); assert.equal(b.id, id); assert.equal(b.t, "pair.request"); assert.equal(b.name, "Pixel 8");
   assert.ok(b.exp - b.iat <= LIFE);
-  assert.equal(w.p.view().waiting.code, "", "none while waiting"); assert.equal(await w.p.codeShown(), false);
+  assert.equal(w.p.view().waiting.code, "", "none while waiting"); assert.equal(await w.p.confirm(), false);
   await w.check(id); assert.equal(w.p.view().waiting.code, w.code()); assert.match(w.code(), /^\d{6}$/);
   assert.ok(!JSON.stringify(w.saved).includes(toHex(w.secret)), "not needed any more"); assert.ok(!JSON.stringify(w.p.view()).includes(toHex(w.secret)));
   assert.ok(!JSON.stringify(w.p.view()).includes(toHex(w.link())), "the view holds no key");
@@ -106,24 +108,30 @@ await test("the check: only this computer's, for this request, whole, and only t
   assert.equal(await w.give(ok), "check"); assert.equal(w.p.view().waiting.code, w.code());
   assert.equal(await w.give({ ...ok, nonce: toHex(rnd(32)) }), "", "a second one"); assert.equal(await w.give(ok), "", "the same again");
   w.p = w.open(); assert.equal(await w.give({ ...ok, nonce: toHex(rnd(32)) }), "", "a second one after a restart"); assert.equal(w.p.view().waiting.code, w.code());
-  await w.p.codeShown(); await w.give({ t: "pair.accept", re: id, name: "M", perms: { read: true, ask: true } });
+  await w.p.confirm(); await w.give({ t: "pair.accept", re: id, name: "M", perms: { read: true, ask: true } });
   assert.equal(await w.give({ ...ok, nonce: toHex(rnd(32)) }), "", "or once connected"); assert.ok(w.p.view().link);
 });
 
-await test("allowed before the digits were on the screen: never connected silently, across restarts too", async () => {
+await test("nothing connects without the person's tap, whichever of it and the accept comes first, across restarts too", async () => {
   const w = world(); w.p.scan(w.offer()); const id = await w.p.connect("P"), yes = { t: "pair.accept", re: id, name: "Mac", perms: { read: true, ask: false } };
-  assert.equal(await w.give(yes), "early"); assert.equal(w.p.view().link, null); assert.deepEqual([w.p.view().waiting.code, w.p.view().waiting.allowed], ["", false]);
+  assert.equal(await w.give(yes), "held"); assert.equal(w.p.view().link, null); assert.deepEqual([w.p.view().waiting.code, w.p.view().waiting.allowed], ["", true]);
   assert.equal(await w.p.confirm(), false, "nothing to compare yet"); await code(() => w.p.send("alice", "5"), "not_linked");
   w.p = w.open(); assert.equal(await w.give({ ...yes, perms: { read: true, ask: true } }), "", "the first answer stands");
   assert.equal(await w.give({ t: "pair.check", re: id, nonce: toHex(w.nonce) }), "check", "after a restart the digits can still be made");
-  assert.deepEqual([w.p.view().waiting.code, w.p.view().waiting.allowed, w.p.view().link], [w.code(), true, null]);
-  assert.equal(await w.p.codeShown(), false); assert.equal(w.p.view().link, null, "showing them isn't comparing them");
-  w.p = w.open(); w.t += 60 * MIN; await w.p.tick(); w.t += 2 * MIN; await w.p.tick(); assert.ok(w.p.view().waiting.allowed, "it waits for the person");
+  assert.deepEqual([w.p.view().waiting.code, w.p.view().waiting.same, w.p.view().link], [w.code(), false, null], "showing them isn't comparing them");
+  w.p = w.open(); w.t += 60 * MIN; await w.p.tick(); w.t += 2 * MIN; await w.p.tick(); assert.ok(w.p.view().waiting, "it waits for the person");
   assert.equal(await w.p.confirm(), true); assert.deepEqual([w.p.view().link.name, w.p.view().link.read, w.p.view().link.ask], ["Mac", true, false]); assert.equal(await w.p.confirm(), false);
-  // both in one go, before the screen could show anything
-  const v = world(); v.p.scan(v.offer()); const id2 = await v.p.connect("P"); await v.give({ t: "pair.check", re: id2, nonce: toHex(v.nonce) });
-  assert.equal(await v.give({ ...yes, re: id2 }), "early"); assert.equal(v.p.view().link, null); await v.p.cancel(); assert.deepEqual(v.last(), { v: 1, t: "unpair" }); assert.equal(v.p.view().link, null);
+  // the check first, on the screen a while, then the accept: still not before the tap
+  const v = world(); v.p.scan(v.offer()); const id2 = await v.p.connect("P"); await v.give({ t: "pair.check", re: id2, nonce: toHex(v.nonce) }); v.t += 5000; await v.p.tick();
+  assert.equal(await v.give({ ...yes, re: id2 }), "held"); assert.equal(v.p.view().link, null); await v.p.cancel(); assert.deepEqual(v.last(), { v: 1, t: "unpair" }); assert.equal(v.p.view().link, null);
   assert.equal(await v.give({ ...yes, re: id2 }), "late");
+  // the tap first: it waits for the computer, also after a restart, and gives up as usual
+  for (const answered of [true, false]) {
+    const t = world(); t.p.scan(t.offer()); const id4 = await t.p.connect("P"); await t.check(id4); t.p = t.open();
+    assert.deepEqual([t.p.view().waiting.same, t.p.view().waiting.allowed, t.p.view().link], [true, false, null]);
+    if (answered) { assert.equal(await t.give({ ...yes, re: id4 }), "accept"); assert.ok(t.p.view().link); }
+    else { t.t += 13 * MIN + 1; await t.p.tick(); assert.equal(t.p.view().note, "timeout"); }
+  }
   // allowed, and the check never comes
   const u = world(); u.p.scan(u.offer()); const id3 = await u.p.connect("P"); await u.give({ ...yes, re: id3 });
   u.t += 13 * MIN + 1; await u.p.tick(); assert.equal(u.p.view().note, "timeout"); assert.deepEqual(u.last(), { v: 1, t: "unpair" }); assert.equal(u.p.view().link, null);
@@ -288,12 +296,80 @@ await test("clocks that differ: the request says the phone's time; the computer'
 await test("unpairing, from either side, ends it at once", async () => {
   const w = world(); await w.pair(); const id = await w.p.send("alice", "5"), old = w.frame({ t: "res", re: id, at: 9, ok: true, state: "done" });
   w.answer = { sent: false }; await w.p.unpair(); assert.equal(w.p.view().link, null); assert.deepEqual(w.last(), { v: 1, t: "unpair" });
-  assert.equal(w.send().state, "unknown"); assert.equal(await w.p.receive(old), ""); await code(() => w.p.accounts(), "not_linked");
+  assert.equal(w.send(), null); assert.deepEqual(w.p.view().elsewhere, { who: "alice", amount: "5", name: "Mac mini" }, "its last state is kept"); assert.equal(await w.p.receive(old), ""); await code(() => w.p.accounts(), "not_linked");
   assert.ok(!JSON.stringify(w.saved).includes(toHex(w.link())), "the link key is gone");
   assert.equal(await w.p.unpair(), false); assert.equal(w.p.view().active, false);
-  w.answer = { sent: true }; await w.p.dismiss(id); const first = w.link(); await w.pair();
+  w.answer = { sent: true }; const first = w.link(); await w.pair(); await w.res(id, 9, "done");
   assert.equal(await w.give({ t: "unpair" }, { psk: first }), "", "an earlier pairing's unpair ends nothing"); assert.equal(await w.give({ t: "unpair" }, { from: rnd(32) }), "");
   const n = w.out.length; assert.equal(await w.give({ t: "unpair" }), "unpair"); assert.equal(w.p.view().note, "ended"); assert.equal(w.p.view().link, null); assert.equal(w.out.length, n);
   await w.p.clearNote(); assert.equal(w.p.view().note, "");
+});
+await test("a payment belongs to the computer it was asked of: another one can't answer for it, and isn't asked", async () => {
+  const w = world(); await w.pair(); const id = await w.p.send("alice", "5"); assert.equal(w.saved.sends[0].computer, toHex(w.pcPub)); await w.res(id, 10, "running");
+  await w.p.unpair(); w.swap(); w.nonce = rnd(32); await w.pair(); const n = w.out.length;
+  assert.equal(w.send(), null); assert.equal(w.p.view().active, false, "nothing to look for here"); assert.equal(w.p.view().elsewhere.who, "alice");
+  for (const state of ["done", "rejected", "unknown"]) assert.equal(await w.res(id, 99, state), "", state);
+  w.t += 60 * MIN; w.p = w.open(); await w.p.tick(); assert.equal(await w.p.status(id), false); assert.equal(w.out.length, n, "not asked about");
+  assert.equal(w.saved.sends[0].state, "running", "its last state stays, whatever the time");
+  // and it isn't in the way of a new one
+  const two = await w.p.send("bob", "7"); assert.equal(w.send().id, two); await code(() => w.p.send("carol", "1"), "busy"); await w.res(two, 5, "pending");
+  // the first computer again: its payment goes on where it was, asked about at once
+  await w.p.unpair(); w.swap(); w.nonce = rnd(32); await w.pair(); assert.equal(w.send().id, id); assert.equal(w.p.view().elsewhere.who, "bob"); await code(() => w.p.send("carol", "1"), "busy");
+  await w.p.tick(); assert.deepEqual([w.last().op, w.last().args.id], ["status", id]); assert.equal(await w.res(w.last().id, 100, "done", { value: { tx: "ab".repeat(32) } }), "res");
+  assert.equal(w.send().state, "done"); await w.p.dismiss(id); await w.p.send("carol", "1");
+  w.t += 26 * 60 * MIN; assert.equal(w.p.view().elsewhere, null, "the computer has forgotten it by now");
+});
+
+await test("connected to the same computer again, without a restart: it is asked at once, and nobody is stuck", async () => {
+  const w = world(); await w.pair(); const id = await w.p.send("alice", "5"); await w.p.unpair(); w.t += 40 * MIN; await w.pair();
+  const n = w.out.length; await w.p.tick(); assert.equal(w.out.length, n + 1); assert.equal(w.last().op, "status"); assert.equal(w.send().state, "unknown");
+  assert.equal(await w.p.dismiss(id), true); await w.p.send("bob", "1");
+});
+
+await test("an open payment is never dropped to make room", async () => {
+  const w = world(); await w.pair(); const id = await w.p.send("alice", "5"); await w.p.unpair(); w.swap(); w.nonce = rnd(32); await w.pair();
+  for (let i = 0; i < 12; i++) { const x = await w.p.send("bob", "1"); await w.res(x, 5, "rejected"); await w.p.dismiss(x); }
+  assert.equal(w.saved.sends.length, 10); assert.ok(w.saved.sends.some(s => s.id === id));
+});
+
+await test("refused is taken only as the first answer", async () => {
+  for (const [state, at] of [["pending", 5], ["running", 5], ["unknown", 5]]) {
+    const w = world(); await w.pair(); const id = await w.p.send("alice", "5"); await w.res(id, at, state);
+    assert.equal(await w.res(id, 50, "refused", { error: "expired" }), ""); assert.equal(w.send().state, state); assert.equal(await w.res(id, 6, "done"), "res", "and it moved nothing");
+  }
+  const w = world(); await w.pair(); const id = await w.p.send("alice", "5"); w.t += 45000; await w.p.tick(); await w.res(w.last().id, 7, "unknown");
+  assert.equal(w.send().state, "asking"); assert.equal(await w.res(id, 50, "refused", { error: "too_many" }), "", "there was an answer");
+  const v = world(); await v.pair(); const late = await v.p.send("alice", "5"); v.t += 26 * MIN; await v.p.tick(); assert.equal(v.send().state, "unknown");
+  assert.equal(await v.res(late, 50, "refused", { error: "expired" }), ""); assert.equal(v.send().state, "unknown");
+});
+
+await test("balances have the time they were asked for; an answer after the question's end is dropped", async () => {
+  const w = world(), value = { network: "testnet", accounts: [{ account: "Public/" + ACCT, label: "", balance: "7" }] }; await w.pair();
+  const asked = w.t, id = await w.p.accounts(); w.t += 9 * MIN; await w.res(id, 5, "done", { value });
+  assert.equal(w.p.view().balances.at, asked); assert.equal(w.p.view().balances.network, "testnet"); assert.equal(w.p.view().balances.got, undefined);
+  const b = await w.p.accounts(); w.t += LIFE + 1; assert.equal(await w.res(b, 6, "done", { value: { ...value, accounts: [] } }), ""); assert.equal(w.p.view().balances.at, asked);
+  await w.p.tick(); assert.equal(w.p.view().readError, "late");
+  const c = await w.p.accounts(); w.t += LIFE; assert.equal(await w.res(c, 7, "done", { value }), "res", "at its very end it counts");
+});
+
+await test("an older question's answer doesn't end a newer question", async () => {
+  const w = world(), value = { network: "n", accounts: [] }; await w.pair(); const a = await w.p.accounts(); w.t += MIN; const b = await w.p.accounts();
+  await w.res(a, 5, "done", { value }); assert.ok(w.p.view().reading); await w.res(b, 4, "done", { value }); assert.equal(w.p.view().balances.at, w.t); assert.equal(w.p.view().reading, 0);
+});
+
+await test("one balance question a minute, and never the payments' share of the hour", async () => {
+  const w = world(), value = { network: "n", accounts: [] }; await w.pair(); await w.res(await w.p.accounts(), 5, "done", { value });
+  assert.equal(w.p.view().readWait, "read_wait"); const n = w.out.length; await code(() => w.p.accounts(), "read_wait"); w.p = w.open(); await code(() => w.p.accounts(), "read_wait"); assert.equal(w.out.length, n);
+  w.t += MIN; assert.equal(w.p.view().readWait, "");
+  w.answer = { sent: false }; await code(() => w.p.accounts(), "offline"); w.answer = { sent: true }; assert.equal(w.p.view().readWait, "", "what surely didn't go out doesn't count");
+  let asked = 1; for (let i = 0; i < 58; i++) { try { await w.res(await w.p.accounts(), 10 + i, "done", { value }); asked++; } catch (e) { assert.equal(e.code, "read_hour"); } w.t += MIN; }
+  assert.equal(asked, 20); w.t += 60 * MIN; assert.ok(await w.p.accounts());
+});
+
+await test("disconnected by the computer with a payment open: it says the money may have gone out", async () => {
+  for (const [state, note] of [["", "ended_send"], ["pending", "ended_send"], ["running", "ended_send"], ["unknown", "ended_send"], ["done", "ended"], ["rejected", "ended"]]) {
+    const w = world(); await w.pair(); const id = await w.p.send("alice", "5"); if (state) await w.res(id, 5, state);
+    await w.give({ t: "unpair" }); assert.equal(w.p.view().note, note, state); assert.equal(w.p.view().link, null);
+  }
 });
 console.log(`remote core: ${ran} tests ok`);

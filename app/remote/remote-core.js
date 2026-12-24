@@ -23,7 +23,8 @@ const KEEP_ASKING = 24 * HOUR;           // the computer forgets a request this 
 const OFFER_MAX = 12 * MIN;              // an offer lives 10 minutes; one ending later than this means a wrong clock
 const POLL = [45000, 90000, 3 * MIN, 5 * MIN];    // between status questions, by how many were asked; the last repeats
 const POLLS_HOUR = 40;                   // status questions an hour, below the computer's 60
-const READ_AGAIN = MIN;                  // a balance question still unanswered: not asked again before this
+const READ_AGAIN = MIN;                  // between two balance questions, answered or not
+const READS_HOUR = 20;                   // balance questions an hour: payments share the computer's 30 with them
 const ARRIVE = 2 * MIN;                  // a pairing request may still arrive this long after the offer ends
 const GONE_KEEP = HOUR;                  // a pairing given up here: a late "allowed" is answered with unpair this long
 const SENDS_KEPT = 10, ASKS_KEPT = 8, GONE_KEPT = 4;
@@ -44,6 +45,8 @@ export const WORDS = {
   already: "This phone is already connected to a computer. Disconnect it first.",
   not_linked: "This phone isn't connected to a computer.",
   busy: "Your last request isn't finished yet.",
+  read_wait: "You can refresh once a minute. Try again in a moment.",
+  read_hour: "You've refreshed many times this hour. Wait a while, then try again.",
   no_ask: "Your computer doesn't let this phone ask to send. You can allow it on the computer.",
   no_read: "Your computer doesn't let this phone see balances. You can allow it on the computer.",
   paused: "This phone is paused on your computer.",
@@ -115,7 +118,7 @@ function readAccounts(v) {
   }
   return { network: cleanText(v.network, 80), list };
 }
-const fresh = () => ({ v: 1, pair: null, link: null, gone: [], balances: null, reads: [], readError: "", sends: [], polls: [], note: "" });
+const fresh = () => ({ v: 1, pair: null, link: null, gone: [], balances: null, reads: [], readError: "", asked: [], sends: [], polls: [], note: "" });
 const norm = r => Object.assign(fresh(), r && r.v === 1 ? r : {});
 
 export class Remote {
@@ -138,17 +141,28 @@ export class Remote {
   seal(to, psk, body) { return sealFrame({ to: fromHex(to), fromSecret: this.secret, psk, body, eph: this.random(32), nonce: this.random(24) }); }
   async post(to, frame, bg) { try { return (await this.transport(inboxTopic(fromHex(to)), frame, bg)) || { sent: null }; } catch (e) { return { sent: null }; } }
 
+  /** The payments asked of the computer that is linked now. Another computer's keep their last state until it is linked again. */
+  sendsOf(r) { return r.link ? r.sends.filter(s => s.computer === r.link.computer) : []; }
+  /** Why no balance question can go out now: "" | "read_wait" | "read_hour". */
+  readWait(r, now = this.now()) {
+    const last = r.asked[r.asked.length - 1];
+    return last && Math.abs(now - last) < READ_AGAIN ? "read_wait" : r.asked.filter(t => t <= now && now - t < HOUR).length >= READS_HOUR ? "read_hour" : "";
+  }
+
   /** What the screen shows. Nothing secret in it. */
   view() {
-    const r = this.state(), l = r.link, open = r.sends.filter(s => !s.seen), s = open[open.length - 1];
+    const r = this.state(), l = r.link, now = this.now(), mine = this.sendsOf(r), s = mine.filter(x => !x.seen).pop();
+    const left = r.sends.filter(x => !x.seen && !isFinal(x.state) && !mine.includes(x) && now <= x.exp + KEEP_ASKING).pop();
     return {
       offer: this.offer ? { key: shortFp(this.offer.computer) } : null,
-      waiting: r.pair ? { code: r.pair.code, allowed: !!(r.pair.code && r.pair.accept), exp: r.pair.exp } : null,
+      waiting: r.pair ? { code: r.pair.code, same: r.pair.same, allowed: !!r.pair.accept, exp: r.pair.exp } : null,
       link: l ? { name: l.name, read: l.perms.read, ask: l.perms.ask, paused: l.paused, since: l.since } : null,
-      balances: l && l.perms.read ? r.balances : null, reading: r.reads.length ? r.reads[r.reads.length - 1].at : 0, readError: r.readError,
+      balances: l && l.perms.read ? r.balances : null, reading: r.reads.length ? r.reads[r.reads.length - 1].at : 0, readError: r.readError, readWait: l ? this.readWait(r) : "",
       send: s ? { id: s.id, to: s.to, who: s.who, amount: s.amount, at: s.iat, exp: s.exp, asked: s.asked, state: s.state, tx: s.tx, error: s.error } : null,
+      // one asked of a computer this phone isn't connected to now, whose end isn't known here
+      elsewhere: left ? { who: left.who, amount: left.amount, name: left.name } : null,
       note: r.note,
-      active: Boolean(r.pair || (l && (r.reads.length || r.sends.some(x => !isFinal(x.state) && this.now() <= x.exp + GRACE)))),
+      active: Boolean(r.pair || (l && (r.reads.length || mine.some(x => !isFinal(x.state) && now <= x.exp + GRACE)))),
     };
   }
 
@@ -184,7 +198,7 @@ export class Remote {
       const frame = this.seal(o.computer, o.secret, { v: 1, t: "pair.request", id, iat, exp, name: cleanText(name, 40) || "Phone" });
       const link = toHex(linkKey(o.secret, fromHex(o.computer), this.pub));
       // (the one-time secret is kept only until the computer's check has come: the six digits need it, a reload in between too)
-      if (!await this.update(r => { if (r.link || r.pair) return false; r.pair = { id, computer: o.computer, link, secret: toHex(o.secret), code: "", shown: false, exp, perms: null, accept: null }; r.note = ""; })) fail("already");
+      if (!await this.update(r => { if (r.link || r.pair) return false; r.pair = { id, computer: o.computer, link, secret: toHex(o.secret), code: "", same: false, exp, perms: null, accept: null }; r.note = ""; })) fail("already");
       const out = await this.post(o.computer, frame, false);
       if (out.sent === false) {
         await this.update(r => { if (!r.pair || r.pair.id !== id) return false; r.pair = null; });
@@ -194,14 +208,11 @@ export class Remote {
       return id;
     });
   }
-  /** The six digits are on the screen: only then does the computer's "allowed" connect by itself. */
-  codeShown() {
-    const p = this.state().pair;
-    if (!p || !p.code || p.shown || p.accept) return Promise.resolve(false);
-    return this.alone(() => this.update(r => { const q = r.pair; if (!q || q.id !== p.id || q.shown || q.accept) return false; q.shown = true; }, true));
-  }
-  /** The computer allowed this phone before the digits were on the screen; now the person has compared them. */
-  confirm() { return this.alone(() => this.update(r => { if (!r.pair || !r.pair.code || !r.pair.accept) return false; this.join(r); })); }
+  /**
+   * The person compared the six digits and tapped "It's the same code". Nothing connects without this, whichever of the
+   * tap and the computer's "allowed" comes first. False when there are no digits yet, or it was tapped already.
+   */
+  confirm() { return this.alone(() => this.update(r => { const p = r.pair; if (!p || !p.code || p.same) return false; p.same = true; if (p.accept) this.join(r); })); }
   /** Stops waiting for the computer's answer, and tells it. */
   cancel() { return this.alone(() => this.end("")); }
   /** Disconnects: at once here, whether or not the computer hears it. */
@@ -220,8 +231,8 @@ export class Remote {
     return true;
   }
   clear(r, note) {
-    r.pair = null; r.link = null; r.balances = null; r.reads = []; r.readError = ""; r.note = note;
-    for (const s of r.sends) if (!isFinal(s.state)) s.state = "unknown";     // nobody left to ask
+    // (the payments keep their last state: connecting to the same computer again goes on asking about them)
+    r.pair = null; r.link = null; r.balances = null; r.reads = []; r.readError = ""; r.asked = []; r.note = note;
   }
   clearNote() { return this.alone(() => this.update(r => { if (!r.note) return false; r.note = ""; })); }
 
@@ -237,31 +248,35 @@ export class Remote {
     const id = this.id(), iat = this.now(), exp = iat + LIFE;
     return { id, iat, exp, frame: this.seal(l.computer, fromHex(l.key), { v: 1, t: "req", id, iat, exp, op, args }) };
   }
-  /** Asks for the balances. False when a question is already on its way. */
+  /** Asks for the balances, at most once a minute. False when a question is already on its way. */
   accounts(bg = false) {
     return this.alone(async () => {
       const l = this.linked("read"), q = this.request(l, "accounts", {});
+      let wait = "";
       const go = await this.update(r => {
-        if (!r.link || r.link.key !== l.key || r.reads.some(x => Math.abs(q.iat - x.at) < READ_AGAIN)) return false;
+        wait = this.readWait(r, q.iat);
+        if (!r.link || r.link.key !== l.key || wait) { if (r.reads.some(x => Math.abs(q.iat - x.at) < READ_AGAIN)) wait = ""; return false; }
+        r.asked = [...r.asked.filter(t => t <= q.iat && q.iat - t < HOUR), q.iat];
         r.reads = [...r.reads, { id: q.id, at: q.iat, exp: q.exp }].slice(-ASKS_KEPT); r.readError = "";
       }, bg);
-      if (!go) return false;
+      if (!go) { if (wait) fail(wait); return false; }
       const out = await this.post(l.computer, q.frame, bg);
       if (out.sent === false) {
-        await this.update(r => { r.reads = r.reads.filter(x => x.id !== q.id); }, bg);
+        await this.update(r => { r.reads = r.reads.filter(x => x.id !== q.id); r.asked = r.asked.filter(t => t !== q.iat); }, bg);
         fail("offline", out.error || "Messages are offline. Try again in a moment.");
       }
       return q.id;
     });
   }
-  /** Asks the computer to pay. Saved first, sent once. Returns the request's id. */
+  /** Asks the computer to pay. Saved first, sent once. Returns the request's id. Only an open payment of this same computer is in the way. */
   send(to, amount) {
     return this.alone(async () => {
       const l = this.linked("ask"), who = readTo(to), n = readAmount(amount);
       const q = this.request(l, "send", { to: who.to, amount: n, asset: "LEZ" });
       const go = await this.update(r => {
-        if (!r.link || r.link.key !== l.key || r.sends.some(s => !s.seen)) return false;
-        r.sends = [...r.sends, { id: q.id, to: who.to, who: who.who, amount: n, iat: q.iat, exp: q.exp, state: "asking", at: 0, tx: "", error: "", asks: [], asked: q.iat, count: 0, seen: false }].slice(-SENDS_KEPT);
+        if (!r.link || r.link.key !== l.key || this.sendsOf(r).some(s => !s.seen)) return false;
+        while (r.sends.length >= SENDS_KEPT) { const i = r.sends.findIndex(s => s.seen || isFinal(s.state)); r.sends.splice(Math.max(i, 0), 1); }     // (an open one goes last)
+        r.sends = [...r.sends, { id: q.id, computer: l.computer, name: l.name, to: who.to, who: who.who, amount: n, iat: q.iat, exp: q.exp, state: "asking", at: 0, tx: "", error: "", asks: [], asked: q.iat, count: 0, seen: false }];
       });
       if (!go) fail("busy");
       this.askedHere.add(q.id);
@@ -280,13 +295,13 @@ export class Remote {
     if (!l) return false;
     const q = this.request(l, "status", { id });
     const go = await this.update(r => {
-      const s = r.sends.find(x => x.id === id);
+      const s = this.sendsOf(r).find(x => x.id === id);
       r.polls = r.polls.filter(t => t <= q.iat && q.iat - t < HOUR);
       if (!s || isFinal(s.state) || !r.link || r.link.key !== l.key || r.polls.length >= POLLS_HOUR || q.iat > s.exp + KEEP_ASKING) return false;
       if (Math.abs(q.iat - s.asked) < 20000) return false;
       r.polls.push(q.iat); s.asks = [...s.asks, q.id].slice(-ASKS_KEPT); s.asked = q.iat; s.count++;
     }, bg);
-    this.askedHere.add(id);
+    if (go) this.askedHere.add(id);
     return go ? (await this.post(l.computer, q.frame, bg)).sent !== false : false;
   }
   /** The person has read how a payment ended (or that nobody knows): the screen is free for the next one. */
@@ -300,7 +315,7 @@ export class Remote {
 
   // ---- what comes in ----
   /**
-   * One frame off the inbox. Returns what it was ("check", "accept", "early" for an accept that waits for the digits, "refuse", "perms", "unpair", "res", "late") or "" when it
+   * One frame off the inbox. Returns what it was ("check", "accept", "held" for an accept that waits for the person's tap, "refuse", "perms", "unpair", "res", "late") or "" when it
    * isn't from this phone's computer, is old, or came before. Throws only when the change couldn't be saved: the
    * caller keeps the frame and tries it again.
    */
@@ -345,7 +360,7 @@ export class Remote {
     const perms = readPerms(b.perms), p = r.pair;
     if (!p || b.re !== p.id || !perms || p.accept) return "";
     p.accept = { name: cleanText(b.name, 40) || "Your computer", perms };
-    if (!p.code || !p.shown) return "early";          // never connected before the person could compare the digits
+    if (!p.same) return "held";                       // never connected before the person has compared the digits
     this.join(r);
     return "accept";
   }
@@ -354,6 +369,7 @@ export class Remote {
     r.link = { computer: p.computer, key: p.link, name: p.accept.name, perms: now ? now.perms : p.accept.perms,
                paused: now ? now.paused : false, permsAt: now ? now.at : 0, since: this.now() };
     r.pair = null; r.note = "";
+    for (const s of this.sendsOf(r)) this.askedHere.delete(s.id);                // asked about at once
   }
   onRefuse(r, b) {
     if (!r.pair || b.re !== r.pair.id) return "";
@@ -373,21 +389,26 @@ export class Remote {
     if (!perms.read) { r.balances = null; r.reads = []; r.readError = ""; }
     return "perms";
   }
-  onUnpair(r) { this.clear(r, r.link ? "ended" : "refused"); return "unpair"; }
+  onUnpair(r) {
+    const open = this.sendsOf(r).some(s => !s.seen && !isFinal(s.state));
+    this.clear(r, !r.link ? "refused" : open ? "ended_send" : "ended"); return "unpair";
+  }
   onRes(r, b) {
     const at = stamp(b.at);
     if (!r.link || !at || typeof b.re !== "string" || !HEX32.test(b.re) || !STATES.includes(b.state) || b.ok !== OK_STATES.includes(b.state)) return "";
-    if (r.reads.some(x => x.id === b.re)) {
-      const got = b.state === "done" ? readAccounts(b.value) : null;
-      r.reads = r.reads.filter(x => x.id !== b.re);
-      if (!got) r.readError = b.state === "refused" && typeof b.error === "string" && own(REFUSED, b.error) ? b.error : "failed";
-      else if (!r.balances || at > r.balances.at) { r.balances = { at, got: this.now(), ...got }; r.readError = ""; r.reads = []; }
+    const i = r.reads.findIndex(x => x.id === b.re);
+    if (i >= 0) {
+      const x = r.reads[i], got = b.state === "done" ? readAccounts(b.value) : null;
+      if (this.now() > x.exp) return "";               // too old to show as now; tick says that no answer came
+      if (!got) { r.reads.splice(i, 1); r.readError = b.state === "refused" && typeof b.error === "string" && own(REFUSED, b.error) ? b.error : "failed"; }
+      else { r.balances = { at: x.at, ...got }; r.readError = ""; r.reads.splice(0, i + 1); }      // (an older question's answer counts no more)
       return "res";
     }
-    const s = r.sends.find(x => x.id === b.re || x.asks.includes(b.re));
+    const s = this.sendsOf(r).find(x => x.id === b.re || x.asks.includes(b.re));
     if (!s || isFinal(s.state) || at <= s.at) return "";
     const byStatus = s.id !== b.re;
-    if (byStatus && b.state === "refused") return "";  // the question was refused, not the payment
+    // the question was refused, not the payment; or a copy of the request was, after an answer to the request itself
+    if (b.state === "refused" && (byStatus || s.state !== "asking" || s.at !== 0)) return "";
     s.at = at;
     s.tx = readTx(b.value) || s.tx;
     // the computer doesn't have it: it may still be on its way there, until it is too late for it to be taken
@@ -407,15 +428,15 @@ export class Remote {
       const now = this.now(), r = this.state();
       // (an answer may still be on its way in when the page has just opened; an allowed one waits for the person)
       if (r.pair && !(r.pair.code && r.pair.accept) && now > r.pair.exp + MIN && now - this.started > 90000) { await this.end("timeout", true); return; }
-      const over = s => !isFinal(s.state) && s.state !== "unknown" && now > s.exp + GRACE;
-      if (r.sends.some(over) || r.reads.some(x => now > x.exp) || r.gone.some(g => now > g.until)) await this.update(x => {
-        for (const s of x.sends) if (over(s)) s.state = "unknown";
+      const over = (x, s) => s.computer === (x.link && x.link.computer) && !isFinal(s.state) && s.state !== "unknown" && now > s.exp + GRACE;
+      if (r.sends.some(s => over(r, s)) || r.reads.some(x => now > x.exp) || r.gone.some(g => now > g.until)) await this.update(x => {
+        for (const s of x.sends) if (over(x, s)) s.state = "unknown";
         const n = x.reads.length; x.reads = x.reads.filter(q => now <= q.exp);
         if (n && !x.reads.length) x.readError = "late";
         x.gone = x.gone.filter(g => now <= g.until);
       }, true);
       if (!r.link) return;
-      for (const s of this.state().sends) {
+      for (const s of this.sendsOf(this.state())) {
         if (isFinal(s.state) || now > s.exp + KEEP_ASKING) continue;
         const gap = POLL[Math.min(s.count, POLL.length - 1)];
         if (!this.askedHere.has(s.id) || (now <= s.exp + GRACE && now - s.asked >= gap)) await this.ask(s.id, true);

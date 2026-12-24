@@ -1559,5 +1559,9 @@ setInterval(() => {                 // every 4 s on the Messages screen, every 1
 }, 4000);
 let lastCheck = 0;
 function checkSendLater() { if (Date.now() - lastCheck > 60000) { lastCheck = Date.now(); checkSend(false, true); } }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && cv.id) renderConvo(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState !== "visible") return;
+  if (cv.id) renderConvo();
+  if (remote.wants()) refresh();                          // what the computer sent meanwhile, at once
+});
 refresh();
