@@ -12,7 +12,8 @@
 //                                                        once somebody approves it on that computer
 //   node tools/remote-peer.mjs status <id>               asks what became of a payment
 //   node tools/remote-peer.mjs unpair                    disconnects (also while waiting for an answer)
-//   node tools/remote-peer.mjs listen                    prints what comes in, until --wait or Ctrl-C
+//   node tools/remote-peer.mjs listen                    prints what comes in, until --wait or Ctrl-C; also finishes a
+//                                                        pairing that `pair --wait 0`, or a stopped `pair`, left waiting
 //
 // Options:
 //   --state FILE       default ./remote-peer.json. It holds this phone's keys: throw it away after the test
@@ -137,15 +138,22 @@ const core = new Remote({
 });
 const payment = id => (S.remote && S.remote.sends || []).find(s => s.id === id);
 const shown = s => ({ id: s.id, to: s.to, amount: s.amount, state: s.state, ...(s.tx ? { tx: s.tx } : {}), ...(s.error ? { error: s.error } : {}) });
+let printed = false;
+/** The six digits, once the computer's check has come: printed is this phone's "on the screen", so it also confirms. */
+async function digits() {
+  const w = core.view().waiting; if (!w || !w.code) return;
+  if (!printed) { printed = true; say({ event: "code", code: w.code }); }
+  if (w.allowed) { if (await core.confirm() && cmd === "listen") say({ event: "paired", ...core.view().link }); } else await core.codeShown();
+}
 /** Reads what came in and lets time do its part, until `over()` or the wait is up. */
-async function follow(over, ms = WAIT, each = null) {
+async function follow(over, ms = WAIT) {
   for (const until = Date.now() + ms; ; await sleep(kind === "files" ? 200 : 1000)) {
     const frames = await net.read();
     for (const f of frames) {
       const what = f[0] === 0x10 ? await core.receive(f) : ""; net.done(1);
       if (cmd === "listen" && what) { const v = core.view(); say({ event: what, link: v.link, ...(what === "res" ? { balances: v.balances, payments: S.remote.sends.map(shown) } : {}) }); }
     }
-    if (each) await each();
+    if (cmd === "pair" || cmd === "listen") await digits();
     await core.tick();
     if (over()) return true;
     if (Date.now() >= until) return false;
@@ -159,11 +167,7 @@ try {
     const id = await core.connect(opt.name);
     say({ event: "waiting", id, computer: got.key });
     if (!WAIT) end(2);
-    let shown = false;
-    const digits = async () => { const w = core.view().waiting; if (!w || !w.code) return;       // printed is this phone's "on the screen"
-      if (!shown) { shown = true; say({ event: "code", code: w.code }); }
-      if (w.allowed) await core.confirm(); else await core.codeShown(); };
-    await follow(() => !core.view().waiting, WAIT, digits);
+    await follow(() => !core.view().waiting, WAIT);
     const v = core.view();
     if (v.link) { say({ event: "paired", ...v.link }); end(0); }
     if (v.waiting) await core.cancel();

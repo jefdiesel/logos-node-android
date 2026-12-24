@@ -53,6 +53,13 @@ for (const kind of ["files", "waku-rest"]) {
   mode = "accept"; qr = pc.offer(); secrets.push(qr);
   r = await run(["pair", "-", "--name", "Pixel"], qr + "\n");
   ok(kind + ": paired, with the computer's code", r.code === 0 && r.lines[0].event === "waiting" && !r.lines[0].code && r.lines[1].event === "code" && r.lines[1].code === pc.code() && r.lines[2].event === "paired" && r.lines[2].name === "Mac mini" && pc.got.findLast(b => b.t === "pair.request").name === "Pixel", r);
+  if (kind === "files") {                       // a pairing left waiting is finished by listen
+    await run(["unpair"]); mode = "silent"; qr = pc.offer(); secrets.push(qr);
+    r = await run(["pair", qr, "--wait", "0"]); ok("files: pair, not waited for", r.code === 2 && r.lines.length === 1 && r.lines[0].event === "waiting", r);
+    await sleep(500); await pc.accept();        // (the check and the accept are both there before anybody looks)
+    r = await run(["listen", "--wait", "2"]);
+    ok("files: listen prints the code, then connects", r.lines.some(l => l.event === "code" && l.code === pc.code()) && r.lines.at(-1).event === "paired", r);
+  }
   secrets.push(JSON.parse(readFileSync(state, "utf8")).remote.link.key);
   r = await run(["accounts"]); ok(kind + ": accounts", r.code === 0 && r.lines.at(-1).accounts[0].balance === "1000", r);
   mode = "pay"; r = await run(["send", "alice", "1,000"]);
