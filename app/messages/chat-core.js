@@ -48,6 +48,8 @@ import { hmac } from "./noble-hashes/hmac.js";
 import { sha256, sha512 } from "./noble-hashes/sha2.js";
 
 export { MAX_TEXT, PAD_CLASSES, padClass };
+/** The first byte of a Names Remote frame (../remote/remote-crypto.js): never a message. The server keeps frames apart. */
+export const REMOTE_FRAME = 0x10;
 export const STORE_VERSION = 1;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const cat = (...parts) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
@@ -261,6 +263,7 @@ export class Chat {
     // stranger. Until then only what the server already has as chat messages shows.
     this.storeOk = false;
     this.lazy = Object.assign({}, LAZY, lazy || {});      // tests may shorten the waits
+    this.frames = new Set();               // n of Names Remote frames found among the messages (none is expected)
     this.bad = new Set();                  // n of messages that made the code throw: set aside, never shown or sorted
   }
   emptyStore() { return { v: STORE_VERSION, profiles: dict(), convos: dict(), aliases: dict() }; }
@@ -817,7 +820,7 @@ export class Chat {
     const keys = this.knownKeys(), drop = new Map(), toChat = [], cands = [], chatN = new Set(), back = new Map();
     const blocked = this.store.blockedKeys || {}, only = Boolean((this.store.req || {}).onlyKnown), now = Date.now();
     for (const [n, m] of this.inbox) try {                // one message that throws is set aside, the rest go on
-      if (this.bad.has(n)) continue;
+      if (this.bad.has(n) || this.frames.has(n)) continue;       // a frame is no message: not sorted, dropped or counted
       const tag = this.tags.get(n) || "";
       // a blocked address is hidden even when it is a contact's (block wins over a chat); kept, not dropped
       const hide = Boolean(m && m.authentic && blocked[m.senderKey]);
@@ -1085,6 +1088,7 @@ export class Chat {
   openIncoming(item) {
     let raw;
     try { raw = unb64(item.payload); } catch (e) { return null; }
+    if (raw[0] === REMOTE_FRAME) { this.frames.add(item.n); this.unread.delete(item.n); return null; }
     const msg = openMessage(this.me.secret, raw, this.pq ? this.pq.dk : null);
     if (!msg) return null;
     // a copy of something this device sent (a note to self, or a node handing back its own message)

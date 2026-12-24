@@ -506,7 +506,7 @@ def fetch_outside(url, body=None, cap=65536, timeout=8, total=None):
 ACCOUNT_ID_RE = re.compile(r"\A[1-9A-HJ-NP-Za-km-z]{32,44}\Z")
 NAME_RE = re.compile(r"\A(?!-)[a-z0-9-]{1,32}(?<!-)\Z")
 NAMES_DIR = os.path.join(APP_DIR, "names")
-MESSAGES_FILE_RE = re.compile(r"^/((?:messages/(?:noble-(?:ciphers|hashes|post-quantum)/)?|noble-curves/(?:abstract/)?)[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
+MESSAGES_FILE_RE = re.compile(r"^/((?:remote/|messages/(?:noble-(?:ciphers|hashes|post-quantum)/)?|noble-curves/(?:abstract/)?)[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
 NAMES_FILE_RE = re.compile(r"^/names/((?:noble-hashes/)?[A-Za-z0-9_][A-Za-z0-9_.-]*\.js)$")
 QR_FILE = "/qr/qrcode.js"                 # the QR code drawer (vendored, see app/qr/VENDORED.txt)
 NET04_FONTS = {"/net04/fonts/Gloock-Regular.ttf": "Gloock-Regular.ttf", "/net04/fonts/FiraCode-VF.ttf": "FiraCode-VF.ttf"}   # the name card's (OFL)
@@ -2159,6 +2159,12 @@ PENDING_BYTES = int(os.environ.get("MESSAGING_PENDING_BYTES", "8388608"))
 # flood of them can't take the room of anything else. A Delete the user taps still deletes at once.
 DROP_GRACE = float(os.environ.get("MESSAGING_DROP_GRACE_SECONDS", str(7 * 86400)))
 DROPPED_MAX, DROPPED_BYTES = 2000, 8388608
+# Names Remote (app/remote/, the phone paired with a Basecamp): its frames come on the same inbox topic, their first
+# byte is one no message has. They are not messages: they never enter inbox["items"], so nothing that counts, sorts,
+# drops, notifies or backs up messages sees them. They wait in inbox["frames"] (sealed; the caps are their own, oldest
+# out first) until the page has read them and says so. A payload with that first byte and another size is no frame.
+FRAME_BYTE, FRAME_SIZES = 0x10, frozenset(73 + n for n in (512, 2048, 8192))
+FRAMES_MAX, FRAMES_BYTES = 300, 1048576
 # The chat history the page keeps, all of it sealed or encrypted by the page under a key made from the messaging
 # key: this code stores and returns opaque blobs and never decrypts them.
 OUTBOX_FILE = os.path.join(DATA_DIR, "wallet-outbox.json")     # my sent messages: the page's encrypted copy, and
@@ -2363,10 +2369,22 @@ def inbox_load():
         for i in d["items"]:
             if isinstance(i, dict):
                 i["k"] = "c"
+    if not isinstance(d.get("frames"), list):
+        d["frames"] = []
+    # a frame an earlier version took for a message (nothing was paired then)
+    d["items"] = [i for i in d["items"] if not (isinstance(i, dict) and frame_like(i.get("payload")))]
     return d
 
 
-inbox = {"version": 1, "items": [], "seen": [], "next": 1, "sort_from": 1}
+def frame_like(payload):
+    """Whether a base64 payload starts with the byte of a Names Remote frame (FRAME_BYTE)."""
+    try:
+        return base64.b64decode(payload[:4])[0] == FRAME_BYTE
+    except Exception:
+        return False
+
+
+inbox = {"version": 1, "items": [], "frames": [], "seen": [], "next": 1, "sort_from": 1}
 _waku["feature"] = EMBEDDED or bool(waku_api())          # messages exist here at all (decided once)
 _loaded = {"inbox": False, "outbox": False}       # each loaded once per process, whatever it held
 if _waku["feature"]:
@@ -2391,6 +2409,13 @@ def inbox_save():
     drop = {id(i) for i in chat[:max(0, len(chat) - INBOX_MAX)]} | {id(i) for i in rest[:max(0, len(rest) - PENDING_MAX)]} | old
     if drop:
         inbox["items"] = [i for i in inbox["items"] if id(i) not in drop]
+    size, frames = 0, []
+    for f in reversed(inbox["frames"][-FRAMES_MAX:]):       # newest first
+        size += len(f["payload"]) * 3 // 4
+        if size > FRAMES_BYTES:
+            break
+        frames.append(f)
+    inbox["frames"] = frames[::-1]
     inbox["seen"] = inbox["seen"][-SEEN_MAX:]
     _durable_save(INBOX_FILE, inbox)
 
@@ -2540,6 +2565,13 @@ def messaging_round():
                 ids.add("h:" + r["messageHash"].lower())
             if ids & set(inbox["seen"]):
                 continue                                    # delivered before (live and again from history)
+            if payload[0] == FRAME_BYTE:                    # Names Remote, not a message (FRAME_BYTE)
+                if len(payload) in FRAME_SIZES:
+                    inbox["seen"].extend(sorted(ids))
+                    inbox["frames"].append({"n": inbox["next"], "payload": base64.b64encode(payload).decode()})
+                    inbox["next"] += 1
+                    changed = True
+                continue
             while (evict or evict_kept) and (pend_n >= PENDING_MAX or pend_bytes + len(payload) > PENDING_BYTES):
                 old = evict.pop(0) if evict else evict_kept.pop(0)   # the ring is full: see the order above
                 inbox["items"] = [i for i in inbox["items"] if i is not old]
@@ -3103,6 +3135,40 @@ def messaging_post(path, body, req):
             sent_topics[topic] = time.time()
         event("message sent", req)
         return 200, {"requestId": reply["requestId"]}
+    if path == "/api/messages/remote/send":
+        # one sealed frame to the paired computer, posted once and kept nowhere: never queued, never posted again.
+        # "sent": True, False (surely not) or None (the node gave no clear answer: it may have gone out)
+        topic, payload = str(body.get("topic", "")), body.get("payload")
+        if not MSG_TOPIC_RE.match(topic):
+            return 400, {"error": "That isn't a names inbox topic.", "sent": False}
+        try:
+            raw = base64.b64decode(str(payload), validate=True)
+        except Exception:
+            raw = b""
+        if len(raw) not in FRAME_SIZES or raw[0] != FRAME_BYTE:
+            return 400, {"error": "That isn't a frame for a paired computer.", "sent": False}
+        with msg_lock:
+            off = not msg_state.get("configured") or msg_state["reachable"] is False
+        if off or not waku_api():
+            return 503, {"error": "Messages are offline.", "sent": False}
+        code, reply = waku("POST", "/messaging/v1/messages",
+                           {"payload": base64.b64encode(raw).decode(), "contentTopic": topic, "ephemeral": False}, timeout=10)
+        if code == 0 or (code == 200 and not (isinstance(reply, dict) and isinstance(reply.get("requestId"), str))) or code >= 500 and code != 503:
+            return 502, {"error": "The messaging node gave no clear answer.", "sent": None}
+        if code != 200:                          # 404: starting; 429, 503: busy; anything else: refused
+            return 503, {"error": "Messages are still connecting. Try again in a moment.", "sent": False}
+        with msg_lock:
+            sent_topics[topic] = time.time()
+        return 200, {"sent": True}
+    if path == "/api/messages/remote/done":
+        ns = _ints(body.get("ids"))              # frames the page has read
+        with msg_lock:
+            before = len(inbox["frames"])
+            inbox["frames"] = [f for f in inbox["frames"] if f["n"] not in ns]
+            removed = before - len(inbox["frames"])
+            if removed:
+                inbox_save()
+        return 200, {"removed": removed}
     if path == "/api/messages/inbox/delete":
         ns = {n for n in (body.get("ids") or []) if isinstance(n, int) and not isinstance(n, bool)}
         with msg_lock:
@@ -3149,6 +3215,9 @@ def messaging_get(path, query):
             return 200, {"items": [dict(i) for i in (got[:limit] if limit else got)], "next": inbox["next"],
                          "sort_from": inbox.get("sort_from", 1),
                          "unread": [i["n"] for i in inbox["items"] if not i.get("read")]}
+    if path == "/api/messages/remote/inbox":
+        with msg_lock:
+            return 200, {"frames": [dict(f) for f in inbox["frames"]]}
     if path == "/api/messages/outbox":
         after, since = num("after"), num("since")  # new items in full; older ones only when a send changed
         with msg_lock:
@@ -3516,7 +3585,8 @@ def chat_restore(chat, replace_store):
     with msg_lock:
         have = {i["payload"] for i in inbox["items"]}
         for r in chat.get("inbox") or []:
-            if isinstance(r, dict) and _b64_ok(r.get("payload"), PAYLOAD_MAX) and r["payload"] not in have:
+            if isinstance(r, dict) and _b64_ok(r.get("payload"), PAYLOAD_MAX) and r["payload"] not in have \
+                    and not frame_like(r["payload"]):
                 have.add(r["payload"])
                 # a chat message comes back as one (backups from before 0.9.22 have no sort: all were chats then);
                 # one that was unsorted at backup time comes back unsorted, for the page to sort
@@ -4110,7 +4180,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "/api/wallet/settings", "/api/wallet/passkey/options", "/api/wallet/passkey/register",
                     "/api/wallet/passkey/remove", "/api/update/check", "/api/update/passkey/challenge",
                     "/api/update/apply", "/api/names/rpc", "/api/wallet/native-fingerprint",
-                    "/api/messages/key", "/api/messages/name", "/api/messages/send", "/api/messages/inbox/delete",
+                    "/api/messages/key", "/api/messages/name", "/api/messages/send", "/api/messages/remote/send", "/api/messages/inbox/delete",
                     "/api/messages/outbox", "/api/messages/outbox/retry", "/api/messages/outbox/delete",
                     "/api/messages/store", "/api/wallet/net04/nft", "/api/wallet/net04/network",
                     "/api/wallet/bridge04/plan", "/api/wallet/bridge04/deposit"}
@@ -4138,7 +4208,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, raw=page, ctype="text/html; charset=utf-8")
             except Exception:
                 return self.reply(500, {"error": "index.html is missing"})
-        if path.startswith("/api/messages/") or path.startswith("/messages/") or path.startswith("/noble-curves/"):
+        if path.startswith("/api/messages/") or path.startswith(("/messages/", "/remote/", "/noble-curves/")):
             if not messaging_on():
                 return self.reply(404, {"error": "not found"})
             m = MESSAGES_FILE_RE.match(path)
