@@ -1,12 +1,12 @@
 # Changes
 
-## 0.5.70 (web app 0.9.57): Your computer, not released
+## 0.5.70 (web app 0.9.57): Your computer. Release candidate, 24 December 2026
 
 - Settings > Your computer: connect this phone to Names in Basecamp with a QR code, see the balances the computer
-  allows, and ask it to send. Each payment is approved on the computer. Needs Names 0.25.0 there.
+  allows, and ask it to send. Each payment is approved on the computer. Needs Names 0.25.1 there.
 - "Open node" on Your computer when the messaging node is off, as on the Messages page.
-- The messaging node comes back by itself after an app update, a phone restart or a forced close, also when the
-  blockchain node is off. Before, its switch stayed on while it said "Off".
+- The messaging node comes back by itself after an app update or a forced close, also when the
+  blockchain node is off (a phone restart is meant to work the same way and is not tested yet). Before, its switch stayed on while it said "Off".
 
 ## 0.5.69 (web app 0.9.56): trial build, not released
 
