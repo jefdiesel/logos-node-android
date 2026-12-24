@@ -79,9 +79,10 @@ export function readTo(text) {
   const m = /^(Public\/)?([1-9A-HJ-NP-Za-km-z]{32,44})(?:\s+([0-9a-fA-F]{64}|[0-9a-fA-F]{66}))?$/.exec(raw);
   if (m && (m[1] || m[3] || m[2].length >= 40)) {
     const key = m[3] && m[3].length === 66 ? m[3].toLowerCase() : "";
-    return { to: key.startsWith("00") ? key : "Public/" + m[2], who: shortId(m[2]) };
+    // (nothing here checks that the two belong together: what is shown is always what is sent)
+    return key.startsWith("00") ? { to: key, who: "key " + shortId(key) } : { to: "Public/" + m[2], who: shortId(m[2]) };
   }
-  if (/^00[0-9a-fA-F]{64}$/.test(raw)) return { to: raw.toLowerCase(), who: shortId(raw.toLowerCase()) };
+  if (/^00[0-9a-fA-F]{64}$/.test(raw)) return { to: raw.toLowerCase(), who: "key " + shortId(raw.toLowerCase()) };
   if (/^[0-9a-fA-F]{64}$/.test(raw)) fail("wallet");
   const name = raw.replace(/[A-Z]/g, c => c.toLowerCase()).replace(/^lns:(?:\/\/)?/, "").replace(/^@/, "").replace(/\.lez$/, "");
   const parts = name.split(".");

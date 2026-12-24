@@ -141,7 +141,7 @@ It is a debug build for testing, not something to publish.
 
   The decoded text goes to the page exactly as read, with `window.logosScanned(text)`, and the app
   does nothing else with it. It is never logged. The page checks it strictly (64 hex characters for a
-  wallet address, `msg:` and 64 hex for a messaging address, nothing else) and fills only the box Scan
+  wallet address, `msg:` and 64 hex for a messaging address, nothing else; `names-pair:` only in Settings, Your computer) and fills only the box Scan
   was tapped in. Cancel gives `window.logosScanFailed()` with no message, and only one scan runs at a
   time. The request and the answer both go only to the wallet's own page (`http://127.0.0.1:<port>`,
   the same check as fingerprint unlock); the scanner screen is not exported.

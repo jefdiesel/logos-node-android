@@ -25,11 +25,18 @@
 //
 // One JSON object per line on stdout, never a key, a link or the pairing code's text. Exit: 0 it worked, 1 refused or
 // not possible, 2 no answer or nobody knows.
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
-import { Remote, isFinal } from "../app/remote/remote-core.js";
-import { inboxTopic, publicKeyOf, toHex, fromHex } from "../app/messages/msg-crypto.js";
+
+const APP = join(dirname(fileURLToPath(import.meta.url)), "..", "app"), copy = mkdtempSync(join(tmpdir(), "remote-peer-"));
+process.on("exit", () => rmSync(copy, { recursive: true, force: true }));
+for (const d of ["remote", "messages", "noble-curves"]) cpSync(join(APP, d), join(copy, d), { recursive: true });   // the app's ES modules, as Node modules
+writeFileSync(join(copy, "package.json"), '{"type":"module"}');
+const { Remote, isFinal } = await import(pathToFileURL(join(copy, "remote", "remote-core.js")));
+const { inboxTopic, publicKeyOf, toHex, fromHex } = await import(pathToFileURL(join(copy, "messages", "msg-crypto.js")));
 
 const opt = { state: "remote-peer.json", transport: "waku-rest:http://127.0.0.1:8645", name: "Test phone", wait: null }, args = [];
 for (let i = 2; i < process.argv.length; i++) {

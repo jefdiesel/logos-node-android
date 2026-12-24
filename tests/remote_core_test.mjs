@@ -45,7 +45,7 @@ await test("who to pay, and how much", async () => {
   assert.equal(readTo(" @Alice ").to, "alice"); assert.equal(readTo("lns:blog.alice").to, "blog.alice");
   assert.equal(readTo(ACCT).to, "Public/" + ACCT); assert.equal(readTo("Public/" + ACCT + " " + "ab".repeat(32)).to, "Public/" + ACCT);
   const key = "00" + "ab".repeat(32);
-  assert.equal(readTo("Public/" + ACCT + " " + key).to, key); assert.equal(readTo("Public/" + ACCT + " " + key).who, "9xQe…VFin"); assert.equal(readTo(key).to, key);
+  assert.equal(readTo("Public/" + ACCT + " " + key).to, key); assert.equal(readTo("Public/" + ACCT + " " + key).who, "key 00ab…abab", "the screen names what is sent, not an account beside it"); assert.equal(readTo(key).to, key);
   for (const t of ["", "a b", "-a", "a--b", "a.b.c", "é", "names-pair:1:AAAA", "msg:" + "ab".repeat(32)]) await code(() => readTo(t), "to", t);
   await code(() => readTo("ab".repeat(32)), "wallet"); await code(() => readTo("Private/" + ACCT), "private");
   // the rules of logos-names' amounts.json

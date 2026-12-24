@@ -53,7 +53,7 @@ If the backup holds a messaging key (version 2, made with messages turned on), r
 back too, so your name's published `msg` entry keeps reaching this device without a new
 `names set-text`. From 0.9.0 it also brings back your chats: profiles, nicknames and private notes always,
 and the message history if the backup was made with **Include message history** ticked (up to 1 MB,
-newest first). Restored messages are added to what the phone already has, each once; restored sent
+newest first), and the connection to your computer (Settings, Your computer), if the phone had one. Restored messages are added to what the phone already has, each once; restored sent
 messages are never sent again. App versions before 0.9.0 restore the keys from a 0.9 backup and leave the
 chats out, but only if the file is under 64 KiB, so for an older app make the backup without history. Your PIN, fingerprint unlock and the app's event log stay as they are. The history starts tracking the
 restored keys from that moment. If the file holds the keys already in use, nothing changes.
