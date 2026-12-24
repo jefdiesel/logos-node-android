@@ -11,7 +11,7 @@
   "messages/chat-core.js": "6440b8b58e0895f2d1e21742ba9a628fa0c9e26ccd45533b6fdebde699a21fd1",
   "messages/icon.js": "22fcd81680dffc58b3a3c21346c2498cc6864679fe6c40af31457320a6c13592",
   "messages/identity.js": "0a4943568abb6aae7a11b3555d02c4adfa1b9204322a09019afaf6541bf25445",
-  "messages/messages.js": "5d27e872f6b1117ead6cd6ab94bdbb1711f2cdda6de39fb50e0008510aceb165",
+  "messages/messages.js": "dbb40f5c1bbda753288b4df88a693e7557ecec848852f4bb65b1a95cc0abd9c1",
   "messages/msg-crypto.js": "e21c108c6e8f80dff13a69b1fb732d4b313ef9174597020fb0470658883163d0",
   "messages/noble-ciphers/LICENSE": "f36671a5487c9c5050efacb58011c37c24c55a889803cb036cf9d9a6347c1e2d",
   "messages/noble-ciphers/_arx.js": "ead142ba410404c0698bb80e0d6f77780799bb77a9e3b098cf0f9fca1c486e37",
@@ -64,10 +64,10 @@
   "noble-curves/utils.js": "ba29ee6d5c0129f0913e0cb11e1c84d09b7e1dd73c55e158cd49b5987bb62a65",
   "qr/VENDORED.txt": "1d4fc608d725afe81619262b9fb4323fe2d77318579396d9429f3a6f04b873ad",
   "qr/qrcode.js": "ea91d7118a5395289170da848b7c6758b996163bfbccf312591ab65a4911b7c0",
-  "remote/remote-core.js": "7703b193685bd7f5d3e51cb94f8243e4158b5fbb1db0db3cecc51ce912a4aa72",
+  "remote/remote-core.js": "3d8dc27d5c7319a2bfc6582c38b9beccffaa339ac9ea7b330743df9ffdeb11fe",
   "remote/remote-crypto.js": "13699864d7b4c862c4986b2389bcfc30108393af1fb52117ec6faf407ff6bd13",
-  "remote/remote-ui.js": "f514d02f9629c2659006b621a44d7b60dfc9160dba9918882ebeffb9ea74bb35",
-  "server.py": "ae9621cc20b4bc1acd19717a81d9449bfeb5f29fb4dc9d3703ebe21391d7b8b8",
+  "remote/remote-ui.js": "ec6a9a2f30c93e33a076d3c9cf7b386ca181981fed758a4c921116e048228690",
+  "server.py": "4d5be37aab645fd3710442ad384f98b75699aa9d91f8325d9202f2342575dea1",
   "signer04.py": "ca3fd0f8310935b9ee818ae3648971027238cc21493f264780dd7ad76e9038d8"
  },
  "version": "0.9.56"
