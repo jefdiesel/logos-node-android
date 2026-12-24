@@ -36,6 +36,16 @@ class AutoStartTest {
         assertTrue(AutoStart.shouldStart("on", tmp.newFolder("state")))   // the person's own choice, even with no data
     }
 
+    @Test fun messagingComesBackWithoutTheNode() {
+        val empty = tmp.newFolder("state")
+        assertEquals(AutoStart.Start.MESSAGING, AutoStart.whatStarts(null, empty, messagingOn = true))
+        assertEquals(AutoStart.Start.MESSAGING, AutoStart.whatStarts("off", empty, messagingOn = true))    // a stopped node stays stopped
+        assertEquals(AutoStart.Start.NOTHING, AutoStart.whatStarts("off", empty, messagingOn = false))
+        assertEquals(AutoStart.Start.NOTHING, AutoStart.whatStarts(null, empty, messagingOn = false))
+        assertEquals(AutoStart.Start.NODE, AutoStart.whatStarts("on", empty, messagingOn = true))          // it takes messaging with it
+        assertEquals(AutoStart.Start.NODE, AutoStart.whatStarts("on", empty, messagingOn = false))
+    }
+
     @Test fun recordRoundTrips() {
         val f = File(tmp.root, "node/node-wanted.txt")
         assertNull(AutoStart.read(f))

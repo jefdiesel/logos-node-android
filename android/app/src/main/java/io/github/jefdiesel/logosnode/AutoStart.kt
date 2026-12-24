@@ -15,6 +15,9 @@ import java.io.File
  * What the person chose is kept in `files/node/node-wanted.txt` ("on" after Start, "off" after Stop), a file rather
  * than SharedPreferences because the wallet's own process reads it too. A phone updated from a build without that
  * file counts as "on" when the node has a database (it has run here before).
+ *
+ * The messaging node, when its switch is on, comes back at the same moments, also without the blockchain node: chats and
+ * a connected computer need only that one.
  */
 object AutoStart {
     const val ON = "on"
@@ -26,6 +29,15 @@ object AutoStart {
         OFF -> false
         ON -> true
         else -> hasNodeData(stateDir)
+    }
+
+    enum class Start { NODE, MESSAGING, NOTHING }
+
+    /** What starts by itself. The node's start takes the messaging node with it, when its switch is on. */
+    fun whatStarts(record: String?, stateDir: File, messagingOn: Boolean): Start = when {
+        shouldStart(record, stateDir) -> Start.NODE
+        messagingOn -> Start.MESSAGING
+        else -> Start.NOTHING
     }
 
     fun hasNodeData(stateDir: File): Boolean = stateDir.isDirectory && (stateDir.list()?.isNotEmpty() == true)
@@ -50,14 +62,17 @@ object AutoStart {
         }
     }
 
-    /** Starts the node service if the person had the node running; `why` goes to the node's log. */
+    /** Starts the node service if the person had the node or the messaging node running; `why` goes to the node's log. */
     fun startIfWanted(context: Context, why: String): Boolean {
         val files = NodeFiles(context)
-        if (!shouldStart(read(files.wanted), files.state)) return false
+        val messagingOn = NodeService.messagingPrefs(context).getBoolean("enabled", false)
+        val action = when (whatStarts(read(files.wanted), files.state, messagingOn)) {
+            Start.NODE -> NodeService.ACTION_START
+            Start.MESSAGING -> NodeService.ACTION_MESSAGING
+            Start.NOTHING -> return false
+        }
         return try {
-            context.startForegroundService(
-                Intent(context, NodeService::class.java).setAction(NodeService.ACTION_START).putExtra(EXTRA_AUTO, why)
-            )
+            context.startForegroundService(Intent(context, NodeService::class.java).setAction(action).putExtra(EXTRA_AUTO, why))
             true
         } catch (_: Exception) {
             false               // not allowed from here (a background start Android refuses): the Node screen's Start
@@ -65,7 +80,7 @@ object AutoStart {
     }
 }
 
-/** After an app update and after the phone starts: the node again, if it was running (AutoStart). */
+/** After an app update and after the phone starts: the node and the messaging node again, if they were on (AutoStart). */
 class AutoStartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val why = when (intent.action) {
