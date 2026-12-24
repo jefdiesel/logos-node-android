@@ -6,6 +6,7 @@ import { Remote, readTo, readAmount, sendWords, cleanText, isFinal } from "./rem
 const HTML = `
   <h2 id="h-s-remote">Your computer</h2>
   <p class="msg bad" id="rm-node" role="status" style="margin:0 0 12px" hidden></p>
+  <button type="button" id="rm-fix" style="width:100%;margin:0 0 14px" hidden>Open node</button>
   <div class="card" id="rm-off" hidden>
     <p style="margin:0">See your balances from Names on your computer, and ask it to send. You approve each payment on the computer.</p>
     <p class="note">The phone and the computer talk through Messages, which is off on this phone.</p>
@@ -113,7 +114,7 @@ const b64 = u => btoa(Array.from(u, c => String.fromCharCode(c)).join(""));
 /**
  * deps, all of the page: $, el, api, bgApi, unlocked(), session() -> { chat, me, status } as they are now,
  * turnOn() -> an error's words or "", lookup(name), startScan, parseScan, SCAN, lockedNow(), confirmSheet, hidden() ->
- * whether balances are hidden, refresh().
+ * whether balances are hidden, refresh(), canOpenNode() -> whether the app has a Node screen, openNode() opens it.
  */
 export function remoteUi(deps) {
   const { $, el, api, bgApi, unlocked, session, startScan, parseScan, SCAN, lockedNow, confirmSheet } = deps;
@@ -157,6 +158,7 @@ export function remoteUi(deps) {
       : n && n.reachable === false ? "Messages are offline, so your computer can't be reached now." : n && n.starting ? "Messages are connecting…" : !v ? "Loading…" : "";
     line.hidden = !bad; if (line.textContent !== bad) line.textContent = bad;
     line.className = "msg " + (bad && !/…$/.test(bad) ? "bad" : "");
+    $("rm-fix").hidden = !(open && !off && n && n.reachable === false && deps.canOpenNode());      // the messaging node is switched on there
     if (!v) return;
     $("rm-note").hidden = !NOTES[v.note]; set("rm-note", NOTES[v.note] || "");
     const e = v.note === "ended_send" ? null : v.elsewhere;                    // (that note says it already)
@@ -216,6 +218,7 @@ export function remoteUi(deps) {
   const need = () => { const c = model(); if (!c) throw new Error("Messages are still loading. Try again in a moment."); return c; };
 
   function wire() {
+    $("rm-fix").addEventListener("click", () => deps.openNode());
     $("rm-to-scan").hidden = !SCAN;
     $("rm-on").addEventListener("click", () => press("rm-on", "Turning on…", "rm-on-m", async () => { const bad = await deps.turnOn(); if (bad) throw new Error(bad); }));
     $("rm-scan").addEventListener("click", () => {

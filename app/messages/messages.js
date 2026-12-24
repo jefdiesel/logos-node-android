@@ -459,7 +459,7 @@ let chat = null, me = null, status = null, view = "home", loading = null;
 // Settings > Your computer (a paired Basecamp, ../remote/): its frames come on the messaging inbox, its state is kept
 // in the saved chats
 const remote = remoteUi({ $, el, api, bgApi, unlocked: () => unlocked(), session: () => ({ chat, me, status }), turnOn: () => turnOn(), lookup: resolve,
-  startScan, parseScan, SCAN, lockedNow: () => lockedNow(), confirmSheet, hidden: () => balHidden });
+  startScan, parseScan, SCAN, lockedNow: () => lockedNow(), confirmSheet, hidden: () => balHidden, canOpenNode: () => bridge(), openNode });
 $("s-slot").append(remote.box); remote.wire();
 window.remoteState = () => remote.state();
 const forget = () => {        // nothing of the chats stays in the page while it is locked

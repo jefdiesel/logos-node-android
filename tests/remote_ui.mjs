@@ -66,12 +66,14 @@ async function look(name) {
     if (/\\.lez/i.test(document.body.innerText)) out.push(".lez"); return out; })()`);
   check(`${name}: 44 px controls, left aligned, nothing sideways, no ".lez"`, bad.length === 0, bad);
 }
-await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__scans = []; window.LogosAndroid = { scanQr() { __scans.push(''); }, scanQrFor(p) { __scans.push(p); }, setTheme() {} };" });
+await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__scans = []; window.LogosAndroid = { scanQr() { __scans.push(''); }, scanQrFor(p) { __scans.push(p); }, setTheme() {}, openNode() { window.__nodeOpened = (window.__nodeOpened || 0) + 1; } };" });
 // the page's clock can be put forward (__ahead, kept over a reload), and what the server says waits in the inbox replaced:
 // "none" (the page doesn't see what came), "flood" (more than one page of junk, every time)
 await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `{ const now = Date.now.bind(Date), f = window.fetch.bind(window);
   Date.now = () => { try { return now() + Number(sessionStorage.getItem("ahead") || 0); } catch { return now(); } };
-  window.__got = []; window.fetch = async (u, o) => { __got.push(String(u)); if (String(u) !== "/api/messages/remote/inbox" || !window.__inbox) return f(u, o);
+  window.__got = []; window.fetch = async (u, o) => { __got.push(String(u));
+    if (window.__nodeOff && String(u).startsWith("/api/messages/status")) { const r = await f(u, o), d = await r.json(); if (d.node) d.node.reachable = false; return new Response(JSON.stringify(d), { status: r.status, headers: { "Content-Type": "application/json" } }); }
+    if (String(u) !== "/api/messages/remote/inbox" || !window.__inbox) return f(u, o);
     return new Response(JSON.stringify({ frames: window.__inbox === "flood" ? Array.from({ length: 45 }, (_, i) => ({ n: 1e6 + i, payload: btoa("x".repeat(585)) })) : [] }), { status: 200, headers: { "Content-Type": "application/json" } }); }; }` });
 const ahead = ms => js(`sessionStorage.setItem("ahead", String(Number(sessionStorage.getItem("ahead") || 0) + ${ms})); true`);
 const scan = async (sel, t) => { await click(sel); const busy = await text(sel); await js(`window.logosScanned(${Q(t)}); true`); return busy; };
@@ -87,6 +89,11 @@ await click("#rm-on"); check("the button answers at once", /Turning on/.test(awa
 await waitFor("messages on: Connect", () => vis("#rm-scan"));
 await waitFor("and the node has the inbox", async () => { const d = (await A.call("/api/messages/status")).d; return d.subscribed && d.node.reachable; });
 await look("not connected");
+check("the messaging node is fine: no button to it", !await vis("#rm-fix"));
+await js("window.__nodeOff = true"); await waitFor("the messaging node is off: it says so, with a way to it", async () => await vis("#rm-fix") && /offline/.test(await text("#rm-node")));
+await look("node off");
+await click("#rm-fix"); check("the button opens the Node screen", (await js("window.__nodeOpened")) === 1);
+await js("window.__nodeOff = false"); await waitFor("on again: both go", async () => !await vis("#rm-fix") && !await vis("#rm-node"));
 
 // ---- codes ----
 check("Connect says it is scanning, for its own purpose", /Scanning/.test(await scan("#rm-scan", "msg:" + "ab".repeat(32))) && (await js("__scans.at(-1)")) === "computer");
