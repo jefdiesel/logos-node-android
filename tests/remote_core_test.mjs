@@ -63,6 +63,7 @@ await test("codes that aren't for connecting are refused in plain words, and not
   await code(() => w.p.scan(w.offer(60 * MIN)), "offer_clock");
   await code(() => w.p.scan(C.encodeOffer({ computer: w.phPub, secret: rnd(32), exp: w.t / 1000 + 60 })), "own");
   await code(() => w.p.scan(C.encodeOffer({ computer: new Uint8Array(32), secret: rnd(32), exp: w.t / 1000 + 60 })), "damaged", "a low-order key");
+  w.p.scan(w.offer()); w.t += 10 * MIN; await code(() => w.p.connect("x"), "offer_expired", "scanned in time, tapped too late");
   await code(() => w.p.connect("x"), "damaged");
   assert.equal(w.out.length, 0); assert.equal(w.saved, null);
 });
@@ -99,8 +100,9 @@ await test("pairing refused, or never answered", async () => {
   assert.equal(w.p.view().note, "refused"); assert.equal(w.p.view().waiting, null);
   assert.equal(await w.give({ t: "pair.accept", re: id, name: "x", perms: { read: true, ask: true } }), "", "refused is refused");
   w.p.scan(w.offer()); id = await w.p.connect("P");
-  w.t += 10 * MIN; await w.p.tick(); assert.ok(w.p.view().waiting);
-  w.t += 2 * MIN; const n = w.out.length; await w.p.tick();
+  assert.equal(w.read(w.out.at(-1), w.secret).body.exp, w.t + 12 * MIN, "the offer's end and 2 minutes for it to arrive");
+  w.t += 13 * MIN; await w.p.tick(); assert.ok(w.p.view().waiting);
+  w.t += 1; const n = w.out.length; await w.p.tick();
   assert.equal(w.p.view().note, "timeout"); assert.equal(w.out.length, n + 1); assert.deepEqual(w.last(), { v: 1, t: "unpair" });
 });
 

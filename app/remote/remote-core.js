@@ -24,6 +24,7 @@ const OFFER_MAX = 12 * MIN;              // an offer lives 10 minutes; one endin
 const POLL = [45000, 90000, 3 * MIN, 5 * MIN];    // between status questions, by how many were asked; the last repeats
 const POLLS_HOUR = 40;                   // status questions an hour, below the computer's 60
 const READ_AGAIN = MIN;                  // a balance question still unanswered: not asked again before this
+const ARRIVE = 2 * MIN;                  // a pairing request may still arrive this long after the offer ends
 const GONE_KEEP = HOUR;                  // a pairing given up here: a late "allowed" is answered with unpair this long
 const SENDS_KEPT = 10, ASKS_KEPT = 8, GONE_KEPT = 4;
 
@@ -179,7 +180,7 @@ export class Remote {
       const o = this.offer;
       if (!o) fail("damaged");
       try { this.offerClock(o.exp); } catch (e) { this.offer = null; throw e; }
-      const id = this.id(), iat = this.now(), exp = Math.min(o.exp * 1000, iat + LIFE);
+      const id = this.id(), iat = this.now(), exp = Math.min(o.exp * 1000 + ARRIVE, iat + LIFE);
       const frame = this.seal(o.computer, o.secret, { v: 1, t: "pair.request", id, iat, exp, name: cleanText(name, 40) || "Phone" });
       const link = toHex(linkKey(o.secret, fromHex(o.computer), this.pub));
       // (from here on the link key is enough: the one-time secret is never saved)

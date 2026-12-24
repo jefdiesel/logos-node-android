@@ -21,7 +21,7 @@
 //                                           waku-rest:http://127.0.0.1:8645). Reading its events takes them away from
 //                                           every other reader: give this phone a node of its own, not the computer's
 //   --name TEXT        what the computer calls this phone (pair; default "Test phone")
-//   --wait SECONDS     how long to wait for an answer (pair 660, send 1500, others 120); 0 doesn't wait
+//   --wait SECONDS     how long to wait for an answer (pair 840, send 1500, others 120); 0 doesn't wait
 //
 // One JSON object per line on stdout, never a key, a link or the pairing code's text. Exit: 0 it worked, 1 refused or
 // not possible, 2 no answer or nobody knows.
@@ -52,7 +52,7 @@ const end = code => { if (locked) rmSync(LOCK, { force: true }); process.exit(co
 const stop = (error, code = 1) => { say({ event: "error", error }); end(code); };
 const COUNT = { init: 0, pair: 1, accounts: 0, send: 2, status: 1, unpair: 0, listen: 0 };
 if (!Object.hasOwn(COUNT, cmd || "") || rest.length !== COUNT[cmd]) { console.error("usage: node tools/remote-peer.mjs init | pair <code or -> | accounts | send <to> <amount> | status <id> | unpair | listen   (see the top of the file)"); process.exit(1); }
-const WAIT = 1000 * (opt.wait === null ? { pair: 660, send: 1500, listen: 1e9 }[cmd] ?? 120 : Number(opt.wait));
+const WAIT = 1000 * (opt.wait === null ? { pair: 840, send: 1500, listen: 1e9 }[cmd] ?? 120 : Number(opt.wait));
 if (!(WAIT >= 0)) stop("--wait is a number of seconds");
 process.on("SIGINT", () => end(130)); process.on("SIGTERM", () => end(143));
 
