@@ -3153,9 +3153,15 @@ def messaging_post(path, body, req):
             return 503, {"error": "Messages are offline.", "sent": False}
         code, reply = waku("POST", "/messaging/v1/messages",
                            {"payload": base64.b64encode(raw).decode(), "contentTopic": topic, "ephemeral": False}, timeout=10)
-        if code == 0 or (code == 200 and not (isinstance(reply, dict) and isinstance(reply.get("requestId"), str))) or code >= 500 and code != 503:
+        # Surely not sent only where the node's code refuses before it hands anything on: 404 (starting), 429 (its queue
+        # is full), 400, 413 (not a message), and the runner's own 503 "busy", said before it reads the request
+        # (messaging/runner/api_socket.h). Any other 503 proves nothing: over the library's REST API it is also what an
+        # error in the middle of the send turns into (nim-presto's route.nim).
+        busy = code == 503 and (waku_api() or "").startswith("unix:") and isinstance(reply, dict) and reply.get("error") == "busy"
+        if code != 200 and code not in (400, 404, 413, 429) and not busy or \
+                code == 200 and not (isinstance(reply, dict) and isinstance(reply.get("requestId"), str)):
             return 502, {"error": "The messaging node gave no clear answer.", "sent": None}
-        if code != 200:                          # 404: starting; 429, 503: busy; anything else: refused
+        if code != 200:
             return 503, {"error": "Messages are still connecting. Try again in a moment.", "sent": False}
         with msg_lock:
             sent_topics[topic] = time.time()

@@ -8,7 +8,7 @@ app/server.py with APP_EMBEDDED=android and runs it, then set_waku_api("unix:<so
 the inbox is subscribed over the socket, that a message another sender publishes arrives, that a send goes
 out and reaches "sent", and that http URLs off this device and relative socket paths are still refused.
 """
-import base64, os, shutil, subprocess, sys, tempfile, threading, time
+import base64, os, shutil, socket, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -82,6 +82,22 @@ try:
     time.sleep(0.4)
     code, st = call("/api/messages/send/" + d.get("requestId", "x"), session=s)
     check("and its status comes back: propagated, sent", code == 200 and "sent" in str(st), (code, st))
+
+    # every connection of the runner taken: its 503 "busy" comes before it reads the request, so nothing went out
+    frame = base64.b64encode(bytes([server.FRAME_BYTE]) + bytes(min(server.FRAME_SIZES) - 1)).decode()
+    held = []
+    for _ in range(40):                      # (one of the app's own may end meanwhile: more than the 16 it takes)
+        c = socket.socket(socket.AF_UNIX); c.connect(sock); held.append(c)
+        time.sleep(0.02)
+    # (it closes without reading, so a write that comes too late breaks instead: that one is "nobody knows")
+    post = lambda: server.waku("POST", "/messaging/v1/messages", {"payload": payload, "contentTopic": other, "ephemeral": False})
+    got = [post() for _ in range(30)]
+    check("the runner's own 503 says busy", (503, {"error": "busy"}) in got and all(g in ((503, {"error": "busy"}), (0, None)) for g in got), got)
+    got = [call("/api/messages/remote/send", {"topic": other, "payload": frame}, session=s) for _ in range(30)]
+    check("and then a frame for the paired computer surely didn't go out", all((c, d["sent"]) in ((503, False), (502, None)) for c, d in got) and any(d["sent"] is False for c, d in got), got)
+    for c in held:
+        c.close()
+    until("freed again: it goes out", lambda: call("/api/messages/remote/send", {"topic": other, "payload": frame}, session=s)[1].get("sent") is True)
 
     check("set_waku_api(None): the node is off", server.set_waku_api(None) is True)
     until("and the status says so", lambda: status()["node"]["configured"] is False)

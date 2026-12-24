@@ -147,10 +147,17 @@ try:
         code, d = call("/api/messages/remote/send", body, session=s)
         check("refused, and surely not sent: " + name, code == 400 and d["sent"] is False, (code, d))
     real = server.waku
-    for answer, want in (((0, None), None), ((500, "x"), None), ((200, "x"), None), ((200, {"requestId": 5}), None), ((503, None), False), ((404, None), False), ((429, None), False), ((400, None), False)):
+    for answer, want in (((0, None), None), ((500, "x"), None), ((200, "x"), None), ((200, {"requestId": 5}), None), ((503, None), None), ((503, "Service Unavailable"), None), ((503, {"error": "busy"}), None), ((504, None), None), ((408, None), None), ((413, None), False), ((404, None), False), ((429, None), False), ((400, None), False)):
         server.waku = lambda method, path, *a, **k: answer if path == "/messaging/v1/messages" else real(method, path, *a, **k)
         code, d = call("/api/messages/remote/send", {"topic": to, "payload": b64(f)}, session=s)
         check("the node says %s: sent is %s" % (answer, want), d["sent"] is want and code in (502, 503) and d.get("error"), (code, d))
+    # the app's own runner, on its socket: "busy" is said before the request is read, so it is a sure no; nothing else is
+    real_api, server.waku_api = server.waku_api, lambda: "unix:/nowhere"
+    for answer, want in (((503, {"error": "busy"}), False), ((503, {"error": "Send failed"}), None), ((503, None), None), ((500, {"error": "busy"}), None)):
+        server.waku = lambda method, path, *a, **k: answer if path == "/messaging/v1/messages" else (0, None)
+        code, d = call("/api/messages/remote/send", {"topic": to, "payload": b64(f)}, session=s)
+        check("the runner says %s: sent is %s" % (answer, want), d["sent"] is want, (code, d))
+    server.waku_api = real_api
     server.waku = real
     for path, body in (("/api/messages/remote/send", {"topic": to, "payload": b64(f)}), ("/api/messages/remote/done", {"ids": ns}), ("/api/messages/remote/inbox", None)):
         code, d = call(path, body) if body else call(path)
