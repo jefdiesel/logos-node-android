@@ -71,7 +71,7 @@ await cdp("Page.addScriptToEvaluateOnNewDocument", { source: "window.__scans = [
 // "none" (the page doesn't see what came), "flood" (more than one page of junk, every time)
 await cdp("Page.addScriptToEvaluateOnNewDocument", { source: `{ const now = Date.now.bind(Date), f = window.fetch.bind(window);
   Date.now = () => { try { return now() + Number(sessionStorage.getItem("ahead") || 0); } catch { return now(); } };
-  window.fetch = async (u, o) => { if (String(u) !== "/api/messages/remote/inbox" || !window.__inbox) return f(u, o);
+  window.__got = []; window.fetch = async (u, o) => { __got.push(String(u)); if (String(u) !== "/api/messages/remote/inbox" || !window.__inbox) return f(u, o);
     return new Response(JSON.stringify({ frames: window.__inbox === "flood" ? Array.from({ length: 45 }, (_, i) => ({ n: 1e6 + i, payload: btoa("x".repeat(585)) })) : [] }), { status: 200, headers: { "Content-Type": "application/json" } }); }; }` });
 const ahead = ms => js(`sessionStorage.setItem("ahead", String(Number(sessionStorage.getItem("ahead") || 0) + ${ms})); true`);
 const scan = async (sel, t) => { await click(sel); const busy = await text(sel); await js(`window.logosScanned(${Q(t)}); true`); return busy; };
@@ -141,6 +141,7 @@ await ahead(61000); await waitFor("then it is there again", async () => (await t
 answers.accounts = (b, c) => c.res(b.id, "refused", { error: "too_many" });
 await click("#rm-refresh"); check("Refresh answers at once", /Asking/.test(await text("#rm-refresh")));
 await says("an unanswerable refresh says why", "#rm-bal-m", /Too many requests/);
+check("back in front: it looks at once", await js(`(() => { const n = __got.length; document.dispatchEvent(new Event("visibilitychange")); return __got.slice(n).includes("/api/messages/status"); })()`));
 // what came while the page wasn't looking is read before a request, not after it
 await ahead(61000); await waitFor("Refresh again", async () => (await text("#rm-refresh")) === "Refresh");
 const hold = async () => { await js(`window.__inbox = "none"; true`); await sleep(500); }, waits = () => until("the server has it", async () => (await A.call("/api/messages/remote/inbox")).d.frames.length > 0);
