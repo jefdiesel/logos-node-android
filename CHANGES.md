@@ -1,6 +1,6 @@
 # Changes
 
-## Next (web app 0.9.56): Your computer, not released
+## 0.5.70 (web app 0.9.57): Your computer, not released
 
 - Settings > Your computer: connect this phone to Names in Basecamp with a QR code, see the balances the computer
   allows, and ask it to send. Each payment is approved on the computer. Needs Names 0.25.0 there.
