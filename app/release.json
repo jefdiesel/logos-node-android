@@ -69,8 +69,8 @@
   "remote/remote-core.js": "3d8dc27d5c7319a2bfc6582c38b9beccffaa339ac9ea7b330743df9ffdeb11fe",
   "remote/remote-crypto.js": "13699864d7b4c862c4986b2389bcfc30108393af1fb52117ec6faf407ff6bd13",
   "remote/remote-ui.js": "e2a1a9d9a45e5b09bf07e04e3ae79484b365caa514c9162dde8233efd4930cb0",
-  "server.py": "fd3b47a739339eab899aae0159936d613cd0cdf3788ae7f032089defaa75347f",
+  "server.py": "36fbb142ec724f8ffa0b3952c6ca070cb37e3194c533c447694f139be682f06f",
   "signer04.py": "ca3fd0f8310935b9ee818ae3648971027238cc21493f264780dd7ad76e9038d8"
  },
- "version": "0.9.57"
+ "version": "0.9.58"
 }
