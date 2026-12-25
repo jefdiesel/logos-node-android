@@ -394,6 +394,16 @@ if (process.env.OLD_APP) {
   const t0 = Date.now(); info = {};
   await off.send("d:carol", "sent while the name service hangs", info);
   check("a name service that never answers: sent after lookupWait, not stuck", Date.now() - t0 < 5000 && JSON.stringify(info.saved) === '["carol"]', Date.now() - t0);
+  // …and the refresh after it doesn't ask that same name service again (it held "Sending…" for up to two more waits)
+  {
+    const api = off.api, me = off.store.me; let gone = false, asked = 0;
+    const hang = () => { if (gone) asked++; return new Promise(() => {}); };
+    off.resolveRaw = off.bgResolve = hang;
+    off.api = async (path, body) => { const r = await api.call(off, path, body); if (path === "/api/messages/outbox" && body) { gone = true; off.failed.clear(); off.store.me = null; } return r; };
+    await off.send("d:carol", "sent, then refreshed", {});
+    check("the refresh after such a send asks the name service nothing", gone && asked === 0, { gone, asked });
+    off.api = api; off.store.me = me; off.bgResolve = null;
+  }
   await until("carol gets that one too", async () => { await c.sync(); return c.messages("d:alice").some(y => y.text === "sent while the name service hangs"); });
   // a reading from earlier on this page that shows a different address: a changed key still needs accepting
   off.resolveRaw = () => Promise.reject(new Error("down"));

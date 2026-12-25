@@ -590,8 +590,11 @@ export class Chat {
   isMuted(convo) { return Boolean(convo.muted) || (convo.kind === "direct" && Boolean((this.profile(this.peer(convo)) || {}).muted)); }
 
   // -- messages --
-  /** Reads what came in and what was sent since last time. Returns true when anything changed. */
-  async sync() {
+  /**
+   * Reads what came in and what was sent since last time. Returns true when anything changed. `names` false: without
+   * reading names on chain (the name service just didn't answer: each read would wait lookupWait); the next sync does.
+   */
+  async sync(names = true) {
     let changed = false;
     // the outbox first: an incoming copy of something sent from here is recognised by it
     const ro = await this.api(`/api/messages/outbox?after=${this.outAfter}&since=${this.outSince}`);
@@ -647,7 +650,7 @@ export class Chat {
       && (m.n < this.sortFrom || this.isContactName(m.sender)))).map(m => m.sender))];
     // (all at once, each given up after lookupWait: with no internet the name service may never answer, and a sync
     // that waited on it would hold up everything after it, a send's result included)
-    await Promise.all(unknown.filter(pid => Date.now() - (this.failed.get(pid) || 0) >= 30000).map(pid =>
+    if (names) await Promise.all(unknown.filter(pid => Date.now() - (this.failed.get(pid) || 0) >= 30000).map(pid =>
       this.lookupSoon(pid, false, true).then(() => { this.failed.delete(pid); }, () => { this.failed.set(pid, Date.now()); })));
     if (await this.sortIncoming()) changed = true;
     all = this.storeOk ? all.filter(m => this.chatN.has(m.n) && !this.reqEver.has(m.n) && !this.wasDropped.has(m.n)) : [];
@@ -675,13 +678,13 @@ export class Chat {
         } catch (e) { for (const m of all) if (m.sender === pid) this.bad.add(m.n); }
       }, true);
     }
-    if (await this.lazyCheck()) changed = true;
+    if (names && await this.lazyCheck()) changed = true;
     // a blocked sender's messages count as read straight away
     const quiet = fresh.filter(m => this.chatN.has(m.n) && !this.bad.has(m.n)).filter(each(m => this.unread.has(m.n) && this.convo(this.threadOf(m)) && this.isBlocked(this.convo(this.threadOf(m)))));
     if (quiet.length) await this.markRead(null, quiet.map(m => m.n));
     // my own name, read once a page while what's kept for no internet doesn't match it yet (keepReadings)
     const meName = this.me.name, kept = this.store.me;
-    if (meName && this.storeOk && this.hadBlob && !this.chain.get(meName) && !(kept && kept.name === meName && kept.key === this.me.public)
+    if (names && meName && this.storeOk && this.hadBlob && !this.chain.get(meName) && !(kept && kept.name === meName && kept.key === this.me.public)
         && Date.now() - (this.failed.get(meName) || 0) >= 30000) {
       try { await this.lookupSoon(meName, false, true); this.failed.delete(meName); } catch (e) { this.failed.set(meName, Date.now()); }
     }
@@ -1267,7 +1270,8 @@ export class Chat {
   async send(id, text, info = {}) {
     if (typeof text !== "string" || !text.trim() || text.length > MAX_TEXT) throw new Error("A message is 1 to " + MAX_TEXT + " characters.");
     // the members' names and my own read at once: with no internet each gives up after lookupWait, not one after another
-    const mine = this.me.name ? this.lookupSoon(this.me.name).catch(() => null) : null;   // (for fromName; kept for no internet by sync: keepReadings)
+    let down = false;                                     // the name service didn't answer just now
+    const mine = this.me.name ? this.lookupSoon(this.me.name).catch(() => { down = true; return null; }) : null;   // (for fromName; kept for no internet by sync: keepReadings)
     const why = await this.sendBlocker(id);
     await mine;
     if (why && why.code !== "offline") throw Object.assign(new Error(why.text), { code: why.code });
@@ -1292,7 +1296,7 @@ export class Chat {
     const copy = encryptBlob(this.key, "copy", { v: 1, wireV: allV2 ? 2 : 1, convo: id, from, to, ids, text, ts });
     const r = await this.api("/api/messages/outbox", { copy, sends });
     if (!r.ok) throw Object.assign(new Error(r.data.error || "The message wasn't sent."), { status: r.status });
-    await this.sync();
+    await this.sync(!down && !why);                       // (here `why` can only be "offline")
     return r.data.n;
   }
   /**
