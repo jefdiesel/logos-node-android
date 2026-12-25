@@ -1,6 +1,6 @@
 # Changes
 
-## 0.5.71 (web app 0.9.58): faster sends when the name service is down
+## 0.5.71 (web app 0.9.58): faster sends when the name service is down. Release candidate, 25 December 2026
 
 - A message no longer waits twice for a name service that doesn't answer: it goes to the saved address after about 5 seconds.
 - Looking up a name no longer holds up the screen: its slow calculation runs in a worker.

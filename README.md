@@ -15,7 +15,7 @@ Unofficial community work. Testnet only (the *testnet* is the public test networ
 
 This page is about the Linux Terminal and Termux install. The same repository also holds a native Android app, **Names Wallet**: the node, a LEZ wallet, LNS names, the LNS Browser and encrypted messages in one APK. It is developed on the `android-app` line of branches, not on this default branch.
 
-- **Get it:** [nameswallet.app/android](https://nameswallet.app/android/), or this repository's [releases](https://github.com/jefdiesel/logos-node-android/releases). The newest build is the release candidate **0.5.70** (24 December 2026), signed with the project's release key.
+- **Get it:** [nameswallet.app/android](https://nameswallet.app/android/), or this repository's [releases](https://github.com/jefdiesel/logos-node-android/releases). The newest build is the release candidate **0.5.71** (25 December 2026), signed with the project's release key.
 - **Your computer, from 0.5.70:** Settings > Your computer connects the phone to Names Wallet 0.25.1 in Logos Basecamp with a QR code: see the balances the computer allows, and ask it for payments. Each payment is approved on the computer.
 - **Local mesh, from 0.5.65:** Settings > Connections pairs phones by QR code and lets them keep messaging and syncing blocks with each other over Wi-Fi with no internet (modes: Online, Mesh only, Bridge). Earlier public builds (0.5.52 and before) have no mesh.
 - **Tried on two phones**, a Pixel 8 and a Pixel 4a: a message over one phone's hotspot to a phone with no internet, that phone's node syncing blocks from the other phone alone, and paired phones finding each other again after a network change. Sending coins through a paired phone has not been tested.
