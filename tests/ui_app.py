@@ -268,11 +268,31 @@ net04 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Net04)
 threading.Thread(target=net04.serve_forever, daemon=True).start()
 node_api = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Node)
 threading.Thread(target=node_api.serve_forever, daemon=True).start()
+
+
+def port_free(p, wait=6.0):
+    """Whether 127.0.0.1:<p> can be served on, waiting a little for an earlier test's app to end. The app itself waits
+    for a taken port without a word, and the test would then talk to the earlier app (its PIN is already set)."""
+    end = time.time() + wait
+    while True:
+        try:
+            http.server.HTTPServer(("127.0.0.1", p), http.server.BaseHTTPRequestHandler).server_close()
+            return True
+        except OSError:
+            if time.time() > end:
+                return False
+            time.sleep(0.2)
+
+
+if not port_free(int(port)):
+    sys.exit("ui_app.py: port %s is taken (an earlier test's app still running?)" % port)
 top = tempfile.mkdtemp(prefix="ui-app-")                 # everything this run makes, removed on SIGTERM
 data, node, bins = (tempfile.mkdtemp(dir=top) for _ in range(3))
 
 
 def bye(*_):
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)        # clean-up stuck: the system ends this process 3 s from now
+    signal.alarm(3)
     if NODE_MODE["proc"] is not None:
         NODE_MODE["proc"].kill()
     shutil.rmtree(top, ignore_errors=True)

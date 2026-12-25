@@ -971,7 +971,8 @@ await waitFor("back on the list", `!document.querySelector(".ov")`);
     const note = () => window.__line.push([Math.round(performance.now() - t0), l.hidden ? "(hidden)" : l.textContent]);
     note(); new MutationObserver(note).observe(l, { childList: true, characterData: true, subtree: true, attributes: true }); return true; })()`);
   await click(".cmp .go");
-  await sleep(8000);
+  // until the result shows (its time is checked below); 20 s, so a late one is reported with its time
+  for (const end = Date.now() + 20000; Date.now() < end && !(await js(`window.__line.some(([, t]) => t !== "(hidden)" && t !== "" && t !== "Sending…")`));) await sleep(200);
   const line = await js(`JSON.stringify(window.__line)`);
   console.log("     composer line after the press, name service hanging:", line);
   const said = JSON.parse(line).filter(([, t]) => t !== "(hidden)" && t !== "");

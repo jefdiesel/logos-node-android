@@ -82,7 +82,7 @@ const visible = (sel) => `(() => { const e = document.querySelector(${JSON.strin
 
 // ================= 1. the wallet, cold start with the node replaying =================
 {
-  const PORT = 8171 + PS, BASE = `http://127.0.0.1:${PORT}`;
+  const PORT = 8181 + PS, BASE = `http://127.0.0.1:${PORT}`;
   const app = spawn("python3", [join(here, "ui_app.py"), String(PORT)], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, UI_NODE: "replaying" } });
   procs.push(app);
   const NET = await new Promise((ok) => app.stdout.on("data", (d) => { const m = /net04 (\d+)/.exec(String(d)); if (m) ok(Number(m[1])); }));
@@ -90,7 +90,8 @@ const visible = (sel) => `(() => { const e = document.querySelector(${JSON.strin
   const post = async (path, body, session) => (await fetch(BASE + path, { method: "POST", headers: { "Content-Type": "application/json", Origin: BASE, ...(session ? { "X-Session": session } : {}) }, body: JSON.stringify(body) })).json();
   const session = (await post("/api/wallet/setup", { pin: PIN })).session;
   // the balance as the page read it before this start (kept in the app's own data folder)
-  check("an earlier read's Logos balance is kept", (await post("/api/wallet/last-balances", { token: "logos", amount: "30,400,000" }, session)).logos.amount === "30,400,000");
+  const kept = await post("/api/wallet/last-balances", { token: "logos", amount: "30,400,000" }, session);
+  check("an earlier read's Logos balance is kept", kept.logos?.amount === "30,400,000", kept);
 
   const b = await browser(9383 + PS);
   const t0 = Date.now();
@@ -159,7 +160,7 @@ const visible = (sel) => `(() => { const e = document.querySelector(${JSON.strin
 
 // ================= 1b. "Get LEZ from your Logos node" (the official v0.4.1 profile) while the node replays =================
 {
-  const PORT = 8173 + PS, BASE = `http://127.0.0.1:${PORT}`;
+  const PORT = 8183 + PS, BASE = `http://127.0.0.1:${PORT}`;
   const app = spawn("python3", [join(here, "ui_app.py"), String(PORT)], { stdio: ["ignore", "pipe", "inherit"],
     env: { ...process.env, UI_NODE: "replaying", UI_PROFILE: "official-041", BRIDGE04_FOLLOW_SECONDS: "0" } });
   procs.push(app);
