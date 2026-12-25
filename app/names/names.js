@@ -1,7 +1,7 @@
 // Vendored for the Logos node web app. Source: https://github.com/jefdiesel/logos-names
 // path resolver/names.js at commit c16c1eff0c5b5eef483b56f230fd83765d4df6fe (LNS v8, LEZ 0.4.1), unchanged except the
-// import path of @noble/hashes below, which points at the copy beside this file
-// (noble-hashes/, @noble/hashes 2.4.0 from npm, MIT, see noble-hashes/LICENSE).
+// import below: argon2-page.js runs Argon2id in a worker, with the copy of @noble/hashes beside
+// this file (noble-hashes/, @noble/hashes 2.4.0 from npm, MIT, see noble-hashes/LICENSE).
 // Licence: MIT or Apache-2.0, see LICENSE-MIT and LICENSE-APACHE here.
 // To re-vendor: copy resolver/names.js from the new commit, apply the same import change,
 // update the commit above, and run tests/names_test.mjs.
@@ -10,7 +10,7 @@
 // dependency is @noble/hashes (pure-JS Argon2id); it runs in Node 20+, browsers
 // and Cloudflare Workers (anything with fetch and WebCrypto).
 
-import { argon2idAsync } from "./noble-hashes/argon2.js";
+import { argon2idAsync } from "./argon2-page.js";
 
 const utf8 = new TextEncoder();
 
