@@ -97,11 +97,12 @@ object MapRules {
         }
     }
 
-    /** How near to go to a place of a kind. */
-    fun zoomFor(kind: String) = when (kind) { "country" -> 5.0; "state" -> 6.5; "capital", "city" -> 12.0; "borough" -> 12.5; "area" -> 14.5; else -> 16.0 }
+    /** How near to go to a place of a kind, as in Basecamp (logic.mjs zoomFor). */
+    fun zoomFor(kind: String, other: Double = 16.0) = when (kind) { "country" -> 5.0; "state" -> 6.0; "capital", "city", "borough" -> 13.3; "area" -> 14.0; else -> other }
 
+    private val TERRITORIES = setOf("yt", "yukon", "nt", "northwestterritories", "nu", "nunavut")
     fun under(p: Pin): String {
-        val k = if (p.kind == "state" && p.name.endsWith("-ca")) "Province or territory" else KINDS[p.kind] ?: p.kind.replaceFirstChar { it.titlecase(Locale.ROOT) }
+        val k = if (p.kind == "state" && p.name.endsWith("-ca")) (if (p.name.removeSuffix("-ca") in TERRITORIES) "Territory" else "Province") else KINDS[p.kind] ?: p.kind.replaceFirstChar { it.titlecase(Locale.ROOT) }
         return if (k.isEmpty()) p.name else "${p.name} · $k"
     }
 

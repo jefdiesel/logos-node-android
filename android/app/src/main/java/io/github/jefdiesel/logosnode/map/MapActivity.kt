@@ -152,14 +152,14 @@ class MapActivity : Activity(), MapView.Listener, LocationListener {
     }
     private fun question() {
         open("osm", "Get missing streets from OpenStreetMap?")
-        words("Its server will see your IP address and the areas you look at. Without it, you see only the streets shared on LEZ. You can change this in the map settings.")
+        words("Its server will see your IP address and the areas you look at. Without it, you see only the streets shared on LEZ. The LEZ server sees your IP address and the areas you look at either way, and the map opens where you are if you allow location. You can change this in the map settings.")
         button("Get streets", true) { useOsm(true); close() }
         button("Use LEZ only", false) { useOsm(false); close() }
     }
     private fun useOsm(on: Boolean) { osm = on; osmAsked = true; net.execute { try { Engine.ask("use_osm", if (on) "1" else "0") } catch (_: Engine.Problem) { }; runOnUiThread { map.askLook() } } }
     private fun settings() {
         open("settings", "Map settings")
-        toggle("Streets from OpenStreetMap", "Its server sees your IP address and the areas you look at. Off: only the streets shared on LEZ.", osm) { useOsm(it) }
+        toggle("Streets from OpenStreetMap", "Its server sees your IP address and the areas you look at. Off: only the streets shared on LEZ, whose server sees the same.", osm) { useOsm(it) }
         toggle("Names in English", "OpenStreetMap streets and places without an English name keep their local one. Off: as on the signs there.", !local) { on ->
             local = !on; net.execute { try { Engine.ask("use_local_names", if (on) "0" else "1") } catch (_: Engine.Problem) { }; runOnUiThread { map.askLook() } } }
         words("What you have seen is kept on this phone, up to 500 MB.", 14f, above = 14)
@@ -251,7 +251,7 @@ class MapActivity : Activity(), MapView.Listener, LocationListener {
             if (names.isEmpty() && places.isEmpty()) words("Nothing found. Streets are found only where you have looked at the map before.")
             for (p in names) row(p.text, MapRules.under(p)) { map.goTo(p.x, p.y, MapRules.zoomFor(p.kind)); onPin(p) }
             for (o in places) { val w = MapRules.Word(MapRules.text(o, "t"), o.optDouble("x"), o.optDouble("y"), "spot", 9, MapRules.text(o, "d"), MapRules.text(o, "s"), 0f)
-                row(w.text, listOf(w.what, w.address).filter { it.isNotEmpty() }.joinToString(" · ")) { map.goTo(w.x, w.y, if (w.what in listOf("city", "town")) 12.0 else 16.0); onSpot(w) } }
+                row(w.text, listOf(w.what, w.address).filter { it.isNotEmpty() }.joinToString(" · ")) { map.goTo(w.x, w.y, MapRules.zoomFor(w.what, 16.5)); onSpot(w) } }
         }
     }
     private fun pinOf(v: JSONObject?) = v?.let { MapRules.readPins(JSONArray().put(it.apply { put("card", if (optJSONObject("card") != null) "yes" else "") })).firstOrNull() }
