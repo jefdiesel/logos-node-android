@@ -100,9 +100,15 @@ class MapActivity : Activity(), MapView.Listener, LocationListener {
         net.execute {
             Engine.trim(dir, 500L shl 20)
             try { dir.mkdirs(); Engine.ask("open", dir.path) } catch (e: Engine.Problem) { runOnUiThread { note(e.message ?: "") } }
-            runOnUiThread { map.redraw(); ready = true; start(intent); if (!intent.hasExtra("at") && !intent.hasExtra("name")) openHere() }
+            runOnUiThread { map.redraw(); ready = true
+                // made anew (light or dark was switched): the same place as before
+                val was = saved?.getDoubleArray("view")
+                if (was?.size == 3) { map.goTo(was[0], was[1], was[2]); if (allowed()) follow() }
+                else { start(intent); if (!intent.hasExtra("at") && !intent.hasExtra("name")) openHere() }
+            }
         }
     }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if (ready) out.putDoubleArray("view", doubleArrayOf(map.cx, map.cy, map.zoom)) }
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); start(i) }
     /** `at` = "lat,lon[,zoom]", `name` = an LNS name. */
     private fun start(i: Intent) {

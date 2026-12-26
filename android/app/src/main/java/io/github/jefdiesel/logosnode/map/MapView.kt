@@ -152,7 +152,11 @@ class MapView(context: Context, private val dark: Boolean) : View(context) {
         shownPhotos = MapRules.photosInView(photos, cx, cy, zoom, w, h)
         for (p in shownPhotos) if (p.trusted && !thumbs.containsKey(p.file)) {
             thumbs[p.file] = null
-            Thread { photo(p.file)?.let { b -> post { thumbs[p.file] = b; invalidate() } } }.start()
+            Thread {
+                val b = photo(p.file)
+                // one that didn't come is asked for again after half a minute, while it is still in view
+                main.post { if (b != null) { thumbs[p.file] = b; invalidate() } else main.postDelayed({ thumbs.remove(p.file); if (isAttachedToWindow && isShown) place() }, 30_000) }
+            }.start()
         }
     }
     /** A photo's picture, from here or from LEZ. Not on the main thread. */
