@@ -24,9 +24,10 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="tiramisu" />
-    <uses-permission
-        android:name="android.permission.ACCESS_FINE_LOCATION"
-        android:maxSdkVersion="32" />
+    <!-- the Map's "where I am" (asked for on the map only, used only while it shows, never sent), and before
+         Android 13 the pairing hotspot -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- the wallet page's Scan button and local mesh pairing: the QR scanner asks for the camera only when
          Scan is tapped, never at start-up, and uses it only while the scanner screen is open -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -81,6 +82,15 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|fontScale" />
+
+        <!-- the map: names on LEZ over streets shared there (or OpenStreetMap's, after a yes). Native views, no WebView, in a
+             process of its own: its core (liblogosmap.so) reads data from the network, away from the wallet's keys -->
+        <activity
+            android:name=".map.MapActivity"
+            android:process=":map"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
         <!-- the ZXing library's own scanner screen isn't used: not in the app at all -->
         <activity

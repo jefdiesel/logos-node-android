@@ -29,6 +29,7 @@ import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import io.github.jefdiesel.logosnode.map.MapActivity
 import kotlin.concurrent.thread
 
 /**
@@ -589,6 +590,15 @@ class WalletActivity : Activity() {
         @JavascriptInterface
         fun openBrowser(initialUrl: String) {
             main.post { if (FingerprintUnlock.isOwnPage(web.url)) openBrowserScreen(initialUrl) }
+        }
+
+        /** The Map tab: opens the native map, nothing else. Its result is the Browser's ("All settings"), so the same code. */
+        @JavascriptInterface
+        fun openMap() {
+            main.post {
+                if (FingerprintUnlock.isOwnPage(web.url)) @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(this@WalletActivity, MapActivity::class.java), BROWSER)
+            }
         }
 
         /** Settings > Connections (the local mesh): opens the app's Connections screen, nothing else. */
