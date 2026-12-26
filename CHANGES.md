@@ -1,5 +1,10 @@
 # Changes
 
+## 0.5.72 (web app 0.9.58): a Map tab. Not released
+
+- Map: the names people put on the world map, over streets shared on LEZ, and OpenStreetMap's if you say yes. View only.
+- It opens where the phone is, if you allow location. "Open lns://" shows only for a name that has a site.
+
 ## 0.5.71 (web app 0.9.58): faster sends when the name service is down. Release candidate, 25 December 2026
 
 - A message no longer waits twice for a name service that doesn't answer: it goes to the saved address after about 5 seconds.
